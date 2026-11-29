@@ -66,6 +66,8 @@ final class GitCommitManager: ObservableObject {
     @Published private(set) var isRunning = false
 
     private var timer: DispatchSourceTimer?
+    private var wakeObserverSession = UUID()
+    private var wakeObserverTicket: UUID?
     private var wakeObserver: NSObjectProtocol?
     private var cancellables = Set<AnyCancellable>()
     private var started = false
@@ -101,13 +103,6 @@ final class GitCommitManager: ObservableObject {
         }
         .store(in: &cancellables)
 
-        // A Mac that was asleep at the scheduled minute never got the fire.
-        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.catchUpIfNeeded() }
-        }
-
         reschedule()
         catchUpIfNeeded()
     }
@@ -116,10 +111,7 @@ final class GitCommitManager: ObservableObject {
         started = false
         Self.runGate.retireAutomaticRuns()
         cancellables.removeAll()
-        if let wakeObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
-            self.wakeObserver = nil
-        }
+        removeWakeObserver()
         timer?.cancel()
         timer = nil
         nextRunAt = nil
@@ -127,15 +119,42 @@ final class GitCommitManager: ObservableObject {
 
     // MARK: - Schedule
 
+    private func removeWakeObserver() {
+        wakeObserverSession = UUID()
+        wakeObserverTicket = nil
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
+    }
+
+    private func observeWake(automaticTicket ticket: UUID) {
+        removeWakeObserver()
+        wakeObserverTicket = ticket
+        let session = wakeObserverSession
+        // A Mac that was asleep at the scheduled minute needs a catch-up check.
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.wakeObserverSession == session, Self.runGate.accepts(ticket) else { return }
+                self.catchUpIfNeeded()
+            }
+        }
+    }
+
     private func reschedule() {
         timer?.cancel()
         timer = nil
         nextRunAt = nil
 
         let ticket = Self.runGate.automaticTicket
-        guard started, Defaults[.gitDailyCommitEnabled], !Defaults[.gitDailyCommitRepos].isEmpty,
-              !Self.runGate.isActive else { return }
-        guard let next = nextFireDate(after: Date()) else { return }
+        guard started, Defaults[.gitDailyCommitEnabled], !Defaults[.gitDailyCommitRepos].isEmpty else {
+            removeWakeObserver()
+            return
+        }
+        if wakeObserverTicket != ticket { observeWake(automaticTicket: ticket) }
+        guard !Self.runGate.isActive, let next = nextFireDate(after: Date()) else { return }
 
         nextRunAt = next
         let delay = max(1, next.timeIntervalSinceNow)
