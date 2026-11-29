@@ -32,7 +32,7 @@ final class LockScreenWidgetPreviewManager: ObservableObject {
     private var previewWindow: NSWindow?
     private var previewWindowDelegate: PreviewWindowDelegate?
     private var previewHostingView: NSHostingView<LockScreenPreviewScene>?
-    private var cachedFocusState: FocusPreviewState?
+    private var calendarPreviewEvents: [EventModel] = []
 
     private init() {
         observeDefaults()
@@ -49,15 +49,15 @@ final class LockScreenWidgetPreviewManager: ObservableObject {
     func showPreview() {
         guard !isPreviewVisible else { return }
         isPreviewVisible = true
+        calendarPreviewEvents = makeCalendarPreviewEvents()
         ensurePreviewWindow()
-        applyPreviewState()
         renderPreview()
     }
 
     func hidePreview() {
         guard isPreviewVisible else { return }
         isPreviewVisible = false
-        restorePreviewState()
+        calendarPreviewEvents = []
         closePreviewWindow()
     }
 
@@ -198,6 +198,7 @@ final class LockScreenWidgetPreviewManager: ObservableObject {
         let scene = LockScreenPreviewScene(
             screenSize: screen.frame.size,
             weatherSnapshot: mockWeatherSnapshot(),
+            calendarEvents: calendarPreviewEvents,
             showsWeather: Defaults[.enableLockScreenWeatherWidget],
             showsTimer: Defaults[.enableTimerFeature] && Defaults[.enableLockScreenTimerWidget],
             showsMediaPanel: Defaults[.enableLockScreenMediaWidget]
@@ -223,6 +224,7 @@ final class LockScreenWidgetPreviewManager: ObservableObject {
         let scene = LockScreenPreviewScene(
             screenSize: screen.frame.size,
             weatherSnapshot: mockWeatherSnapshot(),
+            calendarEvents: calendarPreviewEvents,
             showsWeather: Defaults[.enableLockScreenWeatherWidget],
             showsTimer: Defaults[.enableTimerFeature] && Defaults[.enableLockScreenTimerWidget],
             showsMediaPanel: Defaults[.enableLockScreenMediaWidget]
@@ -251,40 +253,7 @@ final class LockScreenWidgetPreviewManager: ObservableObject {
         previewWindow = nil
     }
 
-    private func applyPreviewState() {
-        applyFocusPreviewState()
-        applyCalendarPreviewEvents()
-    }
-
-    private func restorePreviewState() {
-        restoreFocusPreviewState()
-        CalendarManager.shared.setLockScreenPreviewEvents(nil)
-    }
-
-    private func applyFocusPreviewState() {
-        let manager = DoNotDisturbManager.shared
-        if cachedFocusState == nil {
-            cachedFocusState = FocusPreviewState(
-                isActive: manager.isDoNotDisturbActive,
-                name: manager.currentFocusModeName,
-                identifier: manager.currentFocusModeIdentifier
-            )
-        }
-        manager.isDoNotDisturbActive = true
-        manager.currentFocusModeName = "Do Not Disturb"
-        manager.currentFocusModeIdentifier = "com.apple.donotdisturb"
-    }
-
-    private func restoreFocusPreviewState() {
-        guard let cachedFocusState else { return }
-        let manager = DoNotDisturbManager.shared
-        manager.isDoNotDisturbActive = cachedFocusState.isActive
-        manager.currentFocusModeName = cachedFocusState.name
-        manager.currentFocusModeIdentifier = cachedFocusState.identifier
-        self.cachedFocusState = nil
-    }
-
-    private func applyCalendarPreviewEvents() {
+    private func makeCalendarPreviewEvents() -> [EventModel] {
         let now = Date()
         let reminderCalendar = CalendarModel(
             accountName: "Preview",
@@ -338,14 +307,8 @@ final class LockScreenWidgetPreviewManager: ObservableObject {
             conferenceURL: nil
         )
 
-        CalendarManager.shared.setLockScreenPreviewEvents([reminderEvent, event])
+        return [reminderEvent, event]
     }
-}
-
-private struct FocusPreviewState {
-    let isActive: Bool
-    let name: String
-    let identifier: String
 }
 
 private final class PreviewWindowDelegate: NSObject, NSWindowDelegate {
@@ -363,6 +326,7 @@ private final class PreviewWindowDelegate: NSObject, NSWindowDelegate {
 private struct LockScreenPreviewScene: View {
     let screenSize: CGSize
     let weatherSnapshot: LockScreenWeatherSnapshot
+    let calendarEvents: [EventModel]
     let showsWeather: Bool
     let showsTimer: Bool
     let showsMediaPanel: Bool
@@ -404,7 +368,7 @@ private struct LockScreenPreviewScene: View {
                     }
 
                     if showsWeather {
-                        LockScreenWeatherWidget(snapshot: weatherSnapshot, isPreview: true)
+                        LockScreenWeatherWidget(snapshot: weatherSnapshot, previewEvents: calendarEvents)
                             .fixedSize()
                             .background(PreviewSizeReader(size: $weatherSize))
                             .position(centerPoint(for: swiftUIFrame(for: weatherFrame)))

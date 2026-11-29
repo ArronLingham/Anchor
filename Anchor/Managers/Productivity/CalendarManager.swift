@@ -59,8 +59,6 @@ class CalendarManager: ObservableObject {
     @Published private(set) var launcherEvents: [EventModel] = []
     private var lastLauncherEventsFetchDate: Date?
 
-    private var lockScreenPreviewEvents: [EventModel]?
-
     private let calendarService: CalendarServiceProviding
     private let authorizationStatus: (EKEntityType) -> EKAuthorizationStatus
     private var lastEventsFetchDate: Date?
@@ -156,7 +154,7 @@ class CalendarManager: ObservableObject {
             if !launcherEvents.isEmpty { launcherEvents = [] }
             lastLauncherEventsFetchDate = nil
         }
-        if !wanted.contains(.lockScreen), lockScreenPreviewEvents == nil {
+        if !wanted.contains(.lockScreen) {
             if !lockScreenEvents.isEmpty { lockScreenEvents = [] }
             lastLockScreenEventsFetchDate = nil
         }
@@ -393,16 +391,6 @@ class CalendarManager: ObservableObject {
 
     func updateLockScreenEvents(force: Bool = false) async {
         guard !Task.isCancelled else { return }
-        if let previewEvents = lockScreenPreviewEvents {
-            if lockScreenEvents != previewEvents {
-                withAnimation(.smooth(duration: 0.25)) {
-                    lockScreenEvents = previewEvents
-                }
-            }
-            lastLockScreenEventsFetchDate = Date()
-            return
-        }
-
         guard scopes.contains(.lockScreen), hasCalendarAccess else { return }
         let generation = generation
         let now = Date()
@@ -459,7 +447,7 @@ class CalendarManager: ObservableObject {
             guard !Task.isCancelled else { return [] }
             return await service.events(from: startDate, to: endDate, calendars: nil, includeReminders: true)
         }
-        guard !Task.isCancelled, self.generation == generation, lockScreenPreviewEvents == nil else { return }
+        guard !Task.isCancelled, self.generation == generation else { return }
 
         if lockScreenEvents == fetched {
             lastLockScreenEventsFetchDate = Date()
@@ -485,20 +473,6 @@ class CalendarManager: ObservableObject {
 
         guard !Task.isCancelled, self.generation == generation else { return }
         if lockScreenReminders != reminders { lockScreenReminders = reminders }
-    }
-
-    func setLockScreenPreviewEvents(_ events: [EventModel]?) {
-        lockScreenPreviewEvents = events
-        guard let events else {
-            lockScreenEvents = []
-            lastLockScreenEventsFetchDate = nil
-            if scopes.contains(.lockScreen) { scheduleEventStoreRefresh(after: 0, force: true) }
-            return
-        }
-        withAnimation(.smooth(duration: 0.25)) {
-            lockScreenEvents = events
-        }
-        lastLockScreenEventsFetchDate = Date()
     }
 
     private func updateEvents(force: Bool = false) async {

@@ -141,10 +141,6 @@ enum CalendarDemandTests {
         await wait { manager.launcherEvents.map(\.id) == ["current"] }
         manager.setConsumer(.launcher, id: launcher, mounted: false)
 
-        manager.setLockScreenPreviewEvents([.init(id: "preview")])
-        precondition(manager.lockScreenEvents.map(\.id) == ["preview"])
-        manager.setLockScreenPreviewEvents(nil)
-        precondition(manager.lockScreenEvents.isEmpty)
         manager.setConsumer(.lockScreen, id: lock, mounted: true)
         await wait { await service.requested.last == "lock" }
         Defaults[.lockScreenShowCalendarEvent] = false
@@ -197,7 +193,7 @@ enum CalendarDemandTests {
         store.completion?([])
         try? await Task.sleep(for: .milliseconds(20))
         precondition(store.cancelCount == 1)
-        print("Calendar demand, independent consumers, synthetic preview, and EventKit cancellation checks passed")
+        print("Calendar demand, independent consumers and EventKit cancellation checks passed")
     }
 
     @MainActor

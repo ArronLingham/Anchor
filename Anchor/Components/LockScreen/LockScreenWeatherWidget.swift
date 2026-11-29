@@ -25,9 +25,47 @@ import CoreGraphics
 
 struct LockScreenWeatherWidget: View {
 	let snapshot: LockScreenWeatherSnapshot
-	var isPreview = false
+	var previewEvents: [EventModel]?
+
+	var body: some View {
+		if let previewEvents {
+			LockScreenWeatherWidgetContent(
+				snapshot: snapshot, events: previewEvents, isFocusActive: true,
+				focusName: "Do Not Disturb", focusIdentifier: "com.apple.donotdisturb",
+				refreshCalendar: nil
+			)
+		} else {
+			LiveLockScreenWeatherWidget(snapshot: snapshot)
+		}
+	}
+}
+
+private struct LiveLockScreenWeatherWidget: View {
+	let snapshot: LockScreenWeatherSnapshot
 	@ObservedObject private var focusManager = DoNotDisturbManager.shared
 	@ObservedObject private var calendarManager = CalendarManager.shared
+	@Default(.lockScreenShowCalendarEvent) private var showsCalendar
+
+	var body: some View {
+		LockScreenWeatherWidgetContent(
+			snapshot: snapshot, events: calendarManager.lockScreenEvents,
+			isFocusActive: focusManager.isDoNotDisturbActive,
+			focusName: focusManager.currentFocusModeName,
+			focusIdentifier: focusManager.currentFocusModeIdentifier,
+			refreshCalendar: { await calendarManager.updateLockScreenEvents(force: true) }
+		)
+		.calendarConsumer(.lockScreen, enabled: showsCalendar)
+	}
+}
+
+private struct LockScreenWeatherWidgetContent: View {
+	let snapshot: LockScreenWeatherSnapshot
+	let events: [EventModel]
+	let isFocusActive: Bool
+	let focusName: String
+	let focusIdentifier: String
+	let refreshCalendar: (() async -> Void)?
+
 	@Default(.enableDoNotDisturbDetection) private var focusDetectionEnabled
 	@Default(.showDoNotDisturbIndicator) private var focusIndicatorEnabled
 	@Default(.enableLockScreenFocusWidget) private var lockScreenFocusWidgetEnabled
@@ -343,7 +381,7 @@ struct LockScreenWeatherWidget: View {
 	}
 
 	private func passesLockScreenCalendarFilter(_ event: EventModel) -> Bool {
-		guard let allowed = lockScreenAllowedCalendarIDs else { return true }
+		guard refreshCalendar != nil, let allowed = lockScreenAllowedCalendarIDs else { return true }
 		guard !allowed.isEmpty else { return false }
 		return allowed.contains(event.calendar.id)
 	}
@@ -352,7 +390,7 @@ struct LockScreenWeatherWidget: View {
 		let now = currentTime
 
 		if lockScreenShowCalendarEventEntireDuration {
-			let candidates = calendarManager.lockScreenEvents
+			let candidates = events
 				.filter { $0.end >= now }
 				.filter(passesLockScreenCalendarFilter)
 				.filter { isEventEligibleForLookahead($0, now: now) }
@@ -369,7 +407,7 @@ struct LockScreenWeatherWidget: View {
 				Calendar.current.date(byAdding: .minute, value: graceMinutes, to: event.start) ?? event.start
 			}
 
-			let activeCandidates = calendarManager.lockScreenEvents
+			let activeCandidates = events
 				.filter { !$0.isAllDay }
 				.filter(passesLockScreenCalendarFilter)
 				.filter { $0.start <= now && $0.end >= now }
@@ -381,7 +419,7 @@ struct LockScreenWeatherWidget: View {
 			}
 		}
 
-		let upcoming = calendarManager.lockScreenEvents
+		let upcoming = events
 			.filter { $0.start > now }
 			.filter(passesLockScreenCalendarFilter)
 			.filter { isEventEligibleForLookahead($0, now: now) }
@@ -512,13 +550,12 @@ struct LockScreenWeatherWidget: View {
 		.background(Color.clear)
 		.shadow(color: .black.opacity(0.35), radius: 8, x: 0, y: 3)
 		.onReceive(minuteTicker.$now) { currentTime = $0 }
-        .calendarConsumer(.lockScreen, enabled: !isPreview && lockScreenShowCalendarEvent)
-        .task(id: !isPreview && lockScreenShowCalendarEvent ? [
+        .task(id: refreshCalendar != nil && lockScreenShowCalendarEvent ? [
             String(Int(currentTime.timeIntervalSince1970 / 60)),
             lockScreenCalendarEventLookaheadWindow
         ] : nil) {
-            guard !isPreview, lockScreenShowCalendarEvent else { return }
-            await calendarManager.updateLockScreenEvents(force: true)
+            guard lockScreenShowCalendarEvent else { return }
+            await refreshCalendar?()
         }
 		.onAppear {
 			minuteTicker.start()
@@ -1174,12 +1211,12 @@ struct LockScreenWeatherWidget: View {
 		lockScreenFocusWidgetEnabled &&
 		focusDetectionEnabled &&
 		focusIndicatorEnabled &&
-		focusManager.isDoNotDisturbActive &&
+		isFocusActive &&
 		!focusDisplayName.isEmpty
 	}
 
 	private var focusDisplayName: String {
-		let trimmed = focusManager.currentFocusModeName.trimmingCharacters(in: .whitespacesAndNewlines)
+		let trimmed = focusName.trimmingCharacters(in: .whitespacesAndNewlines)
 		if !trimmed.isEmpty {
 			return trimmed
 		}
@@ -1192,8 +1229,8 @@ struct LockScreenWeatherWidget: View {
 
 	private var focusMode: FocusModeType {
 		FocusModeType.resolve(
-			identifier: focusManager.currentFocusModeIdentifier,
-			name: focusManager.currentFocusModeName
+			identifier: focusIdentifier,
+			name: focusName
 		)
 	}
 
