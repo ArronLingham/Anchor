@@ -38,6 +38,8 @@ final class FullscreenMediaDetector: ObservableObject {
     @Published private(set) var fullscreenStatus: [String: Bool] = [:]
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
     private var preferences = Set<AnyCancellable>()
+    private var playbackObservation: AnyCancellable?
+    private var playbackSession: UUID?
     private var scan: DispatchWorkItem?
     private var generation = UUID()
 
@@ -51,7 +53,9 @@ final class FullscreenMediaDetector: ObservableObject {
         Defaults.publisher(.hideNotchOption, options: [])
             .receive(on: DispatchQueue.main)
             .sink { [weak self] change in
-                if change.newValue == .never { self?.stopMonitoring() } else { self?.syncMonitoring() }
+                guard let self else { return }
+                if change.newValue != .nowPlayingOnly { self.stopPlaybackObservation() }
+                if change.newValue == .never { self.stopMonitoring() } else { self.syncMonitoring() }
             }
             .store(in: &preferences)
         syncMonitoring()
@@ -67,9 +71,34 @@ final class FullscreenMediaDetector: ObservableObject {
             observe(NSWorkspace.activeSpaceDidChangeNotification, in: NSWorkspace.shared.notificationCenter)
             observe(NSApplication.didChangeScreenParametersNotification, in: .default)
         }
+        if Defaults[.hideNotchOption] == .nowPlayingOnly {
+            observePlaybackIfNeeded()
+        } else {
+            stopPlaybackObservation()
+        }
         scan?.cancel()
         scan = nil
         updateFullScreenStatus()
+    }
+
+    private func observePlaybackIfNeeded() {
+        guard playbackObservation == nil else { return }
+        let session = UUID()
+        playbackSession = session
+        playbackObservation = MusicManager.shared.$bundleIdentifier
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self, self.playbackSession == session,
+                      Defaults[.hideNotchOption] == .nowPlayingOnly else { return }
+                self.scheduleScan(generation: self.generation)
+            }
+    }
+
+    private func stopPlaybackObservation() {
+        playbackSession = nil
+        playbackObservation = nil
     }
 
     private func observe(_ name: Notification.Name, in center: NotificationCenter) {
@@ -93,6 +122,7 @@ final class FullscreenMediaDetector: ObservableObject {
     }
 
     private func stopMonitoring() {
+        stopPlaybackObservation()
         generation = UUID()
         scan?.cancel()
         scan = nil
