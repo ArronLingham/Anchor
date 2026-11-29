@@ -22,6 +22,7 @@ import SwiftUI
 import SkyLightWindow
 import QuartzCore
 import Defaults
+import Combine
 
 @MainActor
 final class LockScreenReminderWidgetPanelManager {
@@ -43,17 +44,142 @@ final class LockScreenReminderWidgetPanelManager {
         window?.isVisible == true
     }
 
-    private init() {}
+    private let calendarConsumerID = UUID()
+    private var preferences = Set<AnyCancellable>()
+    private var reminderObservation: AnyCancellable?
+    private var refreshTask: Task<Void, Never>?
+    private var presentationSession: UUID?
+    private var isLocked = false
+    private var displayedSnapshot: LockScreenReminderWidgetSnapshot?
 
-    func show(with snapshot: LockScreenReminderWidgetSnapshot) {
-        render(snapshot: snapshot, makeVisible: true)
+    private init() {
+        for key in [Defaults.Key<Bool>.enableLockScreenReminderWidget, .hideCompletedReminders, .hideAllDayEvents] {
+            Defaults.publisher(key, options: [])
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] change in
+                    guard let self else { return }
+                    if key.name == Defaults.Keys.enableLockScreenReminderWidget.name, !change.newValue {
+                        self.stopPresentation()
+                    }
+                    self.reconcilePresentation()
+                }
+                .store(in: &preferences)
+        }
+        Publishers.Merge(
+            Defaults.publisher(.reminderLeadTime, options: []).map { _ in () },
+            Defaults.publisher(.reminderSneakPeekDuration, options: []).map { _ in () }
+        )
+        .merge(with: Defaults.publisher(.lockScreenReminderChipStyle, options: []).map { _ in () })
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in self?.refreshReminder() }
+        .store(in: &preferences)
+
+        Defaults.publisher(.lockScreenReminderWidgetHorizontalAlignment, options: []).map { _ in () }
+            .merge(with: Defaults.publisher(.lockScreenReminderWidgetVerticalOffset, options: []).map { _ in () })
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshPosition(animated: true) }
+            .store(in: &preferences)
     }
 
-    func update(with snapshot: LockScreenReminderWidgetSnapshot) {
-        render(snapshot: snapshot, makeVisible: false)
+    func handleLockStateChange(isLocked: Bool) {
+        self.isLocked = isLocked
+        reconcilePresentation()
     }
 
-    func hide() {
+    private var wantsPresentation: Bool {
+        isLocked && Defaults[.enableLockScreenReminderWidget]
+    }
+
+    private func reconcilePresentation() {
+        guard wantsPresentation else {
+            stopPresentation()
+            return
+        }
+        if presentationSession == nil {
+            let session = UUID()
+            presentationSession = session
+            let calendar = CalendarManager.shared
+            calendar.setConsumer(.lockScreenReminder, id: calendarConsumerID, mounted: true)
+            reminderObservation = calendar.$lockScreenReminders
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    guard let self, self.presentationSession == session else { return }
+                    self.refreshReminder()
+                }
+        }
+        refreshReminder()
+    }
+
+    private func stopPresentation() {
+        if presentationSession != nil {
+            presentationSession = nil
+            reminderObservation = nil
+            CalendarManager.shared.setConsumer(.lockScreenReminder, id: calendarConsumerID, mounted: false)
+        }
+        refreshTask?.cancel()
+        refreshTask = nil
+        hide()
+    }
+
+    private func refreshReminder() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        guard let session = presentationSession, wantsPresentation else { return }
+        let now = Date()
+        let reminder = CalendarManager.shared.lockScreenReminders
+            .filter { event in
+                guard event.start > now, case let .reminder(completed) = event.type else { return false }
+                return !(Defaults[.hideCompletedReminders] && completed)
+                    && !(Defaults[.hideAllDayEvents] && event.isAllDay)
+            }
+            .min { $0.start < $1.start }
+
+        guard let reminder else {
+            hide()
+            return
+        }
+        let remaining = reminder.start.timeIntervalSince(now)
+        let leadSeconds = TimeInterval(max(1, Defaults[.reminderLeadTime])) * 60
+        if remaining <= leadSeconds, SystemActivityGate.sessionLockStatus() == true {
+            let criticalWindow = TimeInterval(Defaults[.reminderSneakPeekDuration])
+            let isCritical = remaining <= criticalWindow
+            let minutes = Int(ceil(remaining / 60))
+            let remainingText = minutes == 1
+                ? String(format: String(localized: "in %@"), String(localized: "1 min"))
+                : "\(String(localized: "in \(minutes)")) \(String(localized: "min"))"
+            let calendarColor = NSColor(Color(nsColor: reminder.calendar.color).ensureMinimumBrightness(factor: 0.7))
+            let snapshot = LockScreenReminderWidgetSnapshot(
+                title: reminder.title.isEmpty ? String(localized: "Upcoming Reminder") : reminder.title,
+                eventTimeText: reminder.start.formatted(date: .omitted, time: .shortened),
+                relativeDescription: remainingText,
+                accent: .init(nsColor: isCritical ? .systemRed : calendarColor),
+                chipStyle: Defaults[.lockScreenReminderChipStyle],
+                isCritical: isCritical,
+                iconName: isCritical ? ReminderLiveActivityManager.criticalIconName : ReminderLiveActivityManager.standardIconName
+            )
+            if displayedSnapshot != snapshot || !isVisible {
+                render(snapshot: snapshot)
+                displayedSnapshot = snapshot
+            }
+            scheduleReminderRefresh(after: min(remaining - Double(minutes - 1) * 60,
+                isCritical ? remaining : remaining - criticalWindow), session: session)
+        } else {
+            hide()
+            scheduleReminderRefresh(after: remaining > leadSeconds ? remaining - leadSeconds : remaining, session: session)
+        }
+    }
+
+    private func scheduleReminderRefresh(after delay: TimeInterval, session: UUID) {
+        refreshTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(0.05, delay))) } catch { return }
+            guard let self, !Task.isCancelled, self.presentationSession == session else { return }
+            self.refreshTask = nil
+            self.refreshReminder()
+        }
+    }
+
+    private func hide() {
+        displayedSnapshot = nil
         removeScreenChangeObservers()
         guard let window else { return }
         window.orderOut(nil)
@@ -74,11 +200,8 @@ final class LockScreenReminderWidgetPanelManager {
         }
     }
 
-    private func render(snapshot: LockScreenReminderWidgetSnapshot, makeVisible: Bool) {
+    private func render(snapshot: LockScreenReminderWidgetSnapshot) {
         guard let screen = currentScreen() else { return }
-        if !makeVisible, window == nil {
-            return
-        }
 
         let view = LockScreenReminderWidget(snapshot: snapshot)
         let hostingView = NSHostingView(rootView: view)
@@ -89,10 +212,8 @@ final class LockScreenReminderWidgetPanelManager {
         window.setFrame(frame(for: fittingSize, on: screen), display: true)
         window.contentView = hostingView
 
-        if makeVisible {
-            if geometrySession == nil { registerScreenChangeObservers() }
-            window.orderFrontRegardless()
-        }
+        if geometrySession == nil { registerScreenChangeObservers() }
+        window.orderFrontRegardless()
     }
 
     private func ensureWindow() -> NSWindow {

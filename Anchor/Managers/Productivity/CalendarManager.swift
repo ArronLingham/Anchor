@@ -33,11 +33,11 @@ class CalendarManager: ObservableObject {
     static let shared = CalendarManager()
 
     enum Consumer: Equatable {
-        case glance, dashboard, launcher, lockScreen, settings, lockScreenSettings
+        case glance, dashboard, launcher, lockScreen, lockScreenReminder, settings, lockScreenSettings
     }
 
     private enum Scope: Hashable {
-        case day, upcoming, lockScreen, calendarLists, reminderLists
+        case day, upcoming, lockScreen, lockScreenReminder, calendarLists, reminderLists
     }
 
     private var consumers: [UUID: Consumer] = [:]
@@ -55,6 +55,7 @@ class CalendarManager: ObservableObject {
     @Published var calendarAuthorizationStatus: EKAuthorizationStatus = .notDetermined
     @Published var reminderAuthorizationStatus: EKAuthorizationStatus = .notDetermined
     @Published var lockScreenEvents: [EventModel] = []
+    @Published private(set) var lockScreenReminders: [EventModel] = []
     @Published private(set) var launcherEvents: [EventModel] = []
     private var lastLauncherEventsFetchDate: Date?
 
@@ -94,7 +95,7 @@ class CalendarManager: ObservableObject {
         currentWeekStartDate = CalendarManager.startOfDay(Date())
         refreshAuthorizationStatus()
         for key in [Defaults.Key<Bool>.showCalendar, .enableReminderLiveActivity,
-                    .enableLauncher, .launcherShowCalendarWidget, .lockScreenShowCalendarEvent] {
+                    .enableLauncher, .launcherShowCalendarWidget, .lockScreenShowCalendarEvent, .enableLockScreenReminderWidget] {
             Defaults.publisher(key, options: [])
                 .sink { [weak self] _ in
                     if Thread.isMainThread {
@@ -126,6 +127,7 @@ class CalendarManager: ObservableObject {
         case .glance: return Defaults[.showCalendar]
         case .launcher: return Defaults[.enableLauncher] && Defaults[.launcherShowCalendarWidget]
         case .lockScreen, .lockScreenSettings: return Defaults[.lockScreenShowCalendarEvent]
+        case .lockScreenReminder: return Defaults[.enableLockScreenReminderWidget]
         case .dashboard, .settings: return true
         }
     }
@@ -136,6 +138,7 @@ class CalendarManager: ObservableObject {
         if owners.contains(.glance) || Defaults[.enableReminderLiveActivity] { wanted.insert(.day) }
         if owners.contains(.launcher) || owners.contains(.dashboard) { wanted.insert(.upcoming) }
         if owners.contains(.lockScreen) { wanted.insert(.lockScreen) }
+        if owners.contains(.lockScreenReminder) { wanted.insert(.lockScreenReminder) }
         if owners.contains(.settings) || owners.contains(.lockScreenSettings) { wanted.insert(.calendarLists) }
         if owners.contains(.settings) { wanted.insert(.reminderLists) }
         guard wanted != scopes else { return }
@@ -158,6 +161,7 @@ class CalendarManager: ObservableObject {
             lastLockScreenEventsFetchDate = nil
         }
 
+        if !wanted.contains(.lockScreenReminder), !lockScreenReminders.isEmpty { lockScreenReminders = [] }
         if !wanted.contains(.reminderLists), !reminderLists.isEmpty { reminderLists = [] }
         if !wanted.contains(.calendarLists), !eventCalendars.isEmpty { eventCalendars = [] }
         if !wanted.contains(.calendarLists) || !wanted.contains(.reminderLists) {
@@ -235,6 +239,7 @@ class CalendarManager: ObservableObject {
         guard !Task.isCancelled, self.generation == generation else { return }
         await updateLauncherEvents(force: force)
         await updateLockScreenEvents(force: true)
+        await updateLockScreenReminders()
         await updateEvents(force: force)
         guard !Task.isCancelled, self.generation == generation else { return }
         nextAllowedEventStoreRefresh = Date().addingTimeInterval(eventStoreChangeThrottle)
@@ -465,6 +470,21 @@ class CalendarManager: ObservableObject {
             lockScreenEvents = fetched
         }
         lastLockScreenEventsFetchDate = Date()
+    }
+
+    private func updateLockScreenReminders() async {
+        guard scopes.contains(.lockScreenReminder), !Task.isCancelled else { return }
+        let generation = generation
+        let now = Date()
+        let end = Calendar.current.date(byAdding: .day, value: 1, to: now) ?? now
+        let service = calendarService
+        let reminders: [EventModel] = hasReminderAccess ? await eventFetchLimiter.run {
+            guard !Task.isCancelled else { return [EventModel]() }
+            return await service.reminders(from: now, to: end)
+        } : []
+
+        guard !Task.isCancelled, self.generation == generation else { return }
+        if lockScreenReminders != reminders { lockScreenReminders = reminders }
     }
 
     func setLockScreenPreviewEvents(_ events: [EventModel]?) {

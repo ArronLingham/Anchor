@@ -30,6 +30,7 @@ extension Defaults.Key where Value == Bool {
     static var enableReminderLiveActivity: Self { .init(name: "activity", initialValue: false) }
     static var enableLauncher: Self { .init(name: "launcher", initialValue: true) }
     static var launcherShowCalendarWidget: Self { .init(name: "calendarWidget", initialValue: true) }
+    static var enableLockScreenReminderWidget: Self { .init(name: "lockReminder", initialValue: true) }
     static var lockScreenShowCalendarEvent: Self { .init(name: "lockCalendar", initialValue: true) }
 }
 extension Defaults.Key where Value == CalendarSelection {
@@ -49,6 +50,7 @@ enum Logger {
 protocol CalendarServiceProviding {
     func calendars(includeReminders: Bool) async -> [CalendarModel]
     func events(from start: Date, to end: Date, calendars: Set<String>?, includeReminders: Bool) async -> [EventModel]
+    func reminders(from start: Date, to end: Date) async -> [EventModel]
     func requestAccess(to entity: EKEntityType) async -> Bool
     func setReminderCompleted(reminderID: String, completed: Bool) async
 }
@@ -56,6 +58,7 @@ protocol CalendarServiceProviding {
 final class CalendarService: CalendarServiceProviding {
     func calendars(includeReminders: Bool) async -> [CalendarModel] { [] }
     func events(from start: Date, to end: Date, calendars: Set<String>?, includeReminders: Bool) async -> [EventModel] { [] }
+    func reminders(from start: Date, to end: Date) async -> [EventModel] { [] }
     func requestAccess(to entity: EKEntityType) async -> Bool { false }
     func setReminderCompleted(reminderID: String, completed: Bool) async {}
 }
@@ -69,6 +72,11 @@ actor CalendarFixture: CalendarServiceProviding {
     private(set) var prompts = 0
     private(set) var requested: [String] = []
     private var pending: [Query] = []
+
+    func reminders(from start: Date, to end: Date) async -> [EventModel] {
+        requested.append("lockReminder")
+        return await withCheckedContinuation { pending.append(Query(scope: "lockReminder", continuation: $0)) }
+    }
 
     func calendars(includeReminders: Bool) async -> [CalendarModel] {
         reads.append(includeReminders)
@@ -155,6 +163,21 @@ enum CalendarDemandTests {
         precondition(manager.events.isEmpty && manager.eventCalendars.isEmpty)
         let listReads = await service.reads
         precondition(listReads.isEmpty, "Rendering events does not reload calendar or reminder lists")
+        let reminder = UUID()
+        manager.setConsumer(.lockScreenReminder, id: reminder, mounted: true)
+        await wait { await service.requested.last == "lockReminder" }
+        Defaults[.enableLockScreenReminderWidget] = false
+        await service.complete("lockReminder", event: "retired reminder")
+        try? await Task.sleep(for: .milliseconds(20))
+        precondition(manager.lockScreenReminders.isEmpty)
+        Defaults[.enableLockScreenReminderWidget] = true
+        await wait { await service.requested.filter { $0 == "lockReminder" }.count == 2 }
+        await service.complete("lockReminder", event: "current reminder")
+        await wait { manager.lockScreenReminders.map(\.id) == ["current reminder"] }
+        precondition(manager.events.isEmpty && manager.lockScreenEvents.isEmpty)
+        manager.setConsumer(.lockScreenReminder, id: reminder, mounted: false)
+        precondition(manager.lockScreenReminders.isEmpty)
+
         let settings = UUID()
         Defaults[.lockScreenShowCalendarEvent] = true
         manager.setConsumer(.lockScreenSettings, id: settings, mounted: true)

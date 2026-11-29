@@ -161,6 +161,7 @@ class LockScreenManager: ObservableObject {
                 LockScreenWeatherManager.shared.showWeatherWidget()
             }
             LockScreenTimerWidgetManager.shared.handleLockStateChange(isLocked: true)
+            LockScreenReminderWidgetPanelManager.shared.handleLockStateChange(isLocked: true)
         }
 
         // THEN trigger lock icon in Atoll (only if enabled in settings)
@@ -230,6 +231,7 @@ class LockScreenManager: ObservableObject {
         LockScreenLiveActivityWindowManager.shared.showUnlockAndScheduleHide()
         LockScreenWeatherManager.shared.hideWeatherWidget()
         LockScreenTimerWidgetManager.shared.handleLockStateChange(isLocked: false)
+        LockScreenReminderWidgetPanelManager.existing?.handleLockStateChange(isLocked: false)
         
         // Update state immediately
         if Defaults[.enableLockScreenLiveActivity] {

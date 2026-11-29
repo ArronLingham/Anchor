@@ -29,6 +29,7 @@ protocol CalendarServiceProviding {
     func requestAccess(to type: EKEntityType) async -> Bool
     func calendars(includeReminders: Bool) async -> [CalendarModel]
     func events(from start: Date, to end: Date, calendars: Set<String>?, includeReminders: Bool) async -> [EventModel]
+    func reminders(from start: Date, to end: Date) async -> [EventModel]
     func setReminderCompleted(reminderID: String, completed: Bool) async
 }
 
@@ -98,6 +99,11 @@ class CalendarService: CalendarServiceProviding {
                 from: start, to: end, calendars: includedCalendars(for: .reminder)))
         }
         return events.sorted { $0.start < $1.start }
+    }
+
+    func reminders(from start: Date, to end: Date) async -> [EventModel] {
+        guard !Task.isCancelled, hasAccess(to: .reminder) else { return [] }
+        return await fetchReminders(from: start, to: end, calendars: store.calendars(for: .reminder))
     }
 
     private func fetchReminders(from start: Date, to end: Date, calendars: [EKCalendar]) async -> [EventModel] {
