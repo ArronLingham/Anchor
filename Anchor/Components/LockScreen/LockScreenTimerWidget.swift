@@ -71,8 +71,14 @@ private struct LiveLockScreenTimerWidget: View {
         )
     }
 
+    private var canControlTimer: Bool {
+        Defaults[.enableTimerFeature] && Defaults[.enableLockScreenTimerWidget]
+            && timerManager.hasManualTimerRunning
+            && SystemActivityGate.sessionLockStatus() == true
+    }
+
     private func togglePause() {
-        guard timerManager.allowsManualInteraction else { return }
+        guard canControlTimer else { return }
         if timerManager.isPaused {
             timerManager.resumeTimer()
         } else {
@@ -81,25 +87,10 @@ private struct LiveLockScreenTimerWidget: View {
     }
 
     private func stopTimer() {
-        let allowsManualInteraction = timerManager.allowsManualInteraction
-
+        guard canControlTimer else { return }
         LockScreenTimerWidgetPanelManager.shared.hide()
-
-        Task.detached(priority: .userInitiated) { [allowsManualInteraction] in
-            try? await Task.sleep(nanoseconds: LockScreenTimerWidgetPanelManager.hideAnimationDurationNanoseconds)
-
-            guard !Task.isCancelled else { return }
-
-            await MainActor.run {
-                if allowsManualInteraction {
-                    TimerManager.shared.stopTimer()
-                } else {
-                    TimerManager.shared.endExternalTimer(triggerSmoothClose: false)
-                }
-            }
-        }
+        timerManager.stopTimer()
     }
-
 }
 
 private struct LockScreenTimerWidgetContent: View {
@@ -367,11 +358,8 @@ private struct LockScreenTimerWidgetContent: View {
 }
 
 #Preview {
-    LockScreenTimerWidget()
+    LockScreenTimerWidget(isPreview: true)
         .frame(width: LockScreenTimerWidget.preferredSize.width, height: LockScreenTimerWidget.preferredSize.height)
         .padding()
         .background(Color.black)
-        .onAppear {
-            TimerManager.shared.startDemoTimer(duration: 1783)
-        }
 }
