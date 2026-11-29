@@ -38,9 +38,10 @@ class BatteryActivityManager {
     var onTimeToFullChargeChange: ((Int) -> Void)?
 
     private var batterySource: CFRunLoopSource?
-    private var observers: [(BatteryEvent) -> Void] = []
+    private var observers: [Int: (BatteryEvent) -> Void] = [:]
+    private var nextObserverID = 0
     private var previousBatteryInfo: BatteryInfo?
-    private var notificationQueue: [BatteryEvent] = []
+    private var notificationQueue: [(event: BatteryEvent, observers: [Int])] = []
     private var isProcessingNotifications = false
 
     enum BatteryEvent {
@@ -191,7 +192,8 @@ class BatteryActivityManager {
     /// Enqueues a notification to be processed
     /// - Parameter event: The battery event
     private func enqueueNotification(_ event: BatteryEvent) {
-        notificationQueue.append(event)
+        guard !observers.isEmpty else { return }
+        notificationQueue.append((event, observers.keys.sorted()))
         processNextNotification()
     }
     
@@ -202,10 +204,10 @@ class BatteryActivityManager {
         guard !isProcessingNotifications, !notificationQueue.isEmpty else { return }
         isProcessingNotifications = true
         
-        let event = notificationQueue.removeFirst()
+        let notification = notificationQueue.removeFirst()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self = self else { return }
-            self.notifyObservers(event: event)
+            self.notifyObservers(event: notification.event, observerIDs: notification.observers)
             self.isProcessingNotifications = false
             
             // Check if there are more items in the queue
@@ -305,24 +307,25 @@ class BatteryActivityManager {
     /// - Parameter observer: The observer closure to be called on battery events
     /// - Returns: The ID of the observer for later removal
     func addObserver(_ observer: @escaping (BatteryEvent) -> Void) -> Int {
-        observers.append(observer)
-        return observers.count - 1
+        let id = nextObserverID
+        nextObserverID += 1
+        observers[id] = observer
+        return id
     }
 
     /// Removes an observer by its ID
     /// - Parameter id: The ID of the observer to be removed
     func removeObserver(byId id: Int) {
-        guard id >= 0 && id < observers.count else { return }
-        observers.remove(at: id)
+        observers.removeValue(forKey: id)
     }
     
     /// Notifies all observers of a battery event
     /// - Parameter event: The battery event to notify
-    private func notifyObservers(event: BatteryEvent) {
+    private func notifyObservers(event: BatteryEvent, observerIDs: [Int]) {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            for observer in self.observers {
-                observer(event)
+            for id in observerIDs {
+                self.observers[id]?(event)
             }
         }
     }

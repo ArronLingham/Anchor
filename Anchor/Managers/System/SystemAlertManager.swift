@@ -182,6 +182,7 @@ final class SystemAlertManager: ObservableObject {
 
     private let sustainedCPU = SustainedCondition(requiredSeconds: 300)
     private var batteryObserverID: Int?
+    private var batterySession: UUID?
     private var lastBatteryCharging = false
     private var lastBatteryLevel: Double = 100
 
@@ -191,8 +192,12 @@ final class SystemAlertManager: ObservableObject {
         guard !started else { return }
         started = true
 
-        for key in [Defaults.Keys.enableBatteryAlert, Defaults.Keys.enableDiskAlert,
-                    Defaults.Keys.enableCPUAlert] {
+        Defaults.publisher(.enableBatteryAlert, options: [])
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] change in self?.syncBatteryObservation(enabled: change.newValue) }
+            .store(in: &cancellables)
+
+        for key in [Defaults.Keys.enableDiskAlert, Defaults.Keys.enableCPUAlert] {
             Defaults.publisher(key)
                 .sink { [weak self] _ in Task { @MainActor in self?.syncTimer() } }
                 .store(in: &cancellables)
@@ -202,7 +207,22 @@ final class SystemAlertManager: ObservableObject {
             .store(in: &cancellables)
 
         syncTimer()
-        observeBattery()
+        syncBatteryObservation(enabled: Defaults[.enableBatteryAlert])
+    }
+
+    private func syncBatteryObservation(enabled: Bool) {
+        if enabled {
+            observeBattery()
+        } else {
+            batterySession = nil
+            if let batteryObserverID {
+                BatteryActivityManager.shared.removeObserver(byId: batteryObserverID)
+                self.batteryObserverID = nil
+            }
+            active.remove(.batteryLow)
+            lastCleared.removeValue(forKey: .batteryLow)
+            if visibleAlert?.kind == .batteryLow { dismissVisibleAlert() }
+        }
     }
 
     /// Subscribes to `BatteryActivityManager`, which already owns an
@@ -210,10 +230,14 @@ final class SystemAlertManager: ObservableObject {
     /// there is no battery timer — the OS signals when the level actually
     /// moves, which on a plugged-in machine is never.
     private func observeBattery() {
+        guard Defaults[.enableBatteryAlert], batteryObserverID == nil else { return }
         let manager = BatteryActivityManager.shared
+        let session = UUID()
+        batterySession = session
         batteryObserverID = manager.addObserver { [weak self] event in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.batterySession == session,
+                      Defaults[.enableBatteryAlert] else { return }
                 switch event {
                 case .batteryLevelChanged(let level):
                     self.lastBatteryLevel = Double(level)
