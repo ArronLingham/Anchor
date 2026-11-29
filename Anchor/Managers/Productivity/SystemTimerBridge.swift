@@ -835,12 +835,7 @@ final class SystemTimerBridge {
             guard TimerManager.shared.isExternalTimerActive else { return }
             if didComplete {
                 self.logDebug("Timer finished; scheduling delayed cleanup")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
-                    if TimerManager.shared.isExternalTimerActive {
-                        self.logDebug("Delayed cleanup firing; ending external timer")
-                        TimerManager.shared.endExternalTimer(triggerSmoothClose: false)
-                    }
-                }
+                TimerManager.shared.scheduleCompletedExternalTimerCleanup()
             } else {
                 self.logDebug("Ending external timer immediately")
                 TimerManager.shared.endExternalTimer(triggerSmoothClose: true)

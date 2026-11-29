@@ -280,6 +280,7 @@ class TimerManager: ObservableObject {
         timerInstance?.invalidate()
         timerInstance = nil
         soundPlayer?.stop()
+        timerGeneration = UUID()
 
         activeSource = .external
 
@@ -303,6 +304,9 @@ class TimerManager: ObservableObject {
     func updateExternalTimer(remaining: TimeInterval, totalDuration: TimeInterval?, isPaused paused: Bool, name: String? = nil) {
         guard Defaults[.enableTimerFeature], Defaults[.mirrorSystemTimer] else { return }
         guard activeSource == .external else { return }
+        if isFinished, remaining > 0 {
+            timerGeneration = UUID()
+        }
 
         if let name, !name.isEmpty, name != timerName {
             timerName = name
@@ -332,6 +336,16 @@ class TimerManager: ObservableObject {
         isFinished = true
         lastUpdated = Date()
         scheduleSmoothClose()
+    }
+
+    func scheduleCompletedExternalTimerCleanup() {
+        guard isExternalTimerActive, isFinished else { return }
+        let generation = timerGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) { [weak self] in
+            guard let self, self.timerGeneration == generation, self.isFinished,
+                  Defaults[.enableTimerFeature], Defaults[.mirrorSystemTimer] else { return }
+            self.endExternalTimer(triggerSmoothClose: false)
+        }
     }
 
     func endExternalTimer(triggerSmoothClose: Bool) {
