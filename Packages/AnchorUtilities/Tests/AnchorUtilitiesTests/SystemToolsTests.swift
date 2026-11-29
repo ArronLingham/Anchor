@@ -4,6 +4,21 @@ import XCTest
 @testable import AnchorUtilities
 
 final class SystemToolsTests: XCTestCase {
+    func testSmoothScrollEmissionRequiresCurrentFeatureAndPreference() throws {
+        let domain = "Anchor.scroll-frame-test." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let feature = AppFeature.smoothScroll
+        defaults.set(true, forKey: feature.availabilityKey)
+        defaults.set(true, forKey: DefaultsKey.smoothScrollEnabled)
+        XCTAssertTrue(SmoothScrollService.isRequested(in: defaults))
+        defaults.set(false, forKey: DefaultsKey.smoothScrollEnabled)
+        XCTAssertFalse(SmoothScrollService.isRequested(in: defaults))
+        defaults.set(true, forKey: DefaultsKey.smoothScrollEnabled)
+        defaults.set(false, forKey: feature.availabilityKey)
+        XCTAssertFalse(SmoothScrollService.isRequested(in: defaults))
+    }
+
     func testSamplingGateRetiresQueuedReadsAcrossOffAndOnTransitions() {
         let gate = SystemMonitorSamplingGate()
         let queuedWhileOn = gate.capture()

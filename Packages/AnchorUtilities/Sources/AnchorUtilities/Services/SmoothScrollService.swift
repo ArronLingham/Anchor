@@ -71,12 +71,15 @@ final class SmoothScrollService: ObservableObject {
         }
     }
 
+    static func isRequested(in preferences: UserDefaults = UtilityPreferences.standard) -> Bool {
+        AppFeature.smoothScroll.isAvailable(in: preferences)
+            && preferences.bool(forKey: DefaultsKey.smoothScrollEnabled)
+    }
+
     /// Applies the persisted preference; safe to call repeatedly.
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
-        let wanted = AppFeature.smoothScroll.isAvailable
-            && UtilityPreferences.standard.bool(forKey: DefaultsKey.smoothScrollEnabled)
-        if SessionActivitySupport.tapShouldRun(featureWanted: wanted,
+        if SessionActivitySupport.tapShouldRun(featureWanted: Self.isRequested(),
                                                accessibilityGranted: AXIsProcessTrusted(),
                                                sessionIsActive: SessionActivity.shared.isActive) {
             start()
@@ -175,24 +178,23 @@ final class SmoothScrollService: ObservableObject {
         // the stall is the reason the tap was disabled and re-arming feeds it.
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             stopGlide()
-            let wanted = AppFeature.smoothScroll.isAvailable
-                && UtilityPreferences.standard.bool(forKey: DefaultsKey.smoothScrollEnabled)
             let shouldRearm = SessionActivitySupport.tapShouldRun(
-                featureWanted: wanted,
+                featureWanted: Self.isRequested(),
                 accessibilityGranted: AXIsProcessTrusted(),
                 sessionIsActive: SessionActivity.shared.isActive
             )
             if shouldRearm, let tap {
                 CGEvent.tapEnable(tap: tap, enable: true)
-            } else {
+            } else if let retiredTap = tap {
                 DispatchQueue.main.async { [weak self] in
-                    self?.stop()
-                    self?.syncWithPreferences()
+                    guard let self, self.tap === retiredTap else { return }
+                    self.stop()
+                    self.syncWithPreferences()
                 }
             }
             return Unmanaged.passUnretained(event)
         }
-        guard type == .scrollWheel else { return Unmanaged.passUnretained(event) }
+        guard type == .scrollWheel, Self.isRequested() else { return Unmanaged.passUnretained(event) }
         if AppSwitcher.shared.scrollNavigationActive {
             stopGlide()
             return Unmanaged.passUnretained(event)
@@ -433,8 +435,9 @@ final class SmoothScrollService: ObservableObject {
         }
 
         lastFrameTimestamp = ProcessInfo.processInfo.systemUptime - SmoothScrollSupport.frameInterval
-        let timer = Timer(timeInterval: SmoothScrollSupport.frameInterval, repeats: true) { [weak self] _ in
-            self?.emitTimerFrame()
+        let timer = Timer(timeInterval: SmoothScrollSupport.frameInterval, repeats: true) { [weak self] timer in
+            guard let self, self.frameTimer === timer else { return }
+            self.emitTimerFrame()
         }
         RunLoop.main.add(timer, forMode: .common)
         frameTimer = timer
@@ -472,6 +475,10 @@ final class SmoothScrollService: ObservableObject {
     }
 
     private func emitFrame(at timestamp: TimeInterval, firstElapsed: TimeInterval) {
+        guard Self.isRequested() else {
+            stopGlide()
+            return
+        }
         let elapsed: TimeInterval
         if let lastFrameTimestamp {
             elapsed = timestamp - lastFrameTimestamp
