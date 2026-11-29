@@ -315,6 +315,8 @@ final class FullScreenArtworkWindowManager: ObservableObject {
     private var activeArtist: String?
     private var trackChangeCancellable: AnyCancellable?
     private var artworkCacheCancellable: AnyCancellable?
+    private var artworkCacheTask: Task<Void, Never>?
+    private var artworkCacheSession = UUID()
     private var videoArtworkCancellable: AnyCancellable?
     private var playbackStateCancellable: AnyCancellable?
     private var hasSuspendedWallpaperAgent = false
@@ -351,7 +353,7 @@ final class FullScreenArtworkWindowManager: ObservableObject {
     private let spotifyCanvasFallbackHorizontalMargin: CGFloat = 48
 
     private init() {
-        observeArtworkChanges()
+        updateArtworkCacheObservation()
         observeVideoArtworkChanges()
         observeArtworkPreferences()
         observePanelFrameChanges()
@@ -419,18 +421,44 @@ final class FullScreenArtworkWindowManager: ObservableObject {
 
     // MARK: - Artwork Pre-Cache
 
-    private func observeArtworkChanges() {
+    private var wantsArtworkCache: Bool {
+        Defaults[.enableLockScreenMediaWidget] && Defaults[.lockScreenMusicFullscreenArtworkEnabled]
+    }
+
+    private func stopArtworkCacheObservation() {
+        artworkCacheSession = UUID()
+        artworkCacheCancellable = nil
+        artworkCacheTask?.cancel()
+        artworkCacheTask = nil
+    }
+
+    private func updateArtworkCacheObservation() {
+        guard wantsArtworkCache else {
+            stopArtworkCacheObservation()
+            return
+        }
+        guard artworkCacheCancellable == nil else { return }
+        let session = artworkCacheSession
         artworkCacheCancellable = MusicManager.shared.$albumArt
             .debounce(for: .milliseconds(180), scheduler: DispatchQueue.main)
             .sink { [weak self] newArt in
-                guard let self else { return }
-                guard let fingerprint = self.imageFingerprint(for: newArt) else { return }
-                guard fingerprint != self.cachedArtworkFingerprint else { return }
+                guard let self, self.artworkCacheSession == session, self.wantsArtworkCache else { return }
+                self.artworkCacheTask?.cancel()
+                self.artworkCacheTask = nil
+                guard let fingerprint = self.imageFingerprint(for: newArt),
+                      fingerprint != self.cachedArtworkFingerprint else { return }
                 let url = self.artworkCacheFileURL(for: fingerprint)
-                Task.detached(priority: .utility) {
-                    guard let pngData = self.encodeToPNG(newArt) else { return }
-                    try? pngData.write(to: url, options: .atomic)
-                    await MainActor.run {
+                self.artworkCacheTask = Task.detached(priority: .utility) { [weak self] in
+                    guard !Task.isCancelled, let pngData = self?.encodeToPNG(newArt),
+                          !Task.isCancelled else { return }
+                    do {
+                        try pngData.write(to: url, options: .atomic)
+                    } catch {
+                        return
+                    }
+                    await MainActor.run { [weak self] in
+                        guard let self, !Task.isCancelled, self.artworkCacheSession == session,
+                              self.wantsArtworkCache else { return }
                         self.cachedArtworkPNG = url
                         self.cachedArtworkFingerprint = fingerprint
                         if self.isShowing {
@@ -457,10 +485,14 @@ final class FullScreenArtworkWindowManager: ObservableObject {
                     .lockScreenMusicFullscreenVideoArtwork] {
             Defaults.publisher(key, options: [])
                 .receive(on: DispatchQueue.main)
-                .sink { [weak self] _ in
-                    guard let self, self.isShowing else { return }
-                    guard Defaults[.enableLockScreenMediaWidget],
-                          Defaults[.lockScreenMusicFullscreenArtworkEnabled] else { self.hide(); return }
+                .sink { [weak self] change in
+                    guard let self else { return }
+                    if key.name != Defaults.Keys.lockScreenMusicFullscreenVideoArtwork.name {
+                        if !change.newValue { self.stopArtworkCacheObservation() }
+                        self.updateArtworkCacheObservation()
+                    }
+                    guard self.isShowing else { return }
+                    guard self.wantsArtworkCache else { self.hide(); return }
                     let allowsVideo = MusicManager.lockScreenArtworkEnabled
                     guard self.isLiveWallpaperAllowed != allowsVideo else { return }
                     self.isLiveWallpaperAllowed = allowsVideo
