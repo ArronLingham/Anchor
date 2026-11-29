@@ -32,6 +32,9 @@ final class FanControlService: ObservableObject {
     private var registrationAttemptedVersion: String?
     private var observingWorkspace = false
 
+    private static let recoveryNotice = String(localized:
+        "Anchor could not return the fans to system control. Review Fan Control recovery before continuing.")
+
     private static var appService: SMAppService {
         SMAppService.daemon(plistName: FanControlIdentifiers.plistName)
     }
@@ -203,6 +206,7 @@ final class FanControlService: ObservableObject {
                 }
                 if let failure { self.error = failure }
                 UtilityPreferences.standard.removeObject(forKey: DefaultsKey.fanControlRecoveryNeeded)
+                self.clearRecoveryFailure()
                 if !AppFeature.fanControl.isAvailable {
                     do {
                         try Self.appService.unregister()
@@ -389,6 +393,7 @@ final class FanControlService: ObservableObject {
                                       forKey: DefaultsKey.fanControlHelperVersion)
             if response.succeeded, !response.snapshot.isCooling {
                 UtilityPreferences.standard.removeObject(forKey: DefaultsKey.fanControlRecoveryNeeded)
+                self.clearRecoveryFailure()
             }
         }
     }
@@ -584,11 +589,19 @@ final class FanControlService: ObservableObject {
     }
 
     private func restoreThenUnregister() {
+        stopDisabledPeriodicWork()
         refreshAccessState()
-        guard accessState != .notRegistered else { return }
+        guard accessState != .notRegistered else {
+            if UtilityPreferences.standard.bool(forKey: DefaultsKey.fanControlRecoveryNeeded) {
+                error = .helperUnavailable
+                reportRecoveryFailure()
+            }
+            return
+        }
         if accessState != .enabled {
             guard !UtilityPreferences.standard.bool(forKey: DefaultsKey.fanControlRecoveryNeeded) else {
                 error = .authorizationRequired
+                reportRecoveryFailure()
                 return
             }
             do {
@@ -605,8 +618,18 @@ final class FanControlService: ObservableObject {
         send { proxy, reply in proxy.restoreAutomatic(withReply: reply) } completion: { response in
             guard self.finishRequest(generation) else { return }
             self.isWorking = false
-            guard let response, response.succeeded, !response.snapshot.isCooling else { return }
+            guard let response else {
+                self.error = .helperUnavailable
+                self.reportRecoveryFailure()
+                return
+            }
+            self.apply(response)
+            guard response.succeeded, !response.snapshot.isCooling else {
+                self.reportRecoveryFailure()
+                return
+            }
             UtilityPreferences.standard.removeObject(forKey: DefaultsKey.fanControlRecoveryNeeded)
+            self.clearRecoveryFailure()
             guard !AppFeature.fanControl.isAvailable else {
                 self.stopIdleWorkIfPossible()
                 return
@@ -625,12 +648,23 @@ final class FanControlService: ObservableObject {
     // MARK: - Timers and system state
 
     private func startTimerIfNeeded() {
+        guard AppFeature.fanControl.isAvailable else {
+            if UtilityPreferences.standard.bool(forKey: DefaultsKey.fanControlRecoveryNeeded) {
+                startObservingSystemState()
+            }
+            stopDisabledPeriodicWork()
+            return
+        }
         guard panelIsVisible || snapshot.isCooling
                 || UtilityPreferences.standard.bool(forKey: DefaultsKey.fanControlRecoveryNeeded) else { return }
         startObservingSystemState()
         guard timer == nil else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             guard let self else { return }
+            guard AppFeature.fanControl.isAvailable else {
+                self.stopDisabledPeriodicWork()
+                return
+            }
             self.tickCount += 1
             if self.snapshot.isCooling {
                 self.heartbeat()
@@ -644,6 +678,21 @@ final class FanControlService: ObservableObject {
         // helper's own watchdog already takes lets these wakes coalesce with
         // everything else on the run loop instead of standing alone.
         timer?.tolerance = 0.1
+    }
+
+    private func stopDisabledPeriodicWork() {
+        guard !AppFeature.fanControl.isAvailable else { return }
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func reportRecoveryFailure() {
+        UtilityWorkspace.shared.reportFeatureNotice(Self.recoveryNotice)
+    }
+
+    private func clearRecoveryFailure() {
+        let workspace = UtilityWorkspace.shared
+        if workspace.featureNotice == Self.recoveryNotice { workspace.clearFeatureNotice() }
     }
 
     private func stopIdleWorkIfPossible() {
