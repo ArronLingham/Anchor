@@ -4,6 +4,22 @@ import XCTest
 @testable import AnchorUtilities
 
 final class SystemToolsTests: XCTestCase {
+    func testSamplingGateRetiresQueuedReadsAcrossOffAndOnTransitions() {
+        let gate = SystemMonitorSamplingGate()
+        let queuedWhileOn = gate.capture()
+        XCTAssertTrue(gate.accepts(queuedWhileOn))
+
+        gate.invalidate()
+        XCTAssertFalse(gate.accepts(queuedWhileOn), "Demand-off must retire queued hardware reads")
+
+        let queuedAfterReenable = gate.capture()
+        XCTAssertTrue(gate.accepts(queuedAfterReenable))
+        XCTAssertFalse(gate.accepts(queuedWhileOn), "Re-enabling must not revive the old plan")
+
+        gate.invalidate()
+        XCTAssertFalse(gate.accepts(queuedAfterReenable), "A foreground or plan change must retire its old publication")
+    }
+
     @MainActor
     func testConnectedDeviceDemandResyncsWithoutStoppingOtherMetrics() {
         let domain = "Anchor.monitor-device-test." + UUID().uuidString

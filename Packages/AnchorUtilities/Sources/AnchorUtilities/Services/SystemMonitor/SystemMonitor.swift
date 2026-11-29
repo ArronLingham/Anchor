@@ -7,6 +7,18 @@ import Foundation
 import IOKit
 import IOKit.ps
 
+/// Retires queued monitor work when its demand or foreground mode changes.
+/// The hardware queue cannot cancel a synchronous read already in progress,
+/// but it can avoid starting an obsolete batch and must never publish one.
+final class SystemMonitorSamplingGate {
+    private let lock = NSLock()
+    private var generation: UInt64 = 0
+
+    func capture() -> UInt64 { lock.withLock { generation } }
+    func invalidate() { lock.withLock { generation &+= 1 } }
+    func accepts(_ candidate: UInt64) -> Bool { lock.withLock { generation == candidate } }
+}
+
 /// Memory pressure as reported by the kernel, mapped to the traffic-light
 /// indicator shown in the panel.
 enum MemoryPressure {
@@ -188,6 +200,8 @@ final class SystemMonitor: ObservableObject {
     /// still change the plan underneath a slow cadence — the comparison is
     /// what triggers the immediate resample instead of a wait of up to 60 s.
     private var lastSyncedPlan: SamplingPlan?
+    private var lastSyncedForeground: Bool?
+    private let samplingGate = SystemMonitorSamplingGate()
     private var lastCPUUsage: Double?
     private var lastCPUUsageReadAt: TimeInterval?
     private var missedCPUUsageSamples = 0
@@ -421,6 +435,7 @@ final class SystemMonitor: ObservableObject {
         guard shouldSample() else { stopTimerIfIdle(); return }
         let plan = currentPlan(defaults: preferences)
         let planChanged = plan != lastSyncedPlan
+            || foregroundVisible != lastSyncedForeground
         let timerStopped = timer == nil
         guard planChanged || timerStopped else { return }
         syncTimerCadence(plan: plan)
@@ -678,9 +693,20 @@ final class SystemMonitor: ObservableObject {
 
     private func stopTimerIfIdle() {
         syncPeripheralBatterySampling()
-        guard !shouldSample() else { return }
+        guard !shouldSample() else {
+            // One consumer went away, but another still owns the sampler.
+            // Contract its plan/mode immediately instead of leaving the old
+            // foreground or broader read batch alive until the next timer.
+            let plan = currentPlan(defaults: preferences)
+            guard plan != lastSyncedPlan
+                    || foregroundVisible != lastSyncedForeground else { return }
+            syncTimerCadence(plan: plan)
+            refresh()
+            return
+        }
         timer?.invalidate()
         timer = nil
+        samplingGate.invalidate()
         // Reset on the same serial queue as reads: reopening quickly must not
         // average rates over hidden time, even when the gap is under maxGap.
         queue.async { [self] in
@@ -695,11 +721,15 @@ final class SystemMonitor: ObservableObject {
     /// lands exactly on its original schedule; the tick counter is realigned
     /// onto the new grid or `tick % stride` could become unreachable.
     private func syncTimerCadence(plan: SamplingPlan) {
+        let foreground = foregroundVisible
+        if plan != lastSyncedPlan || foreground != lastSyncedForeground {
+            samplingGate.invalidate()
+        }
         if lastSyncedPlan?.needNetwork == true, !plan.needNetwork {
             queue.async { [self] in networkSampler.resetBaseline() }
         }
         lastSyncedPlan = plan
-        let foreground = foregroundVisible
+        lastSyncedForeground = foreground
         let desired = MonitorSamplingPolicy.wakeTicks(for: Self.neededKinds(of: plan),
                                                       intervalSeconds: intervalSeconds,
                                                       foreground: foreground)
@@ -763,6 +793,7 @@ final class SystemMonitor: ObservableObject {
         }
         syncTimerCadence(plan: plan)
         refreshInFlight = true
+        let samplingTicket = samplingGate.capture()
         let suppressGPUReadsUntil = self.suppressGPUReadsUntil
         let foregroundSampling = foregroundVisible
         let intervalSeconds = self.intervalSeconds
@@ -773,6 +804,10 @@ final class SystemMonitor: ObservableObject {
         tickCount &+= scheduledWakeTicks
         queue.async { [weak self] in
             guard let self else { return }
+            guard self.samplingGate.accepts(samplingTicket) else {
+                DispatchQueue.main.async { [weak self] in self?.finishRefresh() }
+                return
+            }
             self.prepareIfNeeded(needSMC: plan.needSMC,
                                  needTemperature: plan.needTemperature,
                                  needFanSpeed: plan.needFanSpeed)
@@ -997,24 +1032,31 @@ final class SystemMonitor: ObservableObject {
                 ? self.batteryHistory.publishedValues(whileVisible: foregroundSampling) : []
 
             DispatchQueue.main.async {
+                let acceptsSample = self.samplingGate.accepts(samplingTicket)
                 // Skip pure carry-over publishes (nothing sampled, same plan,
                 // same mode): the values are identical to the ones on screen.
                 let planChanged = plan != self.lastPublishedPlan
                     || foregroundSampling != self.lastPublishedForeground
-                if sampledAnything || planChanged {
+                if acceptsSample, sampledAnything || planChanged {
                     self.snapshot = next
                     self.lastPublishedPlan = plan
                     self.lastPublishedForeground = foregroundSampling
                 }
-                self.refreshInFlight = false
-                let shouldRunPendingRefresh = self.pendingRefresh
-                let suppressGPU = self.pendingRefreshSuppressesGPU
-                self.pendingRefresh = false
-                self.pendingRefreshSuppressesGPU = false
-                if shouldRunPendingRefresh, self.shouldRun {
-                    self.refresh(suppressImmediateGPU: suppressGPU)
-                }
+                self.finishRefresh()
             }
+        }
+    }
+
+    /// Completes the single-flight bookkeeping even for a retired queued read.
+    /// A current pending request then reconciles the latest plan and consumers.
+    private func finishRefresh() {
+        refreshInFlight = false
+        let shouldRunPendingRefresh = pendingRefresh
+        let suppressGPU = pendingRefreshSuppressesGPU
+        pendingRefresh = false
+        pendingRefreshSuppressesGPU = false
+        if shouldRunPendingRefresh, shouldSample() {
+            refresh(suppressImmediateGPU: suppressGPU)
         }
     }
 
