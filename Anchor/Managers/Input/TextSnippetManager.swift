@@ -61,6 +61,8 @@ final class TextSnippetManager: ObservableObject {
     private var runLoopSource: CFRunLoopSource?
     private var cancellables = Set<AnyCancellable>()
     private var started = false
+    /// Retires pending edits before they start changing the target text.
+    private var inputGeneration: UInt = 0
 
     /// The tail of what has been typed. Bounded — see `trimBuffer`.
     private var buffer = ""
@@ -78,9 +80,8 @@ final class TextSnippetManager: ObservableObject {
         started = true
 
         Defaults.publisher(.enableTextSnippets)
-            .sink { [weak self] _ in
-                Task { @MainActor in self?.syncTap() }
-            }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] change in self?.syncTap(enabled: change.newValue) }
             .store(in: &cancellables)
 
         // A snippet list change alters the longest trigger, and therefore how
@@ -99,11 +100,11 @@ final class TextSnippetManager: ObservableObject {
             MainActor.assumeIsolated { self?.buffer = "" }
         }
 
-        syncTap()
+        syncTap(enabled: Defaults[.enableTextSnippets])
     }
 
-    private func syncTap() {
-        Defaults[.enableTextSnippets] ? installTap() : removeTap()
+    private func syncTap(enabled: Bool) {
+        if enabled, acceptsInput(inputGeneration) { installTap() } else { removeTap() }
     }
 
     // MARK: - Tap
@@ -144,6 +145,7 @@ final class TextSnippetManager: ObservableObject {
     }
 
     private func removeTap() {
+        inputGeneration &+= 1
         if let eventTap {
             CGEvent.tapEnable(tap: eventTap, enable: false)
             CFMachPortInvalidate(eventTap)
@@ -154,13 +156,15 @@ final class TextSnippetManager: ObservableObject {
         eventTap = nil
         runLoopSource = nil
         buffer = ""
+        lastExpansion = nil
     }
 
     // MARK: - Observing
 
     private func observe(type: CGEventType, event: CGEvent) {
+        guard acceptsInput(inputGeneration) else { return }
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let eventTap, Defaults[.enableTextSnippets] {
+            if let eventTap {
                 CGEvent.tapEnable(tap: eventTap, enable: true)
             }
             return
@@ -269,12 +273,15 @@ final class TextSnippetManager: ObservableObject {
     private func expand(_ match: SnippetMatcher.Match) {
         buffer = ""
         isExpanding = true
+        let generation = inputGeneration
 
         let clipboard = NSPasteboard.general.string(forType: .string)
         let text = match.snippet.expanded(now: Date(), clipboardText: clipboard)
 
         Task { @MainActor in
             defer { isExpanding = false }
+            // Once deletion begins, finish the edit so disabling cannot leave it half applied.
+            guard acceptsInput(generation) else { return }
 
             // Remove the trigger the user typed, one backspace at a time. The
             // small gap gives the target app time to process each — sending
@@ -287,6 +294,7 @@ final class TextSnippetManager: ObservableObject {
 
             do {
                 try await TextInjector.insert(text)
+                guard acceptsInput(generation) else { return }
                 // Armed for exactly one keystroke — see the Delete case.
                 lastExpansion = Expansion(trigger: match.snippet.trigger, inserted: text)
             } catch {
@@ -312,9 +320,12 @@ final class TextSnippetManager: ObservableObject {
         guard !expansion.inserted.isEmpty else { return }
         isExpanding = true
         buffer = ""
+        let generation = inputGeneration
 
         Task { @MainActor in
             defer { isExpanding = false }
+            // Once deletion begins, finish the edit so disabling cannot leave it half applied.
+            guard acceptsInput(generation) else { return }
 
             let remaining = max(0, expansion.inserted.count - 1)
             for _ in 0..<remaining {
@@ -329,6 +340,11 @@ final class TextSnippetManager: ObservableObject {
                 NSLog("⚠️ Snippet revert failed: \(error.localizedDescription)")
             }
         }
+    }
+
+    private func acceptsInput(_ generation: UInt) -> Bool {
+        generation == inputGeneration && Defaults[.enableTextSnippets]
+            && !UserDefaults.standard.bool(forKey: "Anchor.legacySnippetsMigrated.v1")
     }
 
     private func sendBackspace() {
