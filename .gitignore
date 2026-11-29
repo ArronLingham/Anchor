@@ -239,3 +239,5 @@ __pycache__/
 !/scripts/test-utility-quick-launcher-lifecycle.sh
 !/tests/MirroredTimerLifecycleTests.swift
 !/tests/run_mirrored_timer_lifecycle_tests.sh
+!/tests/LockScreenWallpaperRecoveryTests.swift
+!/tests/run_lock_screen_wallpaper_recovery_tests.sh

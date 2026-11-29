@@ -1275,8 +1275,16 @@ final class FullScreenArtworkWindowManager: ObservableObject {
 
     private nonisolated static func backupItemIfNeeded(at sourceURL: URL, backupURL: URL) throws {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: sourceURL.path) else { return }
-        guard !fm.fileExists(atPath: backupURL.path) else { return }
+        let absenceMarker = backupURL.appendingPathExtension("absent")
+        guard !fm.fileExists(atPath: backupURL.path),
+              !fm.fileExists(atPath: absenceMarker.path) else { return }
+        do {
+            _ = try fm.attributesOfItem(atPath: sourceURL.path)
+        } catch let error as NSError where error.domain == NSCocoaErrorDomain
+            && error.code == NSFileReadNoSuchFileError {
+            try Data().write(to: absenceMarker, options: .atomic)
+            return
+        }
         let stagedBackup = backupURL.deletingLastPathComponent()
             .appendingPathComponent(".anchor-wallpaper-backup-\(UUID())")
         defer { try? fm.removeItem(at: stagedBackup) }
@@ -1301,9 +1309,19 @@ final class FullScreenArtworkWindowManager: ObservableObject {
 
     private func restoreLiveWallpaperResource(_ destination: URL, from backup: URL) {
         let fm = FileManager.default
-        guard fm.fileExists(atPath: backup.path) else { return }
-
+        let absenceMarker = backup.appendingPathExtension("absent")
         do {
+            if fm.fileExists(atPath: absenceMarker.path) {
+                do {
+                    try fm.removeItem(at: destination)
+                } catch let error as NSError where error.domain == NSCocoaErrorDomain
+                    && error.code == NSFileNoSuchFileError {
+                    // The destination is already absent.
+                }
+                try fm.removeItem(at: absenceMarker)
+                return
+            }
+            guard fm.fileExists(atPath: backup.path) else { return }
             if fm.fileExists(atPath: destination.path) {
                 _ = try fm.replaceItemAt(destination, withItemAt: backup)
             } else {
