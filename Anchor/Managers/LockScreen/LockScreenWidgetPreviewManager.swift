@@ -29,7 +29,6 @@ final class LockScreenWidgetPreviewManager: ObservableObject {
     @Published private(set) var isPreviewVisible = false
 
     private var cancellables = Set<AnyCancellable>()
-    private var startedDemoTimer = false
     private var previewWindow: NSWindow?
     private var previewWindowDelegate: PreviewWindowDelegate?
     private var previewHostingView: NSHostingView<LockScreenPreviewScene>?
@@ -58,7 +57,6 @@ final class LockScreenWidgetPreviewManager: ObservableObject {
     func hidePreview() {
         guard isPreviewVisible else { return }
         isPreviewVisible = false
-        hideAllWidgets()
         restorePreviewState()
         closePreviewWindow()
     }
@@ -68,35 +66,13 @@ final class LockScreenWidgetPreviewManager: ObservableObject {
 
         ensurePreviewWindow()
 
-        if Defaults[.enableLockScreenTimerWidget] {
-            ensureDemoTimerIfNeeded()
-        } else {
-            stopDemoTimerIfNeeded()
-        }
-
         updatePreviewContent()
-    }
-
-    private func hideAllWidgets() {
-        stopDemoTimerIfNeeded()
-    }
-
-    private func ensureDemoTimerIfNeeded() {
-        let timerManager = TimerManager.shared
-        guard !timerManager.isTimerActive else { return }
-        timerManager.startDemoTimer(duration: 1783)
-        startedDemoTimer = true
-    }
-
-    private func stopDemoTimerIfNeeded() {
-        guard startedDemoTimer else { return }
-        TimerManager.shared.forceStopTimer()
-        startedDemoTimer = false
     }
 
     private func observeDefaults() {
         observeKey(.enableLockScreenMediaWidget)
         observeKey(.enableLockScreenWeatherWidget)
+        observeKey(.enableTimerFeature)
         observeKey(.enableLockScreenTimerWidget)
         observeKey(.lockScreenWeatherWidgetStyle)
         observeKey(.lockScreenWeatherProviderSource)
@@ -223,7 +199,7 @@ final class LockScreenWidgetPreviewManager: ObservableObject {
             screenSize: screen.frame.size,
             weatherSnapshot: mockWeatherSnapshot(),
             showsWeather: Defaults[.enableLockScreenWeatherWidget],
-            showsTimer: Defaults[.enableLockScreenTimerWidget],
+            showsTimer: Defaults[.enableTimerFeature] && Defaults[.enableLockScreenTimerWidget],
             showsMediaPanel: Defaults[.enableLockScreenMediaWidget]
         )
         let hosting = NSHostingView(rootView: scene)
@@ -248,7 +224,7 @@ final class LockScreenWidgetPreviewManager: ObservableObject {
             screenSize: screen.frame.size,
             weatherSnapshot: mockWeatherSnapshot(),
             showsWeather: Defaults[.enableLockScreenWeatherWidget],
-            showsTimer: Defaults[.enableLockScreenTimerWidget],
+            showsTimer: Defaults[.enableTimerFeature] && Defaults[.enableLockScreenTimerWidget],
             showsMediaPanel: Defaults[.enableLockScreenMediaWidget]
         )
 
@@ -422,7 +398,7 @@ private struct LockScreenPreviewScene: View {
                     }
 
                     if showsTimer {
-                        LockScreenTimerWidget()
+                        LockScreenTimerWidget(isPreview: true)
                             .frame(width: timerFrame.width, height: timerFrame.height)
                             .position(centerPoint(for: swiftUIFrame(for: timerFrame)))
                     }

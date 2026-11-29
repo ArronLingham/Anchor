@@ -29,8 +29,91 @@ struct LockScreenTimerWidget: View {
     }
     static let cornerRadius: CGFloat = 26
 
+    private let animator: LockScreenTimerWidgetAnimator?
+    private let isPreview: Bool
+
+    @MainActor
+    init(animator: LockScreenTimerWidgetAnimator? = nil, isPreview: Bool = false) {
+        self.animator = animator
+        self.isPreview = isPreview
+    }
+
+    var body: some View {
+        if isPreview {
+            LockScreenTimerWidgetContent(
+                animator: LockScreenTimerWidgetAnimator(isPresented: true),
+                time: 1783, countdownText: "29:43", timerColor: .orange,
+                presetID: nil, isPaused: false, isOvertime: false,
+                allowsManualInteraction: false, togglePause: {}, stopTimer: {}
+            )
+        } else {
+            LiveLockScreenTimerWidget(animator: animator)
+        }
+    }
+}
+
+private struct LiveLockScreenTimerWidget: View {
     @ObservedObject private var animator: LockScreenTimerWidgetAnimator
     @ObservedObject private var timerManager = TimerManager.shared
+
+    @MainActor
+    init(animator: LockScreenTimerWidgetAnimator?) {
+        _animator = ObservedObject(wrappedValue: animator ?? LockScreenTimerWidgetAnimator(isPresented: true))
+    }
+
+    var body: some View {
+        LockScreenTimerWidgetContent(
+            animator: animator, time: timerManager.remainingTime,
+            countdownText: timerManager.formattedRemainingTime(), timerColor: timerManager.timerColor,
+            presetID: timerManager.activePresetId, isPaused: timerManager.isPaused,
+            isOvertime: timerManager.isOvertime, allowsManualInteraction: timerManager.allowsManualInteraction,
+            togglePause: togglePause, stopTimer: stopTimer
+        )
+    }
+
+    private func togglePause() {
+        guard timerManager.allowsManualInteraction else { return }
+        if timerManager.isPaused {
+            timerManager.resumeTimer()
+        } else {
+            timerManager.pauseTimer()
+        }
+    }
+
+    private func stopTimer() {
+        let allowsManualInteraction = timerManager.allowsManualInteraction
+
+        LockScreenTimerWidgetPanelManager.shared.hide()
+
+        Task.detached(priority: .userInitiated) { [allowsManualInteraction] in
+            try? await Task.sleep(nanoseconds: LockScreenTimerWidgetPanelManager.hideAnimationDurationNanoseconds)
+
+            guard !Task.isCancelled else { return }
+
+            await MainActor.run {
+                if allowsManualInteraction {
+                    TimerManager.shared.stopTimer()
+                } else {
+                    TimerManager.shared.endExternalTimer(triggerSmoothClose: false)
+                }
+            }
+        }
+    }
+
+}
+
+private struct LockScreenTimerWidgetContent: View {
+    @ObservedObject var animator: LockScreenTimerWidgetAnimator
+    let time: TimeInterval
+    let countdownText: String
+    let timerColor: Color
+    let presetID: UUID?
+    let isPaused: Bool
+    let isOvertime: Bool
+    let allowsManualInteraction: Bool
+    let togglePause: () -> Void
+    let stopTimer: () -> Void
+
     @Default(.lockScreenTimerGlassStyle) private var timerGlassStyle
     @Default(.lockScreenTimerGlassCustomizationMode) private var timerGlassCustomizationMode
     @Default(.lockScreenTimerLiquidGlassVariant) private var timerGlassVariant
@@ -38,21 +121,12 @@ struct LockScreenTimerWidget: View {
     @Default(.timerPresets) private var timerPresets
     @Default(.lockScreenTimerWidgetWidth) private var widgetWidth
 
-    @MainActor
-    init(animator: LockScreenTimerWidgetAnimator? = nil) {
-        if let animator {
-            _animator = ObservedObject(wrappedValue: animator)
-        } else {
-            _animator = ObservedObject(wrappedValue: LockScreenTimerWidgetAnimator(isPresented: true))
-        }
-    }
-
     private var hasHoursComponent: Bool {
-        abs(timerManager.remainingTime) >= 3600
+        abs(time) >= 3600
     }
 
     private var hasDoubleDigitHours: Bool {
-        abs(timerManager.remainingTime) >= 36_000 // 10 hours or more
+        abs(time) >= 36_000 // 10 hours or more
     }
 
     private var countdownFrameWidth: CGFloat {
@@ -66,17 +140,13 @@ struct LockScreenTimerWidget: View {
         return .system(size: baseSize, weight: .bold, design: .rounded)
     }
 
-    private var countdownText: String {
-        timerManager.formattedRemainingTime()
-    }
-
     private var activePresetColor: Color? {
-        guard let presetId = timerManager.activePresetId else { return nil }
+        guard let presetId = presetID else { return nil }
         return timerPresets.first { $0.id == presetId }?.color
     }
 
     private var accentColor: Color {
-        (activePresetColor ?? timerManager.timerColor)
+        (activePresetColor ?? timerColor)
             .ensureMinimumBrightness(factor: 0.75)
     }
 
@@ -131,11 +201,11 @@ struct LockScreenTimerWidget: View {
     @ViewBuilder
     private var standardLiquidBackground: some View {
         if #available(macOS 26.0, *) {
-            AnchorCorners.rectangle(cornerRadius: Self.cornerRadius)
+            AnchorCorners.rectangle(cornerRadius: LockScreenTimerWidget.cornerRadius)
                 .fill(.clear)
                 .anchorLiquidGlass(
                     .clear.tint(accentColor.opacity(0.18)).interactive(),
-                    in: AnchorCorners.rectangle(cornerRadius: Self.cornerRadius)
+                    in: AnchorCorners.rectangle(cornerRadius: LockScreenTimerWidget.cornerRadius)
                 )
         } else {
             frostedBackground
@@ -143,39 +213,39 @@ struct LockScreenTimerWidget: View {
     }
 
     private var customLiquidBackground: some View {
-        LiquidGlassBackground(variant: timerGlassVariant, cornerRadius: Self.cornerRadius) {
+        LiquidGlassBackground(variant: timerGlassVariant, cornerRadius: LockScreenTimerWidget.cornerRadius) {
             Color.black.opacity(0.12)
         }
     }
 
     private var frostedBackground: some View {
-        AnchorCorners.rectangle(cornerRadius: Self.cornerRadius)
+        AnchorCorners.rectangle(cornerRadius: LockScreenTimerWidget.cornerRadius)
             .fill(.ultraThinMaterial)
     }
 
     private var classicBackground: some View {
-        AnchorCorners.rectangle(cornerRadius: Self.cornerRadius)
+        AnchorCorners.rectangle(cornerRadius: LockScreenTimerWidget.cornerRadius)
             .fill(Color.black.opacity(0.65))
     }
 
     private var widgetSize: CGSize {
-        CGSize(width: CGFloat(widgetWidth), height: Self.preferredHeight)
+        CGSize(width: CGFloat(widgetWidth), height: LockScreenTimerWidget.preferredHeight)
     }
 
     private var pauseIcon: String {
-        timerManager.isPaused ? "play.fill" : "pause.fill"
+        isPaused ? "play.fill" : "pause.fill"
     }
 
     private var pauseLabel: String {
-        timerManager.isPaused ? "Resume" : "Pause"
+        isPaused ? "Resume" : "Pause"
     }
 
     private var secondaryIcon: String {
-        timerManager.isOvertime ? "stop.fill" : "xmark"
+        isOvertime ? "stop.fill" : "xmark"
     }
 
     private var secondaryLabel: String {
-        timerManager.isOvertime ? "Stop" : "Cancel"
+        isOvertime ? "Stop" : "Cancel"
     }
 
     var body: some View {
@@ -195,10 +265,10 @@ struct LockScreenTimerWidget: View {
         .padding(.vertical, 12)
         .frame(width: widgetSize.width, height: widgetSize.height)
         .background(widgetBackground)
-        .clipShape(AnchorCorners.rectangle(cornerRadius: Self.cornerRadius))
-        .anchorCornerContainer(radius: Self.cornerRadius)
+        .clipShape(AnchorCorners.rectangle(cornerRadius: LockScreenTimerWidget.cornerRadius))
+        .anchorCornerContainer(radius: LockScreenTimerWidget.cornerRadius)
         .overlay {
-            AnchorCorners.rectangle(cornerRadius: Self.cornerRadius)
+            AnchorCorners.rectangle(cornerRadius: LockScreenTimerWidget.cornerRadius)
                 .stroke(Color.white.opacity(0.08), lineWidth: 1)
         }
         .shadow(color: Color.black.opacity(0.25), radius: 18, x: 0, y: 16)
@@ -214,13 +284,13 @@ struct LockScreenTimerWidget: View {
 
     private var controlButtons: some View {
         HStack(spacing: 10) {
-            if !timerManager.isOvertime {
+            if !isOvertime {
                 CircleButton(
                     icon: pauseIcon,
                     foreground: Color.white.opacity(0.95),
                     background: accentColor.opacity(0.32),
                     action: togglePause,
-                    isEnabled: timerManager.allowsManualInteraction,
+                    isEnabled: allowsManualInteraction,
                     helpText: pauseLabel
                 )
             }
@@ -230,7 +300,7 @@ struct LockScreenTimerWidget: View {
                 foreground: Color.white.opacity(0.95),
                 background: Color.black.opacity(0.35),
                 action: stopTimer,
-                isEnabled: timerManager.allowsManualInteraction,
+                isEnabled: allowsManualInteraction,
                 helpText: secondaryLabel
             )
         }
@@ -241,9 +311,9 @@ struct LockScreenTimerWidget: View {
             Text(countdownText)
                 .font(countdownFont)
                 .monospacedDigit()
-                .foregroundStyle(timerManager.isOvertime ? Color.red : accentColor)
+                .foregroundStyle(isOvertime ? Color.red : accentColor)
                 .contentTransition(.numericText())
-                .animation(.smooth(duration: 0.25), value: timerManager.remainingTime)
+                .animation(.smooth(duration: 0.25), value: time)
                 .lineLimit(1)
                 .minimumScaleFactor(0.68)
                 .frame(maxWidth: .infinity, alignment: .trailing)
@@ -260,35 +330,6 @@ struct LockScreenTimerWidget: View {
             .blur(radius: 12)
             .offset(x: 18, y: -6)
             .opacity(0.45)
-    }
-
-    private func togglePause() {
-        guard timerManager.allowsManualInteraction else { return }
-        if timerManager.isPaused {
-            timerManager.resumeTimer()
-        } else {
-            timerManager.pauseTimer()
-        }
-    }
-
-    private func stopTimer() {
-        let allowsManualInteraction = timerManager.allowsManualInteraction
-
-        LockScreenTimerWidgetPanelManager.shared.hide()
-
-        Task.detached(priority: .userInitiated) { [allowsManualInteraction] in
-            try? await Task.sleep(nanoseconds: LockScreenTimerWidgetPanelManager.hideAnimationDurationNanoseconds)
-
-            guard !Task.isCancelled else { return }
-
-            await MainActor.run {
-                if allowsManualInteraction {
-                    TimerManager.shared.stopTimer()
-                } else {
-                    TimerManager.shared.endExternalTimer(triggerSmoothClose: false)
-                }
-            }
-        }
     }
 
     private struct CircleButton: View {
