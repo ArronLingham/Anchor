@@ -8,6 +8,8 @@ import CoreGraphics
 final class FocusFollowsMouseService {
     static let shared = FocusFollowsMouseService()
 
+    private let queryLock = NSLock()
+    private var querySession = UUID()
     private let queryQueue = DispatchQueue(label: "com.vorssaint.focus-follows-mouse")
     private var timer: Timer?
     private var mouseMonitor: Any?
@@ -22,12 +24,15 @@ final class FocusFollowsMouseService {
         }
     }
 
+    static func isRequested(in preferences: UserDefaults = UtilityPreferences.standard) -> Bool {
+        AppFeature.focusFollowsMouse.isAvailable(in: preferences)
+            && preferences.bool(forKey: DefaultsKey.focusFollowsMouseEnabled)
+    }
+
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
-        let wanted = AppFeature.focusFollowsMouse.isAvailable
-            && UtilityPreferences.standard.bool(forKey: DefaultsKey.focusFollowsMouseEnabled)
         if SessionActivitySupport.tapShouldRun(
-            featureWanted: wanted,
+            featureWanted: Self.isRequested(),
             accessibilityGranted: AXIsProcessTrusted(),
             sessionIsActive: SessionActivity.shared.isActive
         ) {
@@ -87,7 +92,7 @@ final class FocusFollowsMouseService {
             }
             return
         }
-        guard isRunning else { return }
+        guard isRunning, Self.isRequested() else { return }
         // Raising always waits for the pointer to stop, so windows passed on
         // the way are not reshuffled. Without a raise, the user may instead
         // have the delay count time over a window while the pointer moves.
@@ -112,6 +117,7 @@ final class FocusFollowsMouseService {
     }
 
     private func resetMovement() {
+        queryLock.withLock { querySession = UUID() }
         state.reset()
         timer?.invalidate()
         timer = nil
@@ -127,14 +133,17 @@ final class FocusFollowsMouseService {
     }
 
     private func evaluateIfSettled() {
+        guard Self.isRequested() else {
+            stop()
+            return
+        }
         defer {
             if !state.hasPendingEvaluation {
                 timer?.invalidate()
                 timer = nil
             }
         }
-        guard AXIsProcessTrusted(),
-              nothingIsHeldDown,
+        guard AXIsProcessTrusted(), nothingIsHeldDown,
               let evaluation = state.nextEvaluation(
                   at: ProcessInfo.processInfo.systemUptime,
                   delayMilliseconds: delayMilliseconds)
@@ -154,8 +163,13 @@ final class FocusFollowsMouseService {
         let clickThroughWindowIDs = Set(NSApp.windows.filter(\.ignoresMouseEvents).compactMap {
             CGWindowID(exactly: $0.windowNumber)
         })
+        let session = queryLock.withLock { querySession }
         queryQueue.async { [weak self] in
             guard let self else { return }
+            guard Self.isRequested(), self.queryLock.withLock({ self.querySession == session }) else {
+                DispatchQueue.main.async { [weak self] in self?.finishEvaluation(evaluation, succeeded: false) }
+                return
+            }
             let target = FocusFollowsMouseSupport.queryWindow(
                 in: WindowServerSupport.onScreenWindowInfo(), at: evaluation.point,
                 pointerWindowID: pointerWindowID,
@@ -172,8 +186,9 @@ final class FocusFollowsMouseService {
                     == target.processID
                 let isCurrent = { [weak self] in
                     guard let self else { return false }
-                    return self.isRunning && self.nothingIsHeldDown
-                        && self.state.isCurrent(evaluation)
+                    return self.isRunning && Self.isRequested()
+                        && SessionActivity.shared.isActive && AXIsProcessTrusted()
+                        && self.nothingIsHeldDown && self.state.isCurrent(evaluation)
                         && Self.receivingWindow(at: evaluation.point) == pointerWindowID
                 }
                 guard isCurrent(),
@@ -209,6 +224,10 @@ final class FocusFollowsMouseService {
                         completion: { [weak self] succeeded in
                             self?.finishEvaluation(evaluation, succeeded: succeeded)
                         })
+                    return
+                }
+                guard isCurrent() else {
+                    self.finishEvaluation(evaluation, succeeded: false)
                     return
                 }
                 WindowActivator.activate(pid: target.processID,

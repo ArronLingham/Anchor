@@ -6,6 +6,29 @@ import XCTest
 @testable import AnchorUtilities
 
 final class FeatureResourceTests: XCTestCase {
+    func testHoverFocusChecksCurrentPreferenceBeforeRaise() throws {
+        let domain = "Anchor.hover-focus-test." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let feature = AppFeature.focusFollowsMouse
+        defaults.set(true, forKey: feature.availabilityKey)
+        defaults.set(true, forKey: DefaultsKey.focusFollowsMouseEnabled)
+        XCTAssertTrue(FocusFollowsMouseService.isRequested(in: defaults))
+
+        var state = FocusFollowsMouseState()
+        state.recordMovement(to: CGPoint(x: 10, y: 20), at: 1)
+        let evaluation = try XCTUnwrap(state.nextEvaluation(at: 2, delayMilliseconds: 100))
+        defaults.set(false, forKey: DefaultsKey.focusFollowsMouseEnabled)
+        XCTAssertTrue(state.isCurrent(evaluation), "Deferred teardown has not reset movement yet")
+        XCTAssertFalse(FocusFollowsMouseService.isRequested(in: defaults))
+        state.reset()
+        defaults.set(true, forKey: DefaultsKey.focusFollowsMouseEnabled)
+        XCTAssertTrue(FocusFollowsMouseService.isRequested(in: defaults))
+        XCTAssertFalse(state.isCurrent(evaluation))
+        defaults.set(false, forKey: feature.availabilityKey)
+        XCTAssertFalse(FocusFollowsMouseService.isRequested(in: defaults))
+    }
+
     func testCleanerScheduleRejectsCallbacksFromRetiredSessions() {
         var generation = CleanerSchedulerGeneration()
         let scheduled = generation.capture()
