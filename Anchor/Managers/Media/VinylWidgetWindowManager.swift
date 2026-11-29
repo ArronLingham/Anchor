@@ -176,6 +176,12 @@ final class VinylWidgetPanel: NSPanel {
         if drag == nil { NSCursor.arrow.set() }
     }
 
+    func cancelDrag() {
+        guard drag != nil else { return }
+        drag = nil
+        NSCursor.arrow.set()
+    }
+
     override func sendEvent(_ event: NSEvent) {
         switch event.type {
         case .leftMouseDown:
@@ -247,16 +253,27 @@ final class VinylWidgetWindowManager: ObservableObject {
         guard !started else { return }
         started = true
 
-        Defaults.publisher(keys: .enableVinylWidget, .vinylWindowLevel)
-            .sink { [weak self] _ in
-                Task { @MainActor in self?.sync() }
+        Defaults.publisher(.enableVinylWidget, options: [])
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] change in
+                guard let self else { return }
+                if !change.newValue { self.teardown() }
+                self.sync()
             }
+            .store(in: &cancellables)
+
+        Defaults.publisher(.vinylWindowLevel, options: [])
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.sync() }
             .store(in: &cancellables)
 
         SystemActivityGate.shared.$shouldSuspendBackgroundWork
             .removeDuplicates()
-            .sink { [weak self] _ in
-                Task { @MainActor in self?.sync() }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] suspended in
+                guard let self else { return }
+                if suspended { self.teardown() }
+                self.sync()
             }
             .store(in: &cancellables)
 
@@ -317,9 +334,12 @@ final class VinylWidgetWindowManager: ObservableObject {
     }
 
     private func teardown() {
-        panel?.saveFrame(usingName: Self.frameAutosaveName)
-        panel?.orderOut(nil)
-        panel = nil
+        guard let panel else { return }
+        panel.saveFrame(usingName: Self.frameAutosaveName)
+        panel.cancelDrag()
+        panel.orderOut(nil)
+        panel.contentView = nil
+        self.panel = nil
     }
 
     /// Bottom-right of the main screen, inset from the corner.
