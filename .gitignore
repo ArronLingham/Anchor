@@ -85,6 +85,8 @@ __pycache__/
 !/scripts/regen-settings-indexes.sh
 !/scripts/settings_index.py
 /tests/*
+!/tests/PointerButtonPressesTests.swift
+!/tests/run_pointer_button_presses_tests.sh
 !/tests/AnimatedArtworkDemandTests.swift
 !/tests/run_animated_artwork_demand_tests.sh
 !/tests/run_music_launch_lifecycle_tests.sh

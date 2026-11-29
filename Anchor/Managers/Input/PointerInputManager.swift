@@ -53,6 +53,8 @@ final class PointerInputManager {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var cancellables = Set<AnyCancellable>()
+    private var swallowedButtons = PointerButtonPresses()
+    private var drainTimer: Timer?
     private var started = false
 
     private init() {}
@@ -85,7 +87,17 @@ final class PointerInputManager {
     }
 
     private func syncTap() {
-        isAnyFeatureEnabled ? installTap() : removeTap()
+        guard isAnyFeatureEnabled || !swallowedButtons.isEmpty else {
+            removeTap()
+            return
+        }
+        installTap()
+        if !Defaults[.mouseSideButtonNavigation], !swallowedButtons.isEmpty {
+            watchForLostReleases()
+        } else {
+            drainTimer?.invalidate()
+            drainTimer = nil
+        }
     }
 
     // MARK: - Tap
@@ -124,6 +136,8 @@ final class PointerInputManager {
     }
 
     private func removeTap() {
+        drainTimer?.invalidate()
+        drainTimer = nil
         if let eventTap {
             CGEvent.tapEnable(tap: eventTap, enable: false)
             CFMachPortInvalidate(eventTap)
@@ -135,6 +149,22 @@ final class PointerInputManager {
         runLoopSource = nil
     }
 
+    private func watchForLostReleases() {
+        guard drainTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.swallowedButtons.discardReleased { button in
+                    guard let mouseButton = CGMouseButton(rawValue: UInt32(button)) else { return false }
+                    return CGEventSource.buttonState(.hidSystemState, button: mouseButton)
+                }
+                self.syncTap()
+            }
+        }
+        drainTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
     // MARK: - Handling
 
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
@@ -142,7 +172,7 @@ final class PointerInputManager {
         // Re-enabling is the difference between the feature working once and
         // working all session.
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let eventTap, isAnyFeatureEnabled {
+            if let eventTap, isAnyFeatureEnabled || !swallowedButtons.isEmpty {
                 CGEvent.tapEnable(tap: eventTap, enable: true)
             }
             return Unmanaged.passUnretained(event)
@@ -192,11 +222,20 @@ final class PointerInputManager {
     /// keystroke therefore reaches far more apps than trying to post a
     /// navigation event would.
     private func handleOtherMouseButton(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        let button = event.getIntegerValueField(.mouseEventButtonNumber)
+        if type == .otherMouseUp, swallowedButtons.release(button) {
+            if swallowedButtons.isEmpty {
+                // Leave the callback before potentially invalidating its tap.
+                DispatchQueue.main.async { [weak self] in self?.syncTap() }
+            }
+            return nil
+        }
+        if type == .otherMouseDown, swallowedButtons.contains(button) { return nil }
+
         guard Defaults[.mouseSideButtonNavigation] else {
             return Unmanaged.passUnretained(event)
         }
 
-        let button = event.getIntegerValueField(.mouseEventButtonNumber)
         // 3 is "back" and 4 is "forward" on every two-button-plus mouse macOS
         // reports. Anything higher is a mouse-specific extra and is left alone.
         guard button == 3 || button == 4 else {
@@ -205,7 +244,8 @@ final class PointerInputManager {
 
         // Act on the press and swallow the matching release, so the app never
         // sees a half-click of a button it might have its own meaning for.
-        guard type == .otherMouseDown else { return nil }
+        guard type == .otherMouseDown else { return Unmanaged.passUnretained(event) }
+        swallowedButtons.capture(button)
 
         let bracket: CGKeyCode = button == 3 ? 0x21 : 0x1E  // kVK_ANSI_LeftBracket / RightBracket
         let source = CGEventSource(stateID: .combinedSessionState)
