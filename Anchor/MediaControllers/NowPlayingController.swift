@@ -187,7 +187,9 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         do {
             try process.run()
             streamTask = Task { [weak self] in
-                await self?.processJSONStream()
+                await pipeHandler.readJSONLines(as: NowPlayingUpdate.self) { [weak self] update in
+                    await self?.handleAdapterUpdate(update)
+                }
             }
         } catch {
             assertionFailure("Failed to launch mediaremote-adapter.pl: \(error)")
@@ -195,13 +197,6 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
     }
 
     // MARK: - Async Stream Processing
-    private func processJSONStream() async {
-        guard let pipeHandler = self.pipeHandler else { return }
-        
-        await pipeHandler.readJSONLines(as: NowPlayingUpdate.self) { [weak self] update in
-            await self?.handleAdapterUpdate(update)
-        }
-    }
 
     // MARK: - Update Methods
     private func handleAdapterUpdate(_ update: NowPlayingUpdate) async {
@@ -289,6 +284,8 @@ actor JSONLinesPipeHandler {
     private let pipe: Pipe
     private let fileHandle: FileHandle
     private var buffer = ""
+    private var pendingRead: (id: UUID, continuation: CheckedContinuation<Data, Never>)?
+    private var isClosed = false
     
     init() {
         self.pipe = Pipe()
@@ -300,24 +297,14 @@ actor JSONLinesPipeHandler {
     }
     
     func readJSONLines<T: Decodable>(as type: T.Type, onLine: @escaping (T) async -> Void) async {
-        do {
-            try await self.processLines(as: type) { decodedObject in
-                await onLine(decodedObject)
-            }
-        } catch {
-            print("Error processing JSON stream: \(error)")
-        }
-    }
-    
-    private func processLines<T: Decodable>(as type: T.Type, onLine: @escaping (T) async -> Void) async throws {
-        while true {
-            let data = try await readData()
-            guard !data.isEmpty else { break }
+        while !Task.isCancelled {
+            let data = await readData()
+            guard !Task.isCancelled, !data.isEmpty else { break }
             
             if let chunk = String(data: data, encoding: .utf8) {
                 buffer.append(chunk)
                 
-                while let range = buffer.range(of: "\n") {
+                while !Task.isCancelled, let range = buffer.range(of: "\n") {
                     let line = String(buffer[..<range.lowerBound])
                     buffer = String(buffer[range.upperBound...])
                     
@@ -341,18 +328,29 @@ actor JSONLinesPipeHandler {
         }
     }
     
-    private func readData() async throws -> Data {
-        return try await withCheckedThrowingContinuation { continuation in
-            
-            fileHandle.readabilityHandler = { handle in
+    private func readData() async -> Data {
+        guard !isClosed else { return Data() }
+        return await withCheckedContinuation { continuation in
+            let id = UUID()
+            pendingRead = (id, continuation)
+            fileHandle.readabilityHandler = { [weak self] handle in
                 let data = handle.availableData
                 handle.readabilityHandler = nil
-                continuation.resume(returning: data)
+                Task { await self?.completeRead(data, id: id) }
             }
         }
     }
-    
+
+    private func completeRead(_ data: Data, id: UUID) {
+        guard let pendingRead, pendingRead.id == id else { return }
+        self.pendingRead = nil
+        pendingRead.continuation.resume(returning: data)
+    }
+
     func close() async {
+        guard !isClosed else { return }
+        isClosed = true
+        if let pendingRead { completeRead(Data(), id: pendingRead.id) }
         do {
             fileHandle.readabilityHandler = nil
             try fileHandle.close()

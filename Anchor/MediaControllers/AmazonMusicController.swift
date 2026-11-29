@@ -185,20 +185,15 @@ class FilteredNowPlayingController: ObservableObject, MediaControllerProtocol {
         do {
             try process.run()
             streamTask = Task { [weak self] in
-                await self?.processJSONStream()
+                await pipeHandler.readJSONLines(as: NowPlayingUpdate.self) { [weak self] update in
+                    await self?.handleAdapterUpdate(update)
+                }
             }
         } catch {
             assertionFailure("Failed to launch mediaremote-adapter.pl: \(error)")
         }
     }
 
-    private func processJSONStream() async {
-        guard let pipeHandler = self.pipeHandler else { return }
-
-        await pipeHandler.readJSONLines(as: NowPlayingUpdate.self) { [weak self] update in
-            await self?.handleAdapterUpdate(update)
-        }
-    }
 
     private static func makeIdlePlaybackState(bundleIdentifier: String) -> PlaybackState {
         var state = PlaybackState(bundleIdentifier: bundleIdentifier)
