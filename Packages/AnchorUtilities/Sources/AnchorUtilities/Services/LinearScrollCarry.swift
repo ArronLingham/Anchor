@@ -38,7 +38,7 @@ final class LinearScrollCarry {
 /// Retire the carry synchronously when the preference is written. SwiftUI and
 /// main-queue reconciliation can otherwise see only the final value of a quick
 /// off/on pair while an independent direction feature still owns the tap.
-final class LinearScrollPreferenceObserver: NSObject {
+final class ScrollDisablePreferenceObserver: NSObject {
     private let defaults: UserDefaults
     private let key: String
     private let onDisable: () -> Void

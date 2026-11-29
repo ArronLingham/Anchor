@@ -7,6 +7,45 @@ import Combine
 import CoreGraphics
 import QuartzCore
 
+enum ScrollGlideOption: CaseIterable {
+    case verticalInversion, horizontalInversion, horizontalRedirect, linear
+
+    var feature: AppFeature {
+        switch self {
+        case .verticalInversion, .horizontalInversion: .scrollInverter
+        case .horizontalRedirect: .scrollHorizontal
+        case .linear: .linearScroll
+        }
+    }
+
+    var enableKey: String {
+        switch self {
+        case .verticalInversion: DefaultsKey.scrollInverterEnabled
+        case .horizontalInversion: DefaultsKey.scrollInverterHorizontalEnabled
+        case .horizontalRedirect: DefaultsKey.scrollHorizontalEnabled
+        case .linear: DefaultsKey.linearScrollEnabled
+        }
+    }
+}
+
+final class ScrollGlidePreferenceGate {
+    typealias Snapshot = [ScrollGlideOption: UUID]
+    private let lock = NSLock()
+    private var revisions = Dictionary(uniqueKeysWithValues: ScrollGlideOption.allCases.map { ($0, UUID()) })
+
+    func capture() -> Snapshot { lock.withLock { revisions } }
+
+    func retire(_ option: ScrollGlideOption) {
+        lock.withLock { revisions[option] = UUID() }
+    }
+
+    func accepts(_ contributions: Snapshot) -> Bool {
+        contributions.isEmpty || lock.withLock {
+            contributions.allSatisfy { revisions[$0.key] == $0.value }
+        }
+    }
+}
+
 /// Turns the mouse wheel's discrete jumps into short glides: a tap swallows
 /// each wheel tick and replays its distance as a stream of continuous pixel
 /// events that ease out, like a touch device would produce.
@@ -32,6 +71,9 @@ final class SmoothScrollService: ObservableObject {
     private var schedulerDisplayID: CGDirectDisplayID?
     private var screenObserver: NSObjectProtocol?
     private var sleepObserver: NSObjectProtocol?
+    private let glidePreferenceGate = ScrollGlidePreferenceGate()
+    private var glidePreferenceObservers: [ScrollDisablePreferenceObserver] = []
+    private var glideContributions: ScrollGlidePreferenceGate.Snapshot = [:]
     /// Pure per-axis distance engine. The tap callback and timer both live on
     /// the main run loop, so no lock is needed around its state.
     private var engine = SmoothScrollSupport.Engine()
@@ -93,6 +135,12 @@ final class SmoothScrollService: ObservableObject {
     /// leave a live tap behind.
     func suspend() { stop() }
 
+    func retireUnavailableScrollOptions() {
+        for option in ScrollGlideOption.allCases where !option.feature.isAvailable {
+            glidePreferenceGate.retire(option)
+        }
+    }
+
     private func start() {
         guard tap == nil else {
             if let tap {
@@ -144,6 +192,11 @@ final class SmoothScrollService: ObservableObject {
         CGEvent.tapEnable(tap: tap, enable: true)
         installScreenObserver()
         installSleepObserver()
+        glidePreferenceObservers = ScrollGlideOption.allCases.map { option in
+            ScrollDisablePreferenceObserver(defaults: UtilityPreferences.standard, key: option.enableKey) { [glidePreferenceGate] in
+                glidePreferenceGate.retire(option)
+            }
+        }
         isRunning = true
     }
 
@@ -154,6 +207,7 @@ final class SmoothScrollService: ObservableObject {
         MouseAppExceptions.shared.setSourceTracking(false, for: .smoothScroll)
         removeScreenObserver()
         removeSleepObserver()
+        glidePreferenceObservers.removeAll()
         if let tap {
             CGEvent.tapEnable(tap: tap, enable: false)
         }
@@ -280,6 +334,7 @@ final class SmoothScrollService: ObservableObject {
                 at: event.location,
                 sourceProcessID: sourceProcessID)
         let defaults = UtilityPreferences.standard
+        let revisions = glidePreferenceGate.capture()
         let direction = ScrollDirectionPreferences(defaults: defaults)
         let redirected: Bool
         if adjustDirectionHere, let modifier = direction.horizontalModifier {
@@ -385,13 +440,19 @@ final class SmoothScrollService: ObservableObject {
         // Switching Shift while a glide is active changes the intended axis,
         // and switching between a discrete and a continuous wheel changes the
         // sign handling. Drop the old tail instead of fighting it.
-        if currentFlags.contains(.maskShift) != shiftPressed
+        if !acceptsCurrentGlide
+            || currentFlags.contains(.maskShift) != shiftPressed
             || currentScrollRedirected != redirected
             || glideFromContinuous != traits.isContinuous {
             engine.reset()
             carryVertical = 0
             carryHorizontal = 0
+            glideContributions.removeAll()
         }
+        if vertical != 0, invertVertical < 0 { glideContributions[.verticalInversion] = revisions[.verticalInversion] }
+        if horizontal != 0, invertHorizontal < 0 { glideContributions[.horizontalInversion] = revisions[.horizontalInversion] }
+        if redirected { glideContributions[.horizontalRedirect] = revisions[.horizontalRedirect] }
+        if linearLinesPerNotch != nil { glideContributions[.linear] = revisions[.linear] }
         let verticalDistance = vertical * step
         let horizontalDistance = horizontal * step
         carryVertical = SmoothScrollSupport.carry(carryVertical, continuing: verticalDistance)
@@ -449,6 +510,7 @@ final class SmoothScrollService: ObservableObject {
         engine.reset()
         carryVertical = 0
         carryHorizontal = 0
+        glideContributions.removeAll()
     }
 
     private func stopFrameScheduler() {
@@ -474,8 +536,13 @@ final class SmoothScrollService: ObservableObject {
         )
     }
 
+    private var acceptsCurrentGlide: Bool {
+        glidePreferenceGate.accepts(glideContributions)
+            && glideContributions.keys.allSatisfy { $0.feature.isAvailable }
+    }
+
     private func emitFrame(at timestamp: TimeInterval, firstElapsed: TimeInterval) {
-        guard Self.isRequested() else {
+        guard Self.isRequested(), acceptsCurrentGlide else {
             stopGlide()
             return
         }
@@ -493,11 +560,7 @@ final class SmoothScrollService: ObservableObject {
         if frame.vertical != 0 || frame.horizontal != 0 {
             post(vertical: frame.vertical, horizontal: frame.horizontal, landing: frame.finished)
         }
-        if frame.finished {
-            stopFrameScheduler()
-            carryVertical = 0
-            carryHorizontal = 0
-        }
+        if frame.finished { stopGlide() }
     }
 
     private func installScreenObserver() {

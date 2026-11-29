@@ -19,6 +19,32 @@ final class SystemToolsTests: XCTestCase {
         XCTAssertFalse(SmoothScrollService.isRequested(in: defaults))
     }
 
+    func testDisablingScrollContributionRetiresOnlyGlidesThatUsedIt() throws {
+        let domain = "Anchor.scroll-contribution-test." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+
+        for option in ScrollGlideOption.allCases {
+            let key = option.enableKey
+            defaults.set(true, forKey: key)
+            let gate = ScrollGlidePreferenceGate()
+            let prior = gate.capture()
+            let contributingGlide = prior.filter { $0.key == option }
+            let unrelatedGlide = prior.filter { $0.key != option }
+            let observer = ScrollDisablePreferenceObserver(defaults: defaults, key: key) {
+                gate.retire(option)
+            }
+            withExtendedLifetime(observer) {
+                XCTAssertTrue(gate.accepts(contributingGlide))
+                defaults.set(false, forKey: key)
+                defaults.set(true, forKey: key)
+                XCTAssertFalse(gate.accepts(contributingGlide), key)
+                XCTAssertTrue(gate.accepts(unrelatedGlide), key)
+                XCTAssertTrue(gate.accepts(gate.capture()), key)
+            }
+        }
+    }
+
     func testSamplingGateRetiresQueuedReadsAcrossOffAndOnTransitions() {
         let gate = SystemMonitorSamplingGate()
         let queuedWhileOn = gate.capture()

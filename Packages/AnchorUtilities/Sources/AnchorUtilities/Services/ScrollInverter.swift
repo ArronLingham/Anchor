@@ -42,12 +42,12 @@ final class ScrollInverter: ObservableObject {
     /// which is the pointer thread and nothing else.
     private var lastGesturePhaseTimestamp: UInt64?
     private let linearCarry = LinearScrollCarry()
-    private var linearPreferenceObserver: LinearScrollPreferenceObserver?
+    private var linearPreferenceObserver: ScrollDisablePreferenceObserver?
     private var tapCreationRetryUsed = false
     private var tapCreationRetryWork: DispatchWorkItem?
 
     private init() {
-        linearPreferenceObserver = LinearScrollPreferenceObserver(
+        linearPreferenceObserver = ScrollDisablePreferenceObserver(
             defaults: UtilityPreferences.standard, key: DefaultsKey.linearScrollEnabled
         ) { [linearCarry] in linearCarry.reset() }
 
@@ -61,6 +61,7 @@ final class ScrollInverter: ObservableObject {
     /// Applies the persisted preference; safe to call repeatedly.
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
+        SmoothScrollService.shared.retireUnavailableScrollOptions()
         let direction = ScrollDirectionPreferences()
         let linearWanted = Self.linearScrollWanted
         if !linearWanted { linearCarry.reset() }

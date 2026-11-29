@@ -9,7 +9,7 @@ final class LinearScrollCarryTests: XCTestCase {
         defer { preferences.removePersistentDomain(forName: suite) }
         let key = DefaultsKey.linearScrollEnabled
         let carry = LinearScrollCarry()
-        let observer = LinearScrollPreferenceObserver(defaults: preferences, key: key, onDisable: carry.reset)
+        let observer = ScrollDisablePreferenceObserver(defaults: preferences, key: key, onDisable: carry.reset)
         let fraction = ScrollWheelAxisDelta(line: 0, point: 0, fixedPoint: 0.6)
 
         func event(_ generation: UInt64) -> (ScrollWheelAxisDelta, ScrollWheelAxisDelta)? {
