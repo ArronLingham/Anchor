@@ -4,6 +4,18 @@
 import ApplicationServices
 import Foundation
 
+struct AutoQuitLifecycleGate {
+    private(set) var ticket = UUID()
+
+    mutating func invalidate() {
+        ticket = UUID()
+    }
+
+    func accepts(_ candidate: UUID) -> Bool {
+        candidate == ticket
+    }
+}
+
 enum AutoQuitWindowEvent: Equatable {
     case windowDestroyed
     case appHidden

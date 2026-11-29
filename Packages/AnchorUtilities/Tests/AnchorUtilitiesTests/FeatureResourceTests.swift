@@ -6,6 +6,21 @@ import XCTest
 @testable import AnchorUtilities
 
 final class FeatureResourceTests: XCTestCase {
+    func testAutoQuitDeferredCallbacksRejectRetiredSessions() {
+        var gate = AutoQuitLifecycleGate()
+        let first = gate.ticket
+        XCTAssertTrue(gate.accepts(first))
+
+        gate.invalidate()
+        XCTAssertFalse(gate.accepts(first), "Disabling must retire queued close checks")
+        let second = gate.ticket
+        XCTAssertTrue(gate.accepts(second))
+
+        gate.invalidate()
+        XCTAssertFalse(gate.accepts(first), "Re-enabling must not revive an older close check")
+        XCTAssertFalse(gate.accepts(second), "A later stop must retire confirmation timers too")
+    }
+
     func testCommandBarScriptDisablementCancelsOldExecutionsAndBlocksReplacementUntilExit() throws {
         let registry = CommandBarScriptExecutionRegistry()
         let old = try XCTUnwrap(registry.begin(key: "script|argument"))

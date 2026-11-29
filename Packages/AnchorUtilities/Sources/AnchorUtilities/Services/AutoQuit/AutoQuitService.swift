@@ -44,6 +44,7 @@ final class AutoQuitService: ObservableObject {
     ])
 
     private var running = false
+    private var lifecycle = AutoQuitLifecycleGate()
     private var observers: [pid_t: AXObserver] = [:]
     /// Apps that have shown at least one window since we started watching them.
     /// Only these are eligible to quit, so window-less agents stay put.
@@ -93,18 +94,22 @@ final class AutoQuitService: ObservableObject {
 
     private func start() {
         guard !running else { return }
+        lifecycle.invalidate()
         running = true
+        let ticket = lifecycle.ticket
 
         let center = NSWorkspace.shared.notificationCenter
         launchToken = center.addObserver(forName: NSWorkspace.didLaunchApplicationNotification,
                                          object: nil, queue: .main) { [weak self] note in
-            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            self?.attach(app)
+            guard let self, self.accepts(ticket),
+                  let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            self.attach(app)
         }
         terminateToken = center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification,
                                             object: nil, queue: .main) { [weak self] note in
-            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            self?.detach(pid: app.processIdentifier)
+            guard let self, self.accepts(ticket),
+                  let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            self.detach(pid: app.processIdentifier)
         }
         // Some apps start as background helpers and only take a Dock icon later,
         // when they finally show a window. They are not "regular" at launch, so
@@ -113,15 +118,17 @@ final class AutoQuitService: ObservableObject {
         // normal app, and attaching again costs a dictionary lookup.
         activateToken = center.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
                                            object: nil, queue: .main) { [weak self] note in
-            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            self?.handleAppActivated(app)
+            guard let self, self.accepts(ticket),
+                  let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            self.handleAppActivated(app)
         }
         // AX cannot describe a window parked on another Space. Keep such apps
         // dormant after the bounded retry round, then try them again when the
         // visible Space changes instead of polling them for their lifetime.
         spaceChangeToken = center.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
                                               object: nil, queue: .main) { [weak self] _ in
-            self?.rearmWindowWatchRetries()
+            guard let self, self.accepts(ticket) else { return }
+            self.rearmWindowWatchRetries()
         }
 
         for app in NSWorkspace.shared.runningApplications {
@@ -136,6 +143,7 @@ final class AutoQuitService: ObservableObject {
     func suspend() { stop() }
 
     private func stop() {
+        lifecycle.invalidate()
         guard running else { return }
         running = false
         let center = NSWorkspace.shared.notificationCenter
@@ -159,6 +167,12 @@ final class AutoQuitService: ObservableObject {
         pendingRefreshes.removeAll()
         appsWithUnresolvedMinimizedWindows.removeAll()
         windowWatchRetries.removeAll()
+    }
+
+    private func accepts(_ ticket: UUID) -> Bool {
+        running && lifecycle.accepts(ticket)
+            && AppFeature.autoQuit.isAvailable
+            && UtilityPreferences.standard.bool(forKey: DefaultsKey.autoQuitEnabled)
     }
 
     // MARK: - Per-app observers
@@ -210,8 +224,9 @@ final class AutoQuitService: ObservableObject {
             retryingApps.insert(pid)
             let delays = [0.15, 0.4, 1.0, 2.5, 5.0, 10.0]
             let delay = attempt < delays.count ? delays[attempt] : 5.0 * pow(2.0, Double(attempt))
+            let ticket = lifecycle.ticket
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                guard let self, self.running, !app.isTerminated else { return }
+                guard let self, self.accepts(ticket), !app.isTerminated else { return }
                 self.attach(app, attempt: attempt + 1)
             }
             return
@@ -255,7 +270,8 @@ final class AutoQuitService: ObservableObject {
         if pid == 0, let observerPID = pidForObserver(observer) {
             pid = observerPID
         }
-        guard pid != 0 else { return }
+        guard pid != 0, running,
+              let currentObserver = observers[pid], CFEqual(currentObserver, observer) else { return }
 
         if notification == (kAXWindowMiniaturizedNotification as String) {
             markMinimizedWindow(pid: pid, element: element)
@@ -336,15 +352,17 @@ final class AutoQuitService: ObservableObject {
         if let last = lastScheduledChecks[pid], now.timeIntervalSince(last) < 0.25 { return }
         lastScheduledChecks[pid] = now
         let origin = DispatchTime.now()
+        let ticket = lifecycle.ticket
         for offset in Self.closeCheckOffsets {
             DispatchQueue.main.asyncAfter(deadline: origin + offset) { [weak self] in
-                self?.checkWindows(pid: pid)
+                guard let self, self.accepts(ticket) else { return }
+                self.checkWindows(pid: pid, ticket: ticket)
             }
         }
     }
 
-    private func checkWindows(pid: pid_t, confirm: Bool = true) {
-        guard running, hadWindows[pid] == true,
+    private func checkWindows(pid: pid_t, ticket: UUID, confirm: Bool = true) {
+        guard accepts(ticket), hadWindows[pid] == true,
               let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated else { return }
         let appIsExcepted = AutoQuitSupport.isExcepted(bundleIdentifier: app.bundleIdentifier,
                                                        bundleURL: app.bundleURL,
@@ -380,7 +398,8 @@ final class AutoQuitService: ObservableObject {
         // transition has settled, and only quit if the app is still window-less.
         if confirm {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-                self?.checkWindows(pid: pid, confirm: false)
+                guard let self, self.accepts(ticket) else { return }
+                self.checkWindows(pid: pid, ticket: ticket, confirm: false)
             }
             return
         }
@@ -396,7 +415,8 @@ final class AutoQuitService: ObservableObject {
                                                          hasKnownMinimizedWindow: stillHasKnownMinimizedWindow,
                                                          hasUserFacingWindow: stillHasUserFacingWindow) else { return }
         guard !hasRunningDependentApplication(hostBundleIdentifier: app.bundleIdentifier,
-                                              excluding: pid) else { return }
+                                              excluding: pid),
+              accepts(ticket) else { return }
 
         hadWindows[pid] = false
         recentCloseButtonRequests[pid] = nil
@@ -426,8 +446,9 @@ final class AutoQuitService: ObservableObject {
     /// can follow immediately.
     private func scheduleRefresh(pid: pid_t) {
         guard pendingRefreshes.insert(pid).inserted else { return }
+        let ticket = lifecycle.ticket
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.pendingRefreshes.remove(pid) != nil, self.running,
+            guard let self, self.accepts(ticket), self.pendingRefreshes.remove(pid) != nil,
                   let observer = self.observers[pid] else { return }
             self.refreshWindows(pid: pid, observer: observer)
         }
@@ -475,10 +496,11 @@ final class AutoQuitService: ObservableObject {
         retry.attemptsScheduled += 1
         retry.pendingTimerID = timerID
         windowWatchRetries[pid] = retry
+        let ticket = lifecycle.ticket
         DispatchQueue.main.asyncAfter(
             deadline: retry.origin + Self.windowWatchRetryOffsets[attempt]
         ) { [weak self] in
-            guard let self, self.running,
+            guard let self, self.accepts(ticket),
                   var retry = self.windowWatchRetries[pid],
                   retry.pendingTimerID == timerID,
                   let observer = self.observers[pid] else { return }
@@ -684,6 +706,7 @@ final class AutoQuitService: ObservableObject {
     }
 
     private func handleCloseRequestEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        guard running else { return Unmanaged.passUnretained(event) }
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if let closeRequestTap { CGEvent.tapEnable(tap: closeRequestTap, enable: true) }
             return Unmanaged.passUnretained(event)
