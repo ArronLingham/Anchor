@@ -494,15 +494,18 @@ final class FullScreenArtworkWindowManager: ObservableObject {
                     guard self.isShowing else { return }
                     guard self.wantsArtworkCache else { self.hide(); return }
                     let allowsVideo = MusicManager.lockScreenArtworkEnabled
-                    guard self.isLiveWallpaperAllowed != allowsVideo else { return }
-                    self.isLiveWallpaperAllowed = allowsVideo
-                    if !allowsVideo {
+                    // Use the delivered off edge as well as the current value.
+                    // An off/on pair can arrive in one main-queue drain.
+                    if !change.newValue || !allowsVideo {
                         self.liveWallpaperTask?.cancel()
                         self.liveWallpaperTask = nil
                         self.hideVideoWindow()
                         self.resumeWallpaperAgentIfNeeded()
                         guard MusicManager.shared.hasActiveSession else { self.hide(); return }
+                    } else if self.isLiveWallpaperAllowed == allowsVideo {
+                        return
                     }
+                    self.isLiveWallpaperAllowed = allowsVideo
                     self.refreshPresentationForCurrentTrack()
                 }
                 .store(in: &artworkPreferenceObservers)
