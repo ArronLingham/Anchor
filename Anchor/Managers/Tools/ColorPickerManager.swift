@@ -18,6 +18,7 @@
  */
 
 import AppKit
+import Combine
 import Defaults
 import Foundation
 
@@ -41,27 +42,45 @@ final class ColorPickerManager: ObservableObject {
     /// Held for the duration of a pick — a local would be released before the
     /// completion handler fires.
     private var sampler: NSColorSampler?
+    private var pickRequest: UUID?
+    private var availabilityObservation: AnyCancellable?
 
     private var storeURL: URL {
         AppSupportDirectory.root.appendingPathComponent("color-history.json")
     }
 
     private init() {
+        availabilityObservation = Defaults.publisher(.enableColorPickerFeature, options: [])
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] change in
+                if !change.newValue { self?.retirePick() }
+            }
         DispatchQueue.main.async { [weak self] in self?.load() }
     }
 
     /// Opens the system eyedropper. The picked colour goes to the clipboard in
     /// the configured format and into history.
     func pick() {
+        guard Defaults[.enableColorPickerFeature], sampler == nil else { return }
         let sampler = NSColorSampler()
+        let request = UUID()
         self.sampler = sampler
+        pickRequest = request
         sampler.show { [weak self] color in
-            Task { @MainActor in
-                defer { self?.sampler = nil }
-                guard let color, let self else { return }
-                self.record(color)
-            }
+            Task { @MainActor in self?.finishPick(request, color: color) }
         }
+    }
+
+    private func retirePick() {
+        pickRequest = nil
+        sampler = nil
+    }
+
+    private func finishPick(_ request: UUID, color: NSColor?) {
+        guard pickRequest == request else { return }
+        retirePick()
+        guard Defaults[.enableColorPickerFeature], let color else { return }
+        record(color)
     }
 
     private func record(_ color: NSColor) {
@@ -83,6 +102,7 @@ final class ColorPickerManager: ObservableObject {
     /// Copies in the user's configured format, falling back to hex if that
     /// format name is ever removed from `PickedColor`.
     func copy(_ picked: PickedColor) {
+        guard Defaults[.enableColorPickerFeature] else { return }
         let wanted = Defaults[.colorPickerFormat]
         let value = picked.allFormats.first { $0.name == wanted }?.copyValue ?? picked.hexString
         let pasteboard = NSPasteboard.general

@@ -562,13 +562,16 @@ private struct DashboardToolsCard: View {
     let hardware: DashboardHardwareState
     @ObservedObject private var awake = KeepAwakeManager.shared
     @Default(.notchPinnedOpen) private var pinned
+    @Default(.enableColorPickerFeature) private var colorPickerEnabled
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 tool("Launcher", "square.grid.2x2") { LauncherPanelManager.shared.show() }
                 tool("Notes", "note.text") { DashboardWindowController.openNotch(.notes) }
                 tool("Terminal", "terminal") { DashboardWindowController.openNotch(.terminal) }
-                tool("Color picker", "eyedropper") { ColorPickerManager.shared.pick() }
+                if colorPickerEnabled {
+                    tool("Color picker", "eyedropper") { ColorPickerManager.shared.pick() }
+                }
                 tool("Appearance", "circle.lefthalf.filled") { hardware.report(QuickToggles.toggleDarkMode()) }
                 tool("Lock Mac", "lock") { hardware.report(QuickToggles.lockScreen(source: .dashboard)) }
             }
