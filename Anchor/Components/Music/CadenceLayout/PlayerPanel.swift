@@ -316,6 +316,25 @@ final class PlayerPanel: NSPanel {
         super.sendEvent(event)
     }
 
+    func retireInteraction() {
+        if dragOrigin != nil || isResizing { NSCursor.arrow.set() }
+        dragOrigin = nil
+        dragStartFrame = nil
+        resizeOrigin = nil
+        resizeStartFrame = nil
+        resizeEdge = nil
+        isResizing = false
+        onResize = nil
+        onHoverChange = nil
+        onToggleFront = nil
+        onDragEnded = nil
+        isDeadSpace = nil
+        if let trackingArea {
+            contentView?.removeTrackingArea(trackingArea)
+            self.trackingArea = nil
+        }
+    }
+
     private func performResize() {
         guard let start = resizeStartFrame, let origin = resizeOrigin, let edge = resizeEdge
         else { return }

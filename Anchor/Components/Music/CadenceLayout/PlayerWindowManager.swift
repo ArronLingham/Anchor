@@ -38,14 +38,21 @@ final class PlayerWindowManager: ObservableObject {
     @Published private(set) var isHovering = false
 
     private var panel: PlayerPanel?
+    private var screenObserver: NSObjectProtocol?
     private var cancellables = Set<AnyCancellable>()
     private var hoverModel = PlayerHoverModel()
 
     private init() {}
 
     func start() {
+        guard cancellables.isEmpty else { return }
         Defaults.publisher(.enablePlayerWidget, options: [])
-            .sink { [weak self] _ in Task { @MainActor in self?.sync() } }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] change in
+                guard let self else { return }
+                if !change.newValue { self.tearDown() }
+                self.sync()
+            }
             .store(in: &cancellables)
         Defaults.publisher(.playerWindowLevel, options: [])
             .sink { [weak self] _ in Task { @MainActor in self?.applyLevel() } }
@@ -90,13 +97,6 @@ final class PlayerWindowManager: ObservableObject {
                 MainActor.assumeIsolated { suspended == true ? self?.tearDown() : self?.sync() }
             }
             .store(in: &cancellables)
-
-        NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification, object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.clampOnScreen() }
-        }
 
         sync()
     }
@@ -149,14 +149,30 @@ final class PlayerWindowManager: ObservableObject {
         created.setFrameAutosaveName("AnchorCadencePlayer")
         if created.frame.origin == .zero { created.setFrameOrigin(defaultOrigin(for: size)) }
         panel = created
+        screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil,
+            queue: .main
+        ) { [weak self, weak created] _ in
+            MainActor.assumeIsolated {
+                guard let self, let created, self.panel === created else { return }
+                self.clampOnScreen()
+            }
+        }
         clampOnScreen()
     }
 
     private func tearDown() {
         guard let panel else { return }
         panel.saveFrame(usingName: "AnchorCadencePlayer")
-        panel.orderOut(nil)
+        if let screenObserver {
+            NotificationCenter.default.removeObserver(screenObserver)
+            self.screenObserver = nil
+        }
         self.panel = nil
+        isHovering = false
+        panel.retireInteraction()
+        panel.orderOut(nil)
+        panel.contentView = nil
     }
 
     func persistFrame() { panel?.saveFrame(usingName: "AnchorCadencePlayer") }
