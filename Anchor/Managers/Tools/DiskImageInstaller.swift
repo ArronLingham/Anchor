@@ -158,7 +158,9 @@ enum DiskImageContents {
 final class DiskImageInstaller: ObservableObject {
     static let shared = DiskImageInstaller()
 
-    private var cancellables = Set<AnyCancellable>()
+    private var preferenceSubscription: AnyCancellable?
+    private var mountSubscription: AnyCancellable?
+    private var mountSession: UUID?
     private var started = false
 
     private init() {}
@@ -167,12 +169,30 @@ final class DiskImageInstaller: ObservableObject {
         guard !started else { return }
         started = true
 
-        NSWorkspace.shared.notificationCenter
+        preferenceSubscription = Defaults.publisher(.enableDiskImageInstaller, options: [])
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] change in self?.syncMountObserver(enabled: change.newValue) }
+        syncMountObserver(enabled: Defaults[.enableDiskImageInstaller])
+    }
+
+    /// Observe mounts only while the classic control owns an enabled feature.
+    /// Retire queued mount events and unaccepted offers with the observer.
+    /// Accepted installs run synchronously and own no observer state.
+    private func syncMountObserver(enabled: Bool) {
+        guard enabled else {
+            mountSession = nil
+            mountSubscription = nil
+            return
+        }
+        guard mountSubscription == nil else { return }
+
+        let session = UUID()
+        mountSession = session
+        mountSubscription = NSWorkspace.shared.notificationCenter
             .publisher(for: NSWorkspace.didMountNotification)
             .sink { [weak self] note in
-                Task { @MainActor in self?.volumeMounted(note) }
+                Task { @MainActor in self?.volumeMounted(note, session: session) }
             }
-            .store(in: &cancellables)
     }
 
     /// The bus a volume is attached to, from DiskArbitration. Nil when it
@@ -185,8 +205,12 @@ final class DiskImageInstaller: ObservableObject {
         return description[kDADiskDescriptionDeviceProtocolKey as String] as? String
     }
 
-    private func volumeMounted(_ note: Notification) {
-        guard Defaults[.enableDiskImageInstaller] else { return }
+    private func acceptsMountSession(_ session: UUID) -> Bool {
+        mountSession == session && Defaults[.enableDiskImageInstaller]
+    }
+
+    private func volumeMounted(_ note: Notification, session: UUID) {
+        guard acceptsMountSession(session) else { return }
         guard let url = note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
 
         guard let values = try? url.resourceValues(forKeys: [
@@ -214,7 +238,7 @@ final class DiskImageInstaller: ObservableObject {
 
         switch outcome {
         case .offer(let candidate):
-            promptToInstall(candidate, volume: url)
+            promptToInstall(candidate, volume: url, session: session)
         case .ambiguous, .ignore:
             // Deliberately silent. A suite with four apps is for the user to
             // drag themselves; guessing which one they meant is worse than
@@ -223,7 +247,8 @@ final class DiskImageInstaller: ObservableObject {
         }
     }
 
-    private func promptToInstall(_ candidate: DiskImageContents.Candidate, volume: URL) {
+    private func promptToInstall(_ candidate: DiskImageContents.Candidate, volume: URL, session: UUID) {
+        guard acceptsMountSession(session) else { return }
         let destination = URL(fileURLWithPath: "/Applications")
             .appendingPathComponent((candidate.appPath as NSString).lastPathComponent)
         let exists = FileManager.default.fileExists(atPath: destination.path)
@@ -239,7 +264,7 @@ final class DiskImageInstaller: ObservableObject {
         alert.addButton(withTitle: "Cancel")
         alert.alertStyle = .informational
 
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard alert.runModal() == .alertFirstButtonReturn, acceptsMountSession(session) else { return }
         install(candidate, from: volume, to: destination, replacing: exists)
     }
 
