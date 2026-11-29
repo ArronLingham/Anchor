@@ -1,7 +1,7 @@
 import Foundation
 
 enum Defaults {
-    enum Key { case showLiveCanvasInDynamicIsland, enableLockScreenMediaWidget, lockScreenMusicFullscreenArtworkEnabled, lockScreenMusicFullscreenVideoArtwork }
+    enum Key { case enablePlaybackMonitoring, showLiveCanvasInDynamicIsland, enableLockScreenMediaWidget, lockScreenMusicFullscreenArtworkEnabled, lockScreenMusicFullscreenVideoArtwork }
     static var enabled = Set<Key>()
     static subscript(key: Key) -> Bool { enabled.contains(key) }
 }
@@ -56,6 +56,7 @@ final class ArtworkFixture {
 enum AnimatedArtworkDemandTests {
     @MainActor
     static func main() async {
+        Defaults.enabled.insert(.enablePlaybackMonitoring)
         let artwork = ArtworkFixture()
         let spotify = artwork.spotifyCanvasResolver
         let island = UUID()
@@ -100,6 +101,14 @@ enum AnimatedArtworkDemandTests {
         artwork.updateArtworkRequest(for: state)
         await waitUntil { artwork.liveArtworkTask == nil }
         precondition(AnimatedArtworkManager.shared.tracks == ["apple-1", "apple-2"])
+        Defaults.enabled.remove(.enablePlaybackMonitoring)
+        artwork.refreshLiveArtwork()
+        precondition(artwork.videoArtworkURL == nil && artwork.liveArtworkTask == nil)
+        precondition(Defaults.enabled.contains(.showLiveCanvasInDynamicIsland))
+        Defaults.enabled.insert(.enablePlaybackMonitoring)
+        artwork.refreshLiveArtwork()
+        await waitUntil { artwork.liveArtworkTask == nil }
+        precondition(artwork.videoArtworkURL != nil)
         print("Artwork demand union, last-consumer cancellation, and stale track delivery checks passed")
     }
 

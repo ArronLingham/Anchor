@@ -358,8 +358,7 @@ final class FullScreenArtworkWindowManager: ObservableObject {
     }
 
     func show(artwork: NSImage, videoURL: URL? = nil, allowLiveWallpaper: Bool = false) {
-        guard !isShowing, Defaults[.enableLockScreenMediaWidget],
-              Defaults[.lockScreenMusicFullscreenArtworkEnabled] else { return }
+        guard !isShowing, wantsArtworkCache else { return }
         guard let screen = LockScreenDisplayContextProvider.shared.contextSnapshot()?.screen ?? NSScreen.main else { return }
         applyPresentation(
             artwork: artwork,
@@ -428,7 +427,8 @@ final class FullScreenArtworkWindowManager: ObservableObject {
     // MARK: - Artwork Pre-Cache
 
     private var wantsArtworkCache: Bool {
-        Defaults[.enableLockScreenMediaWidget] && Defaults[.lockScreenMusicFullscreenArtworkEnabled]
+        Defaults[.enablePlaybackMonitoring] && Defaults[.enableLockScreenMediaWidget]
+            && Defaults[.lockScreenMusicFullscreenArtworkEnabled]
     }
 
     private func stopArtworkCacheObservation() {
@@ -488,7 +488,8 @@ final class FullScreenArtworkWindowManager: ObservableObject {
     }
 
     private func observeArtworkPreferences() {
-        for key in [Defaults.Key<Bool>.enableLockScreenMediaWidget, .lockScreenMusicFullscreenArtworkEnabled,
+        for key in [Defaults.Key<Bool>.enablePlaybackMonitoring, .enableLockScreenMediaWidget,
+                    .lockScreenMusicFullscreenArtworkEnabled,
                     .lockScreenMusicFullscreenVideoArtwork] {
             Defaults.publisher(key, options: [])
                 .receive(on: DispatchQueue.main)

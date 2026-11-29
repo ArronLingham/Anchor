@@ -500,6 +500,7 @@ class MusicManager: ObservableObject {
     ]
 
     var hasActiveSession: Bool {
+        guard Defaults[.enablePlaybackMonitoring] else { return false }
         if isPlaying { return true }
         let trimmedTitle = songTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let trimmedArtist = artistName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -1880,7 +1881,8 @@ class MusicManager: ObservableObject {
     // MARK: - Video Artwork
 
     static var lockScreenArtworkEnabled: Bool {
-        Defaults[.enableLockScreenMediaWidget] && Defaults[.lockScreenMusicFullscreenArtworkEnabled]
+        Defaults[.enablePlaybackMonitoring] && Defaults[.enableLockScreenMediaWidget]
+            && Defaults[.lockScreenMusicFullscreenArtworkEnabled]
             && Defaults[.lockScreenMusicFullscreenVideoArtwork]
     }
 
@@ -1890,7 +1892,8 @@ class MusicManager: ObservableObject {
     }
 
     private var hasArtworkDemand: Bool {
-        artworkConsumers.values.contains {
+        guard Defaults[.enablePlaybackMonitoring] else { return false }
+        return artworkConsumers.values.contains {
             switch $0 {
             case .island: return Defaults[.showLiveCanvasInDynamicIsland]
             case .lockScreen: return Self.lockScreenArtworkEnabled

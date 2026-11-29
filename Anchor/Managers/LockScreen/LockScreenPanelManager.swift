@@ -110,7 +110,8 @@ class LockScreenPanelManager {
     func showPanel() {
         print("[\(timestamp())] LockScreenPanelManager: showPanel")
 
-        guard Defaults[.enableLockScreenMediaWidget], LockScreenManager.shared.isLocked else {
+        guard Defaults[.enablePlaybackMonitoring], Defaults[.enableLockScreenMediaWidget],
+              LockScreenManager.shared.isLocked else {
             print("[\(timestamp())] LockScreenPanelManager: widget disabled")
             hidePanel()
             return
@@ -331,12 +332,18 @@ class LockScreenPanelManager {
             .debounce(for: .milliseconds(150), scheduler: RunLoop.main)
             .sink { [weak self] _, _, _ in self?.syncMediaVisibility() }
             .store(in: &cancellables)
-        Defaults.publisher(.enableLockScreenMediaWidget, options: [])
-            .receive(on: RunLoop.main)
-            .sink { [weak self] change in
-                if change.newValue && LockScreenManager.shared.isLocked { self?.showPanel() }
-                else { self?.hidePanel(animated: false) }
-            }.store(in: &cancellables)
+        for key in [Defaults.Key<Bool>.enablePlaybackMonitoring, .enableLockScreenMediaWidget] {
+            Defaults.publisher(key, options: [])
+                .receive(on: RunLoop.main)
+                .sink { [weak self] change in
+                    if !change.newValue { self?.hidePanel(animated: false) }
+                    if Defaults[.enablePlaybackMonitoring], Defaults[.enableLockScreenMediaWidget],
+                       LockScreenManager.shared.isLocked {
+                        self?.showPanel()
+                    }
+                }
+                .store(in: &cancellables)
+        }
         Defaults.publisher(.lockScreenMusicPanelWidth)
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
@@ -348,7 +355,8 @@ class LockScreenPanelManager {
     private func syncMediaVisibility() {
         presentation.setMediaAvailable(MusicManager.shared.hasActiveSession)
         guard presentation.isRequested, LockScreenManager.shared.isLocked, let window = panelWindow else { return }
-        guard presentation.shouldBeVisible(isLocked: true, isEnabled: Defaults[.enableLockScreenMediaWidget]) else {
+        let enabled = Defaults[.enablePlaybackMonitoring] && Defaults[.enableLockScreenMediaWidget]
+        guard presentation.shouldBeVisible(isLocked: true, isEnabled: enabled) else {
             window.orderOut(nil)
             if FullScreenArtworkWindowManager.shared.isShowing { FullScreenArtworkWindowManager.shared.hide() }
             panelAnimator.isPresented = false
