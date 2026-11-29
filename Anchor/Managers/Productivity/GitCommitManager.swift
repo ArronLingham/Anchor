@@ -99,6 +99,8 @@ final class GitCommitManager: ObservableObject {
             .gitDailyCommitWindowStartHour, .gitDailyCommitWindowEndHour, .gitDailyCommitRepos
         )
         .sink { [weak self] _ in
+            // Retire an already-fired callback before the main actor can re-arm.
+            Self.runGate.retireAutomaticRuns()
             Task { @MainActor in self?.reschedule() }
         }
         .store(in: &cancellables)
