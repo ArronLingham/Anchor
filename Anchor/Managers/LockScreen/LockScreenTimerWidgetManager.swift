@@ -146,13 +146,13 @@ final class LockScreenTimerWidgetPanelManager {
     private(set) var latestFrame: NSRect?
     private var screenChangeObserver: NSObjectProtocol?
     private var workspaceObservers: [NSObjectProtocol] = []
+    private var geometrySession: UUID?
 
-    private init() {
-        registerScreenChangeObservers()
-    }
+    private init() {}
 
     func showWidget() {
         guard let screen = currentScreen() else { return }
+        if geometrySession == nil { registerScreenChangeObservers() }
         let window = ensureWindow()
         let frame = targetFrame(on: screen)
         window.setFrame(frame, display: true)
@@ -168,7 +168,8 @@ final class LockScreenTimerWidgetPanelManager {
     }
 
     func hide(animated: Bool = true) {
-        guard let window else { return }
+        removeScreenChangeObservers()
+        guard let window, animator.isPresented || (!animated && hideTask != nil) else { return }
         hideTask?.cancel()
         animator.isPresented = false
 
@@ -304,6 +305,8 @@ final class LockScreenTimerWidgetPanelManager {
     }
 
     private func registerScreenChangeObservers() {
+        let session = UUID()
+        geometrySession = session
         screenChangeObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
@@ -313,7 +316,8 @@ final class LockScreenTimerWidgetPanelManager {
             // main thread; assumeIsolated states that and traps if it ever
             // stops being true, rather than assuming it silently.
             MainActor.assumeIsolated {
-                self?.handleScreenGeometryChange(reason: "screen-parameters")
+                guard let self, self.geometrySession == session else { return }
+                self.handleScreenGeometryChange(reason: "screen-parameters")
             }
         }
 
@@ -327,11 +331,23 @@ final class LockScreenTimerWidgetPanelManager {
             // main thread; assumeIsolated states that and traps if it ever
             // stops being true, rather than assuming it silently.
             MainActor.assumeIsolated {
-                self?.handleScreenGeometryChange(reason: "screens-did-wake")
+                guard let self, self.geometrySession == session else { return }
+                self.handleScreenGeometryChange(reason: "screens-did-wake")
             }
         }
 
         workspaceObservers = [wakeObserver]
+    }
+
+    private func removeScreenChangeObservers() {
+        geometrySession = nil
+        if let screenChangeObserver {
+            NotificationCenter.default.removeObserver(screenChangeObserver)
+            self.screenChangeObserver = nil
+        }
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        workspaceObservers.forEach { workspaceCenter.removeObserver($0) }
+        workspaceObservers.removeAll()
     }
 
     private func handleScreenGeometryChange(reason: String) {
