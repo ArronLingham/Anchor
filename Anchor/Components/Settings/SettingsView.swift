@@ -1158,6 +1158,7 @@ struct SettingsView: View {
             SettingsSearchEntry(tab: .workspaceModes, title: "Enable Workspace Modes", keywords: ["workspace", "modes", "workspace modes"], highlightID: SettingsTab.workspaceModes.highlightID(for: "Enable Workspace Modes")),
             SettingsSearchEntry(tab: .launcher, title: "Opening page", keywords: ["opening", "page", "launcher"], highlightID: SettingsTab.launcher.highlightID(for: "Opening page")),
             SettingsSearchEntry(tab: .launcher, title: "Customize all player layouts", keywords: ["customize", "all", "player", "layouts", "launcher"], highlightID: SettingsTab.launcher.highlightID(for: "Customize all player layouts")),
+            SettingsSearchEntry(tab: .lockScreen, title: "Use animated fullscreen artwork", keywords: ["animated", "fullscreen", "artwork", "lock screen"], highlightID: SettingsTab.lockScreen.highlightID(for: "Use animated fullscreen artwork")),
         ]
 
     private func isTabVisible(_ tab: SettingsTab) -> Bool {
