@@ -292,6 +292,9 @@ final class FullScreenArtworkWindowManager: ObservableObject {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/com.apple.wallpaper/aerials/thumbnails", isDirectory: true)
     }()
+    // Staging stays off the main thread. Only installed assets and their
+    // recovery backups share this lock with restoration.
+    private nonisolated static let liveWallpaperResourcesLock = NSLock()
     private let customLiveWallpaperAssetID = "6D6834A4-2F0F-479A-B053-7D4DC5CB8EB7"
     private let liveWallpaperManifestBackupURL: URL = {
         FileManager.default.temporaryDirectory
@@ -501,6 +504,8 @@ final class FullScreenArtworkWindowManager: ObservableObject {
                         self.liveWallpaperTask = nil
                         self.hideVideoWindow()
                         self.resumeWallpaperAgentIfNeeded()
+                        self.restoreLiveWallpaperResources()
+                        self.activeLiveWallpaperFingerprint = nil
                         guard MusicManager.shared.hasActiveSession else { self.hide(); return }
                     } else if self.isLiveWallpaperAllowed == allowsVideo {
                         return
@@ -1062,7 +1067,7 @@ final class FullScreenArtworkWindowManager: ObservableObject {
             guard !Task.isCancelled else { return }
 
             await MainActor.run {
-                guard let self, self.isShowing, self.isLiveWallpaperAllowed,
+                guard !Task.isCancelled, let self, self.isShowing, self.isLiveWallpaperAllowed,
                       MusicManager.lockScreenArtworkEnabled else { return }
                 let currentIdentifier = "\(MusicManager.shared.songTitle)|\(MusicManager.shared.artistName)"
                 let currentVideoURL = self.isLiveWallpaperAllowed ? MusicManager.shared.videoArtworkURL : nil
@@ -1070,10 +1075,12 @@ final class FullScreenArtworkWindowManager: ObservableObject {
                 guard currentVideoURL?.absoluteString == nextFingerprint else { return }
                 guard !self.shouldUseSpotifyStaticFallbackWallpaper(videoURL: currentVideoURL) else { return }
                 guard prepared else {
+                    self.restoreLiveWallpaperResources()
                     self.applyDeferredStaticFallback()
                     return
                 }
                 guard self.applyAerialToPlist(assetID: assetID) else {
+                    self.restoreLiveWallpaperResources()
                     self.applyDeferredStaticFallback()
                     return
                 }
@@ -1117,29 +1124,31 @@ final class FullScreenArtworkWindowManager: ObservableObject {
         guard await materializeVideo(from: sourceURL, to: staged), !Task.isCancelled else {
             return false
         }
-        backupItemIfNeeded(at: manifestURL, backupURL: manifestBackupURL)
-        backupItemIfNeeded(at: videoDestinationURL, backupURL: videoBackupURL)
-        backupItemIfNeeded(at: thumbnailDestinationURL, backupURL: thumbnailBackupURL)
-        guard !Task.isCancelled else { return false }
-        do {
-            if fm.fileExists(atPath: videoDestinationURL.path) {
-                _ = try fm.replaceItemAt(videoDestinationURL, withItemAt: staged)
-            } else {
-                try fm.moveItem(at: staged, to: videoDestinationURL)
+        return liveWallpaperResourcesLock.withLock {
+            guard !Task.isCancelled else { return false }
+            do {
+                try backupItemIfNeeded(at: manifestURL, backupURL: manifestBackupURL)
+                try backupItemIfNeeded(at: videoDestinationURL, backupURL: videoBackupURL)
+                try backupItemIfNeeded(at: thumbnailDestinationURL, backupURL: thumbnailBackupURL)
+                if fm.fileExists(atPath: videoDestinationURL.path) {
+                    _ = try fm.replaceItemAt(videoDestinationURL, withItemAt: staged)
+                } else {
+                    try fm.moveItem(at: staged, to: videoDestinationURL)
+                }
+            } catch { return false }
+
+            if let thumbnailData {
+                try? thumbnailData.write(to: thumbnailDestinationURL, options: .atomic)
             }
-        } catch { return false }
 
-        if let thumbnailData {
-            try? thumbnailData.write(to: thumbnailDestinationURL, options: .atomic)
+            return updateAerialManifest(
+                manifestURL: manifestURL,
+                assetID: assetID,
+                videoURL: videoDestinationURL,
+                thumbnailURL: fm.fileExists(atPath: thumbnailDestinationURL.path) ? thumbnailDestinationURL : nil,
+                displayName: displayName
+            )
         }
-
-        return updateAerialManifest(
-            manifestURL: manifestURL,
-            assetID: assetID,
-            videoURL: videoDestinationURL,
-            thumbnailURL: fm.fileExists(atPath: thumbnailDestinationURL.path) ? thumbnailDestinationURL : nil,
-            displayName: displayName
-        )
     }
 
     private nonisolated static func materializeVideo(from sourceURL: URL, to destinationURL: URL) async -> Bool {
@@ -1264,35 +1273,44 @@ final class FullScreenArtworkWindowManager: ObservableObject {
         }
     }
 
-    private nonisolated static func backupItemIfNeeded(at sourceURL: URL, backupURL: URL) {
+    private nonisolated static func backupItemIfNeeded(at sourceURL: URL, backupURL: URL) throws {
         let fm = FileManager.default
         guard fm.fileExists(atPath: sourceURL.path) else { return }
         guard !fm.fileExists(atPath: backupURL.path) else { return }
-        try? fm.copyItem(at: sourceURL, to: backupURL)
+        let stagedBackup = backupURL.deletingLastPathComponent()
+            .appendingPathComponent(".anchor-wallpaper-backup-\(UUID())")
+        defer { try? fm.removeItem(at: stagedBackup) }
+        try fm.copyItem(at: sourceURL, to: stagedBackup)
+        try fm.moveItem(at: stagedBackup, to: backupURL)
     }
 
     private func restoreLiveWallpaperResources() {
+        Self.liveWallpaperResourcesLock.withLock {
+            let assetID = customLiveWallpaperAssetID
+            restoreLiveWallpaperResource(aerialManifestURL, from: liveWallpaperManifestBackupURL)
+            restoreLiveWallpaperResource(
+                aerialVideosDirectoryURL.appendingPathComponent("\(assetID).mov"),
+                from: liveWallpaperVideoBackupURL
+            )
+            restoreLiveWallpaperResource(
+                aerialThumbnailsDirectoryURL.appendingPathComponent("\(assetID).png"),
+                from: liveWallpaperThumbnailBackupURL
+            )
+        }
+    }
+
+    private func restoreLiveWallpaperResource(_ destination: URL, from backup: URL) {
         let fm = FileManager.default
-        let assetID = customLiveWallpaperAssetID
-        let videoDestinationURL = aerialVideosDirectoryURL.appendingPathComponent("\(assetID).mov")
-        let thumbnailDestinationURL = aerialThumbnailsDirectoryURL.appendingPathComponent("\(assetID).png")
+        guard fm.fileExists(atPath: backup.path) else { return }
 
-        if fm.fileExists(atPath: liveWallpaperManifestBackupURL.path) {
-            try? fm.removeItem(at: aerialManifestURL)
-            try? fm.copyItem(at: liveWallpaperManifestBackupURL, to: aerialManifestURL)
-            try? fm.removeItem(at: liveWallpaperManifestBackupURL)
-        }
-
-        if fm.fileExists(atPath: liveWallpaperVideoBackupURL.path) {
-            try? fm.removeItem(at: videoDestinationURL)
-            try? fm.copyItem(at: liveWallpaperVideoBackupURL, to: videoDestinationURL)
-            try? fm.removeItem(at: liveWallpaperVideoBackupURL)
-        }
-
-        if fm.fileExists(atPath: liveWallpaperThumbnailBackupURL.path) {
-            try? fm.removeItem(at: thumbnailDestinationURL)
-            try? fm.copyItem(at: liveWallpaperThumbnailBackupURL, to: thumbnailDestinationURL)
-            try? fm.removeItem(at: liveWallpaperThumbnailBackupURL)
+        do {
+            if fm.fileExists(atPath: destination.path) {
+                _ = try fm.replaceItemAt(destination, withItemAt: backup)
+            } else {
+                try fm.moveItem(at: backup, to: destination)
+            }
+        } catch {
+            print("[FullScreenArtworkWindowManager] Failed to restore live wallpaper resource: \(error)")
         }
     }
 
@@ -1871,6 +1889,7 @@ final class FullScreenArtworkWindowManager: ObservableObject {
 
     private func restoreWallpaper() {
         let fm = FileManager.default
+        restoreLiveWallpaperResources()
         guard hasValidBackup else { return }
 
         do {
@@ -1881,7 +1900,6 @@ final class FullScreenArtworkWindowManager: ObservableObject {
             print("[FullScreenArtworkWindowManager] Failed to restore plist: \(error)")
         }
 
-        restoreLiveWallpaperResources()
         restartWallpaperAgent()
     }
 
