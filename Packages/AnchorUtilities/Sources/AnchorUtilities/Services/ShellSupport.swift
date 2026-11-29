@@ -47,8 +47,8 @@ enum AdminShell {
         case signedApp
     }
 
-    static func runSync(_ command: String, prompt: String) -> Bool {
-        runSync(command, prompt: prompt, origin: .systemScript)
+    static func runSync(_ command: String, prompt: String, shouldProceed: () -> Bool = { true }) -> Bool {
+        runSync(command, prompt: prompt, origin: .systemScript, shouldProceed: shouldProceed)
     }
 
     private static func runSync(_ command: String, prompt: String, origin: RequestOrigin,

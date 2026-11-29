@@ -9,14 +9,30 @@ final class PortManagerService: ObservableObject {
     static var shared: PortManagerService { serviceSlot.value }
     static var existing: PortManagerService? { serviceSlot.existing }
 
+    private let lifecycleLock = NSLock()
     private var refreshGeneration = UUID()
+
+    private func currentGeneration() -> UUID {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        return refreshGeneration
+    }
+
+    private func accepts(_ generation: UUID) -> Bool {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+        return refreshGeneration == generation
+    }
 
     @discardableResult
     func releaseResources() -> Bool {
+        lifecycleLock.lock()
         refreshGeneration = UUID()
+        lifecycleLock.unlock()
         entries = []
         isRefreshing = false
         hasLoadedOnce = false
+        refreshFailed = false
         return true
     }
 
@@ -33,14 +49,15 @@ final class PortManagerService: ObservableObject {
     }
 
     func refresh() {
+        guard AppFeature.portManager.isAvailable else { return }
         guard !isRefreshing else { return }
-        let generation = refreshGeneration
+        let generation = currentGeneration()
         isRefreshing = true
         refreshFailed = false
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Self.snapshot()
             DispatchQueue.main.async {
-                guard self.refreshGeneration == generation, AppFeature.portManager.isAvailable else { return }
+                guard self.accepts(generation), AppFeature.portManager.isAvailable else { return }
                 if let result {
                     self.entries = result
                     self.hasLoadedOnce = true
@@ -52,12 +69,24 @@ final class PortManagerService: ObservableObject {
     }
 
     func terminate(_ entry: PortManagerEntry, force: Bool) {
-        guard AppFeature.killProcess.isAvailable, let startedAt = entry.startedAt else { return }
+        guard AppFeature.portManager.isAvailable,
+              AppFeature.killProcess.isAvailable,
+              let startedAt = entry.startedAt else { return }
+        let generation = currentGeneration()
         KillProcessService.shared.kill(pid: entry.pid,
                                        name: entry.processName,
                                        startedAt: startedAt,
-                                       force: force) { [weak self] in
-            self?.refresh()
+                                       force: force,
+                                       shouldEscalate: { [weak self] in
+                                           guard let self else { return false }
+                                           return self.accepts(generation)
+                                               && AppFeature.portManager.isAvailable
+                                               && AppFeature.killProcess.isAvailable
+                                       }) { [weak self] in
+            guard let self,
+                  self.accepts(generation),
+                  AppFeature.portManager.isAvailable else { return }
+            self.refresh()
         }
     }
 
