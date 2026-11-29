@@ -1159,6 +1159,7 @@ struct SettingsView: View {
             SettingsSearchEntry(tab: .launcher, title: "Opening page", keywords: ["opening", "page", "launcher"], highlightID: SettingsTab.launcher.highlightID(for: "Opening page")),
             SettingsSearchEntry(tab: .launcher, title: "Customize all player layouts", keywords: ["customize", "all", "player", "layouts", "launcher"], highlightID: SettingsTab.launcher.highlightID(for: "Customize all player layouts")),
             SettingsSearchEntry(tab: .lockScreen, title: "Use animated fullscreen artwork", keywords: ["animated", "fullscreen", "artwork", "lock screen"], highlightID: SettingsTab.lockScreen.highlightID(for: "Use animated fullscreen artwork")),
+            SettingsSearchEntry(tab: .media, title: "Monitor media playback", keywords: ["monitor", "media", "playback"], highlightID: SettingsTab.media.highlightID(for: "Monitor media playback")),
         ]
 
     private func isTabVisible(_ tab: SettingsTab) -> Bool {

@@ -224,6 +224,11 @@ struct Media: View {
             .onAppear { displayManager.refresh() }
 
             Section {
+                Defaults.Toggle(key: .enablePlaybackMonitoring) {
+                    Text("Monitor media playback")
+                }
+                .settingsHighlight(id: highlightID("Monitor media playback"))
+                .settingsInfo("Turns off Anchor’s playback monitoring and controls across all player surfaces.")
                 Picker("Music Source", selection: $mediaController) {
                     ForEach(availableMediaControllers) { controller in
                         Text(controller.localizedName).tag(controller)

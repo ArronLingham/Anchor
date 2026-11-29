@@ -470,6 +470,9 @@ class MusicManager: ObservableObject {
 
     // Active controller
     private var activeController: (any MediaControllerProtocol)?
+    private var playbackObservers = Set<AnyCancellable>()
+    private var playbackStartup: Task<Void, Never>?
+    private var playbackSession: UUID?
 
     // Pear Desktop auto-detection
     private static let pearDesktopBundleID = YouTubeMusicConfiguration.default.bundleIdentifier
@@ -587,6 +590,7 @@ class MusicManager: ObservableObject {
     init() {
         // Listen for changes to the default controller preference
         NotificationCenter.default.publisher(for: Notification.Name.mediaControllerChanged)
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
                 self?.isPearDesktopAutoSwitched = false
                 self?.setActiveControllerBasedOnPreference()
@@ -628,42 +632,103 @@ class MusicManager: ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Observe Pear Desktop launch/terminate for auto-detection
-        setupPearDesktopAutoDetection()
-
-        // Initialize deprecation check asynchronously
-        Task { @MainActor in
-            do {
-                self.isNowPlayingDeprecated = try await self.mediaChecker.checkDeprecationStatus()
-                print("Deprecation check completed: \(self.isNowPlayingDeprecated)")
-            } catch {
-                print("Failed to check deprecation status: \(error). Defaulting to false.")
-                self.isNowPlayingDeprecated = false
+        Defaults.publisher(.enablePlaybackMonitoring, options: [])
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] change in
+                guard let self else { return }
+                if !change.newValue { self.stopPlaybackMonitoring() }
+                self.startPlaybackMonitoringIfNeeded()
             }
-            
-            // Check if Pear Desktop is already running at startup
+            .store(in: &cancellables)
+
+        Task { @MainActor [weak self] in self?.startPlaybackMonitoringIfNeeded() }
+    }
+
+    @MainActor
+    private func startPlaybackMonitoringIfNeeded() {
+        guard Defaults[.enablePlaybackMonitoring], playbackSession == nil else { return }
+        let session = UUID()
+        playbackSession = session
+        setupPearDesktopAutoDetection(session: session)
+        playbackStartup = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let deprecated = (try? await self.mediaChecker.checkDeprecationStatus()) ?? false
+            guard !Task.isCancelled, self.playbackSession == session,
+                  Defaults[.enablePlaybackMonitoring] else { return }
+            self.isNowPlayingDeprecated = deprecated
+            self.playbackStartup = nil
             let pearDesktopRunning = NSWorkspace.shared.runningApplications.contains {
                 $0.bundleIdentifier == Self.pearDesktopBundleID
             }
-            
-            if pearDesktopRunning {
-                print("[MusicManager] Pear Desktop detected at startup, auto-switching to YouTubeMusicController")
+            if pearDesktopRunning, let controller = self.createController(for: .youtubeMusic) {
                 self.isPearDesktopAutoSwitched = true
-                if let controller = self.createController(for: .youtubeMusic) {
-                    self.setActiveController(controller)
-                }
+                self.setActiveController(controller)
             } else {
-                // Initialize the active controller after deprecation check
                 self.setActiveControllerBasedOnPreference()
             }
         }
     }
 
+    @MainActor
+    private func stopPlaybackMonitoring() {
+        playbackSession = nil
+        playbackStartup?.cancel()
+        playbackStartup = nil
+        playbackObservers.removeAll()
+        controllerCancellables.removeAll()
+        activeController = nil
+        isPearDesktopAutoSwitched = false
+        cancelArtworkRequest()
+        currentArtworkRequest = nil
+        suppliedArtworkURL = nil
+        videoArtworkURL = nil
+        clearActiveLyrics()
+        debounceIdleTask?.cancel()
+        debounceIdleTask = nil
+        explicitLookupTask?.cancel()
+        explicitLookupTask = nil
+        transitionWorkItem?.cancel()
+        transitionWorkItem = nil
+        pendingOptimisticPlayState = nil
+
+        isPlaying = false
+        isPlayerIdle = true
+        bundleIdentifier = nil
+        songTitle = ""
+        artistName = ""
+        album = ""
+        albumArt = defaultImage
+        avgColor = .white
+        secondaryColor = .gray
+        usingAppIconForArtwork = false
+        isCurrentTrackExplicit = false
+        isShuffled = false
+        repeatMode = .off
+        isLiveStream = false
+        songDuration = 0
+        elapsedTime = 0
+        playbackRate = 1
+        lastArtworkTitle = ""
+        lastArtworkArtist = ""
+        lastArtworkAlbum = ""
+        lastArtworkBundleIdentifier = nil
+        lastArtworkContentIdentifier = nil
+        lastArtworkContentURL = nil
+        liveStreamUnknownDurationCount = 0
+        liveStreamEdgeObservationCount = 0
+        liveStreamCompletionObservationCount = 0
+        liveStreamCompletionReleaseCount = 0
+        isTransitioning = false
+        flipAngle = 0
+        skipGesturePulse = nil
+    }
+
     // MARK: - Pear Desktop Auto-Detection
-    private func setupPearDesktopAutoDetection() {
+    private func setupPearDesktopAutoDetection(session: UUID) {
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] notification in
-                guard let self = self,
+                guard let self, self.playbackSession == session, Defaults[.enablePlaybackMonitoring],
                       let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                       app.bundleIdentifier == Self.pearDesktopBundleID else { return }
 
@@ -673,11 +738,12 @@ class MusicManager: ObservableObject {
                     self.setActiveController(controller)
                 }
             }
-            .store(in: &cancellables)
+            .store(in: &playbackObservers)
 
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] notification in
-                guard let self = self,
+                guard let self, self.playbackSession == session, Defaults[.enablePlaybackMonitoring],
                       let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                       app.bundleIdentifier == Self.pearDesktopBundleID else { return }
 
@@ -687,7 +753,7 @@ class MusicManager: ObservableObject {
                     self.setActiveControllerBasedOnPreference()
                 }
             }
-            .store(in: &cancellables)
+            .store(in: &playbackObservers)
     }
 
     deinit {
@@ -695,6 +761,8 @@ class MusicManager: ObservableObject {
     }
     
     public func destroy() {
+        playbackStartup?.cancel()
+        playbackObservers.removeAll()
         cancelArtworkRequest()
         debounceIdleTask?.cancel()
         lyricsFetchTask?.cancel()
@@ -710,6 +778,7 @@ class MusicManager: ObservableObject {
 
     // MARK: - Setup Methods
     private func createController(for type: MediaControllerType) -> (any MediaControllerProtocol)? {
+        guard Defaults[.enablePlaybackMonitoring], playbackSession != nil else { return nil }
         // Cleanup previous controller
         if activeController != nil {
             cancelArtworkRequest()
@@ -748,7 +817,7 @@ class MusicManager: ObservableObject {
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] state in
                     MainActor.assumeIsolated {
-                        guard let self = self,
+                        guard let self = self, Defaults[.enablePlaybackMonitoring],
                               self.activeController === controller else { return }
                         self.updateFromPlaybackState(state)
                     }
@@ -1242,46 +1311,26 @@ class MusicManager: ObservableObject {
     }
 
     // MARK: - Public Methods for controlling playback
-    func playPause() {
-        Task {
-            await activeController?.togglePlay()
+    private func withPlaybackController(_ command: @escaping @MainActor (any MediaControllerProtocol) async -> Void) {
+        guard Defaults[.enablePlaybackMonitoring], let controller = activeController else { return }
+        Task { @MainActor [weak self, weak controller] in
+            guard let controller, self?.activeController === controller,
+                  Defaults[.enablePlaybackMonitoring] else { return }
+            await command(controller)
         }
     }
 
-    func play() {
-        Task {
-            await activeController?.play()
-        }
-    }
+    func playPause() { withPlaybackController { await $0.togglePlay() } }
+    func play() { withPlaybackController { await $0.play() } }
+    func pause() { withPlaybackController { await $0.pause() } }
+    func toggleShuffle() { withPlaybackController { await $0.toggleShuffle() } }
+    func toggleRepeat() { withPlaybackController { await $0.toggleRepeat() } }
 
-    func pause() {
-        Task {
-            await activeController?.pause()
-        }
-    }
-
-    func toggleShuffle() {
-        Task {
-            await activeController?.toggleShuffle()
-        }
-    }
-
-    func toggleRepeat() {
-        Task {
-            await activeController?.toggleRepeat()
-        }
-    }
-    
     func togglePlay() {
-        guard let controller = activeController else { return }
         let targetState = !isPlaying
-
-        Task {
-            await MainActor.run {
-                pendingOptimisticPlayState = targetState
-                applyPlayState(targetState, animation: .smooth(duration: 0.18))
-            }
-
+        withPlaybackController { [weak self] controller in
+            self?.pendingOptimisticPlayState = targetState
+            self?.applyPlayState(targetState, animation: .smooth(duration: 0.18))
             if targetState {
                 await controller.play()
             } else {
@@ -1290,23 +1339,9 @@ class MusicManager: ObservableObject {
         }
     }
 
-    func nextTrack() {
-        Task {
-            await activeController?.nextTrack()
-        }
-    }
-
-    func previousTrack() {
-        Task {
-            await activeController?.previousTrack()
-        }
-    }
-
-    func seek(to position: TimeInterval) {
-        Task {
-            await activeController?.seek(to: position)
-        }
-    }
+    func nextTrack() { withPlaybackController { await $0.nextTrack() } }
+    func previousTrack() { withPlaybackController { await $0.previousTrack() } }
+    func seek(to position: TimeInterval) { withPlaybackController { await $0.seek(to: position) } }
 
     func seek(by offset: TimeInterval) {
         guard !isLiveStream else { return }
@@ -1361,6 +1396,7 @@ class MusicManager: ObservableObject {
     }
 
     func openMusicApp() {
+        guard Defaults[.enablePlaybackMonitoring] else { return }
         guard let bundleID = bundleIdentifier else {
             print("Error: appBundleIdentifier is nil")
             return
@@ -1382,14 +1418,12 @@ class MusicManager: ObservableObject {
     }
 
     func forceUpdate() {
-        // Request immediate update from the active controller
-        Task { [weak self] in
-            if self?.activeController?.isActive() == true {
-                if let youtubeController = self?.activeController as? YouTubeMusicController {
-                    await youtubeController.pollPlaybackState()
-                } else {
-                    await self?.activeController?.updatePlaybackInfo()
-                }
+        withPlaybackController { controller in
+            guard controller.isActive() else { return }
+            if let youtubeController = controller as? YouTubeMusicController {
+                await youtubeController.pollPlaybackState()
+            } else {
+                await controller.updatePlaybackInfo()
             }
         }
     }

@@ -60,33 +60,32 @@ final class MediaChecker: Sendable {
         let stderrPipe = Pipe()
         process.standardError = stderrPipe
 
+        try Task.checkCancellation()
         do {
             try process.run()
         } catch {
             throw MediaCheckerError.processExecutionFailed
         }
 
-        // Timeout after 10 seconds
-        let didExit: Bool = try await withThrowingTaskGroup(of: Bool.self) { group in
-            group.addTask {
-                process.waitUntilExit()
-                return true
-            }
-            group.addTask {
-                try await Task.sleep(for: .seconds(10))
-                if process.isRunning {
-                    process.terminate()
-                }
-                return false
-            }
-            for try await exited in group {
-                if exited {
-                    group.cancelAll()
+        let didExit = try await withTaskCancellationHandler {
+            try await withThrowingTaskGroup(of: Bool.self) { group in
+                group.addTask {
+                    process.waitUntilExit()
                     return true
                 }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(10))
+                    return false
+                }
+                defer { group.cancelAll() }
+                let exited = try await group.next() ?? false
+                if !exited, process.isRunning { process.terminate() }
+                return exited
             }
-            throw MediaCheckerError.timeout
+        } onCancel: {
+            if process.isRunning { process.terminate() }
         }
+        try Task.checkCancellation()
 
         if !didExit {
             throw MediaCheckerError.timeout
