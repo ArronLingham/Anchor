@@ -25,20 +25,25 @@ import Defaults
 
 @MainActor
 final class LockScreenReminderWidgetPanelManager {
-    static let shared = LockScreenReminderWidgetPanelManager()
+    private static weak var existingInstance: LockScreenReminderWidgetPanelManager?
+    static let shared: LockScreenReminderWidgetPanelManager = {
+        let manager = LockScreenReminderWidgetPanelManager()
+        existingInstance = manager
+        return manager
+    }()
+    static var existing: LockScreenReminderWidgetPanelManager? { existingInstance }
 
     private var window: NSWindow?
     private var hasDelegated = false
     private var screenChangeObserver: NSObjectProtocol?
     private var workspaceObservers: [NSObjectProtocol] = []
+    private var geometrySession: UUID?
 
     var isVisible: Bool {
         window?.isVisible == true
     }
 
-    private init() {
-        registerScreenChangeObservers()
-    }
+    private init() {}
 
     func show(with snapshot: LockScreenReminderWidgetSnapshot) {
         render(snapshot: snapshot, makeVisible: true)
@@ -49,6 +54,7 @@ final class LockScreenReminderWidgetPanelManager {
     }
 
     func hide() {
+        removeScreenChangeObservers()
         guard let window else { return }
         window.orderOut(nil)
         window.contentView = nil
@@ -84,6 +90,7 @@ final class LockScreenReminderWidgetPanelManager {
         window.contentView = hostingView
 
         if makeVisible {
+            if geometrySession == nil { registerScreenChangeObservers() }
             window.orderFrontRegardless()
         }
     }
@@ -169,6 +176,8 @@ final class LockScreenReminderWidgetPanelManager {
     }
 
     private func registerScreenChangeObservers() {
+        let session = UUID()
+        geometrySession = session
         screenChangeObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
@@ -178,7 +187,8 @@ final class LockScreenReminderWidgetPanelManager {
             // main thread; assumeIsolated states that and traps if it ever
             // stops being true, rather than assuming it silently.
             MainActor.assumeIsolated {
-                self?.handleScreenGeometryChange(reason: "screen-parameters")
+                guard let self, self.geometrySession == session else { return }
+                self.handleScreenGeometryChange(reason: "screen-parameters")
             }
         }
 
@@ -192,11 +202,23 @@ final class LockScreenReminderWidgetPanelManager {
             // main thread; assumeIsolated states that and traps if it ever
             // stops being true, rather than assuming it silently.
             MainActor.assumeIsolated {
-                self?.handleScreenGeometryChange(reason: "screens-did-wake")
+                guard let self, self.geometrySession == session else { return }
+                self.handleScreenGeometryChange(reason: "screens-did-wake")
             }
         }
 
         workspaceObservers = [wakeObserver]
+    }
+
+    private func removeScreenChangeObservers() {
+        geometrySession = nil
+        if let screenChangeObserver {
+            NotificationCenter.default.removeObserver(screenChangeObserver)
+            self.screenChangeObserver = nil
+        }
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        workspaceObservers.forEach { workspaceCenter.removeObserver($0) }
+        workspaceObservers.removeAll()
     }
 
     private func handleScreenGeometryChange(reason: String) {
