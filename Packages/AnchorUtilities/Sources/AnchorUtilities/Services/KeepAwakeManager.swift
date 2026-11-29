@@ -91,6 +91,9 @@ final class KeepAwakeManager: ObservableObject {
     private var clamshellEnablePending = false
     private var clamshellRestorePending = false
     private var clamshellOperationGeneration = 0
+    /// Separate from clamshell restoration: retiring a passive status read must
+    /// never invalidate a sleep restore that is still owed.
+    private var passwordlessStatusRequest: BoundedProcessCancellation?
     private var clamshellSetupRequest: BoundedProcessCancellation?
     private var lidSleepGeneration = 0
     private var lidSleepAttemptsRemaining = 0
@@ -130,16 +133,29 @@ final class KeepAwakeManager: ObservableObject {
 
     /// Refreshes (in the background) whether the closed-lid sudoers rule is installed.
     func refreshPasswordlessStatus() {
-        guard !isTerminating, !clamshellRestorePending else { return }
-        let generation = clamshellOperationGeneration
+        guard AppFeature.keepAwake.isAvailable, !isTerminating, !clamshellRestorePending else { return }
+        retirePasswordlessStatusProbe()
+        let request = BoundedProcessCancellation()
+        passwordlessStatusRequest = request
+        let operationGeneration = clamshellOperationGeneration
         DispatchQueue.global(qos: .utility).async {
-            let configured = Sudoers.isConfigured()
+            let configured = Sudoers.isConfigured {
+                !request.isCancelled && AppFeature.keepAwake.isAvailable
+            }
             DispatchQueue.main.async {
-                guard !self.isTerminating, !self.clamshellRestorePending,
-                      self.clamshellOperationGeneration == generation else { return }
+                guard self.passwordlessStatusRequest === request else { return }
+                self.passwordlessStatusRequest = nil
+                guard AppFeature.keepAwake.isAvailable, !self.isTerminating,
+                      !self.clamshellRestorePending,
+                      self.clamshellOperationGeneration == operationGeneration else { return }
                 self.passwordlessClamshell = configured
             }
         }
+    }
+
+    private func retirePasswordlessStatusProbe() {
+        passwordlessStatusRequest?.cancel()
+        passwordlessStatusRequest = nil
     }
 
     /// Clearing permissions, or an uninstall that stopped, restored normal
@@ -202,11 +218,13 @@ final class KeepAwakeManager: ObservableObject {
     /// (saved duration, tint, shortcut setting) stays for its return.
     func syncWithFeatures() {
         guard AppFeature.keepAwake.isAvailable else {
+            retirePasswordlessStatusProbe()
             cancelClamshellSetup()
             stopAutomationMonitoring()
             if isActive { deactivate(reason: .manual) }
             return
         }
+        refreshPasswordlessStatus()
         syncWithPreferences()
     }
 

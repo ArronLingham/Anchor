@@ -17,12 +17,13 @@ enum Sudoers {
     static let probeStarted = DispatchSemaphore(value: 0)
     static let releaseProbe = DispatchSemaphore(value: 0)
     static var installReplies: [(Bool) -> Void] = []
+    static var configuredResult = false
 
-    static func isConfigured(shouldProceed: () -> Bool) -> Bool {
+    static func isConfigured(shouldProceed: () -> Bool = { true }) -> Bool {
         precondition(shouldProceed())
         probeStarted.signal()
         precondition(releaseProbe.wait(timeout: .now() + 5) == .success)
-        return false
+        return configuredResult
     }
 
     static func install(shouldProceed: @escaping () -> Bool, completion: @escaping (Bool) -> Void) {
@@ -38,6 +39,8 @@ final class SetupFixture {
     var clamshellSetupInProgress = false
     var clamshellSetupFailed = false
     var clamshellSetupRequest: BoundedProcessCancellation?
+    var passwordlessStatusRequest: BoundedProcessCancellation?
+    var clamshellOperationGeneration = 0
     var passwordlessClamshell = false
     var isActive = true
     var sessionPausedForScreenLock = false
@@ -55,6 +58,9 @@ final class SetupFixture {
     @MainActor static func main() async {
         let fixture = SetupFixture()
         AppFeature.setAvailable(false)
+        fixture.refreshPasswordlessStatus()
+        precondition(Sudoers.probeStarted.wait(timeout: .now() + 0.1) == .timedOut,
+                     "Off must reject passive status probes")
         fixture.prepareClamshellPreference()
         precondition(fixture.clamshellSetupRequest == nil, "Off must reject fresh setup")
 
@@ -98,6 +104,27 @@ final class SetupFixture {
         }
         precondition(fixture.passwordlessClamshell && fixture.enableCount == 1)
         precondition(fixture.clamshellSetupRequest == nil && !fixture.clamshellSetupInProgress)
+
+        Sudoers.configuredResult = true
+        fixture.passwordlessClamshell = false
+        fixture.refreshPasswordlessStatus()
+        precondition(Sudoers.probeStarted.wait(timeout: .now() + 3) == .success)
+        fixture.retirePasswordlessStatusProbe()
+        precondition(fixture.clamshellOperationGeneration == 0,
+                     "Retiring a status read must not retire closed-lid recovery")
+        AppFeature.setAvailable(false)
+        Sudoers.releaseProbe.signal()
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        precondition(!fixture.passwordlessClamshell, "Retired status reply must not publish while off")
+
+        AppFeature.setAvailable(true)
+        fixture.refreshPasswordlessStatus()
+        precondition(Sudoers.probeStarted.wait(timeout: .now() + 3) == .success)
+        Sudoers.releaseProbe.signal()
+        for _ in 0..<30 where !fixture.passwordlessClamshell {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        precondition(fixture.passwordlessClamshell, "Re-enable must accept a fresh status reply")
         print("Keep Awake setup lifecycle checks passed")
     }
 }
