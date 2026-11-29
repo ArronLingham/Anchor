@@ -316,12 +316,9 @@ final class FullScreenArtworkWindowManager: ObservableObject {
     private var cachedBlurredArtworkPixelSize: CGSize = .zero
     private var activeSongTitle: String?
     private var activeArtist: String?
-    private var trackChangeCancellable: AnyCancellable?
     private var artworkCacheCancellable: AnyCancellable?
     private var artworkCacheTask: Task<Void, Never>?
     private var artworkCacheSession = UUID()
-    private var videoArtworkCancellable: AnyCancellable?
-    private var playbackStateCancellable: AnyCancellable?
     private var hasSuspendedWallpaperAgent = false
     private var appTerminationObserver: NSObjectProtocol?
     private var clickWindow: ClickReceiverWindow?
@@ -338,6 +335,8 @@ final class FullScreenArtworkWindowManager: ObservableObject {
     private var wallpaperTransitionWindow: NSWindow?
     private var wallpaperTransitionView: WallpaperTransitionImageView?
     private var wallpaperTransitionHideTask: Task<Void, Never>?
+    private var presentationSession: UUID?
+    private var presentationObservers = Set<AnyCancellable>()
     private var panelFrameChangeObserver: NSObjectProtocol?
     private var liveWallpaperTask: Task<Void, Never>?
     private var deferredTrackRefreshTask: Task<Void, Never>?
@@ -349,21 +348,12 @@ final class FullScreenArtworkWindowManager: ObservableObject {
     private var pendingFallbackStaticURL: URL?
     private var pendingFallbackWallpaperKey: String?
     private var fallbackRightClickMonitor: Any?
-    private var artworkLayoutOverCanvasPreferenceCancellable: AnyCancellable?
     private var lastLyricsLayoutVisibility: Bool?
-    private var lyricsTextCancellable: AnyCancellable?
-    private var lyricsPreferenceCancellable: AnyCancellable?
     private let spotifyCanvasFallbackHorizontalMargin: CGFloat = 48
 
     private init() {
         updateArtworkCacheObservation()
-        observeVideoArtworkChanges()
         observeArtworkPreferences()
-        observePanelFrameChanges()
-        observeArtworkLayoutOverCanvasPreference()
-        observeLyricsChanges()
-        observeLyricsPreference()
-        observePlaybackStateChanges()
         observeAppTermination()
     }
 
@@ -378,14 +368,29 @@ final class FullScreenArtworkWindowManager: ObservableObject {
             on: screen,
             backupWallpaperConfiguration: true
         )
-        if isShowing { MusicManager.shared.setArtworkConsumer(artworkConsumerID, kind: .lockScreen, mounted: true) }
-        observeTrackChanges()
+        guard isShowing else { return }
+        let session = UUID()
+        presentationSession = session
+        MusicManager.shared.setArtworkConsumer(artworkConsumerID, kind: .lockScreen, mounted: true)
+        observeTrackChanges(session: session)
+        observeVideoArtworkChanges(session: session)
+        observePlaybackStateChanges(session: session)
+        observeArtworkLayoutOverCanvasPreference(session: session)
+        observeLyricsChanges(session: session)
+        observeLyricsPreference(session: session)
+        observePanelFrameChanges(session: session)
     }
 
     func hide() {
         guard isShowing else { return }
         resumeWallpaperAgentIfNeeded()
         isShowing = false
+        presentationSession = nil
+        presentationObservers.removeAll()
+        if let panelFrameChangeObserver {
+            NotificationCenter.default.removeObserver(panelFrameChangeObserver)
+            self.panelFrameChangeObserver = nil
+        }
         isLiveWallpaperAllowed = false
         MusicManager.shared.setArtworkConsumer(artworkConsumerID, kind: .lockScreen, mounted: false)
         activeLiveWallpaperFingerprint = nil
@@ -395,8 +400,6 @@ final class FullScreenArtworkWindowManager: ObservableObject {
         let shouldRestoreStandardPanelLayout = isShowingSpotifyCanvasFallback
         isShowingSpotifyCanvasFallback = false
         removeFallbackRightClickMonitor()
-        trackChangeCancellable?.cancel()
-        trackChangeCancellable = nil
         liveWallpaperTask?.cancel()
         liveWallpaperTask = nil
         deferredTrackRefreshTask?.cancel()
@@ -472,15 +475,16 @@ final class FullScreenArtworkWindowManager: ObservableObject {
             }
     }
 
-    private func observeVideoArtworkChanges() {
-        videoArtworkCancellable = MusicManager.shared.$videoArtworkURL
+    private func observeVideoArtworkChanges(session: UUID) {
+        MusicManager.shared.$videoArtworkURL
             .debounce(for: .milliseconds(120), scheduler: DispatchQueue.main)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                guard let self, self.isShowing, self.isLiveWallpaperAllowed,
+                guard let self, self.presentationSession == session, self.isShowing, self.isLiveWallpaperAllowed,
                       MusicManager.lockScreenArtworkEnabled else { return }
                 self.refreshPresentationForCurrentTrack()
             }
+            .store(in: &presentationObservers)
     }
 
     private func observeArtworkPreferences() {
@@ -517,13 +521,15 @@ final class FullScreenArtworkWindowManager: ObservableObject {
         }
     }
 
-    private func observePlaybackStateChanges() {
-        playbackStateCancellable = MusicManager.shared.$isPlaying
+    private func observePlaybackStateChanges(session: UUID) {
+        MusicManager.shared.$isPlaying
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] isPlaying in
-                self?.applyCanvasPlaybackState(isPlaying: isPlaying)
+                guard let self, self.presentationSession == session else { return }
+                self.applyCanvasPlaybackState(isPlaying: isPlaying)
             }
+            .store(in: &presentationObservers)
     }
 
     private static let wallpaperRenderProcessNames: [String] = [
@@ -717,45 +723,49 @@ final class FullScreenArtworkWindowManager: ObservableObject {
         )
     }
 
-    private func observePanelFrameChanges() {
+    private func observePanelFrameChanges(session: UUID) {
         panelFrameChangeObserver = NotificationCenter.default.addObserver(
             forName: .atollLockScreenPanelFrameDidChange,
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.updateArtworkOverlayFrameIfNeeded()
-                self?.updateLyricsOverlayIfNeeded()
+            MainActor.assumeIsolated {
+                guard let self, self.presentationSession == session else { return }
+                self.updateArtworkOverlayFrameIfNeeded()
+                self.updateLyricsOverlayIfNeeded()
             }
         }
     }
 
-    private func observeArtworkLayoutOverCanvasPreference() {
-        artworkLayoutOverCanvasPreferenceCancellable = Defaults.publisher(.lockScreenUseArtworkLayoutOverFullscreenCanvas)
+    private func observeArtworkLayoutOverCanvasPreference(session: UUID) {
+        Defaults.publisher(.lockScreenUseArtworkLayoutOverFullscreenCanvas)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                guard let self, self.isShowing else { return }
+                guard let self, self.presentationSession == session, self.isShowing else { return }
                 self.refreshPresentationForCurrentTrack()
             }
+            .store(in: &presentationObservers)
     }
 
-    private func observeLyricsChanges() {
-        lyricsTextCancellable = MusicManager.shared.$currentLyrics
+    private func observeLyricsChanges(session: UUID) {
+        MusicManager.shared.$currentLyrics
             .combineLatest(MusicManager.shared.$showLyrics)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                guard let self, self.isShowing else { return }
+                guard let self, self.presentationSession == session, self.isShowing else { return }
                 self.refreshLyricsLayoutIfNeeded()
             }
+            .store(in: &presentationObservers)
     }
 
-    private func observeLyricsPreference() {
-        lyricsPreferenceCancellable = Defaults.publisher(.enableLyrics)
+    private func observeLyricsPreference(session: UUID) {
+        Defaults.publisher(.enableLyrics)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                guard let self, self.isShowing else { return }
+                guard let self, self.presentationSession == session, self.isShowing else { return }
                 self.refreshLyricsLayoutIfNeeded()
             }
+            .store(in: &presentationObservers)
     }
 
     private func refreshLyricsLayoutIfNeeded() {
@@ -1923,20 +1933,20 @@ final class FullScreenArtworkWindowManager: ObservableObject {
 
     // MARK: - Track Change Observer
 
-    private func observeTrackChanges() {
-        trackChangeCancellable?.cancel()
-        trackChangeCancellable = MusicManager.shared.$songTitle
+    private func observeTrackChanges(session: UUID) {
+        MusicManager.shared.$songTitle
             .combineLatest(MusicManager.shared.$artistName)
             .dropFirst()
             .debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] title, artist in
-                guard let self, self.isShowing else { return }
+                guard let self, self.presentationSession == session, self.isShowing else { return }
                 if title != self.activeSongTitle || artist != self.activeArtist {
                     self.refreshPresentationForCurrentTrack()
                     self.scheduleDeferredTrackRefresh(expectedTitle: title, expectedArtist: artist)
                 }
             }
+            .store(in: &presentationObservers)
     }
 
     private func scheduleDeferredTrackRefresh(expectedTitle: String, expectedArtist: String) {
