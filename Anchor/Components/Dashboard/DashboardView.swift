@@ -12,6 +12,7 @@ struct DashboardView: View {
     let hardware: DashboardHardwareState
     @State private var section: DashboardSection = .overview
     @Default(.enableTodoFeature) private var tasksEnabled
+    @Default(.enableClipboardManager) private var clipboardEnabled
     @Environment(\.dashboardIsActive) private var isActive
     var onSectionChange: (DashboardSection) -> Void = { _ in }
 
@@ -117,7 +118,9 @@ struct DashboardView: View {
     }
 
     @ViewBuilder private func sectionContent(isWide: Bool) -> some View {
-        let rows = layout.rows(in: section) { $0 != .tasks || tasksEnabled }
+        let rows = layout.rows(in: section) {
+            ($0 != .tasks || tasksEnabled) && ($0 != .clipboard || clipboardEnabled)
+        }
         if rows.isEmpty {
             VStack(spacing: 12) {
                 Image(systemName: "square.grid.2x2").font(.largeTitle).foregroundStyle(.secondary)

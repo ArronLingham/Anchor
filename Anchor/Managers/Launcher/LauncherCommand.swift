@@ -53,6 +53,7 @@ struct LauncherCommand: Identifiable {
             FocusSessionManager.shared.startFocus()
         },
         LauncherCommand(id: "anchor.clipboard", title: "Clipboard Library", subtitle: "Search copies, pins and collections", symbolName: "doc.on.clipboard", keywords: ["clipboard", "history", "copies", "pins"]) {
+            guard Defaults[.enableClipboardManager] else { return }
             ClipboardPanelManager.shared.showClipboardPanel()
         },
         LauncherCommand(id: "anchor.shelf", title: "Add Files to Shelf", subtitle: "Collect files for preview, sharing and conversion", symbolName: "tray", keywords: ["shelf", "files", "collect"]) {
@@ -268,6 +269,9 @@ struct LauncherCommand: Identifiable {
         var candidates = all
         if !Defaults[.enableTimerFeature] {
             candidates.removeAll { $0.id == "anchor.focus" }
+        }
+        if !Defaults[.enableClipboardManager] {
+            candidates.removeAll { $0.id == "anchor.clipboard" }
         }
         candidates += UtilityWorkspace.shared.features.map { feature in
             LauncherCommand(id: "utility.\(feature.id)", title: feature.title,
