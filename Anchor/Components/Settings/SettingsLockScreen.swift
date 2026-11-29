@@ -61,7 +61,6 @@ struct LockScreenSettings: View {
     @Default(.lockScreenReminderChipStyle) private var lockScreenReminderChipStyle
     @Default(.lockScreenReminderWidgetHorizontalAlignment) private var lockScreenReminderWidgetHorizontalAlignment
     @Default(.lockScreenReminderWidgetVerticalOffset) private var lockScreenReminderWidgetVerticalOffset
-    @Default(.showStandardMediaControls) private var showStandardMediaControls
     @Default(.lockScreenShowCalendarCountdown) private var lockScreenShowCalendarCountdown
     @Default(.lockScreenShowCalendarEvent) private var lockScreenShowCalendarEvent
     @Default(.lockScreenShowCalendarEventEntireDuration) private var lockScreenShowCalendarEventEntireDuration
@@ -305,20 +304,11 @@ struct LockScreenSettings: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-
-                if !showStandardMediaControls {
-                    Text("Enable Dynamic Island media controls to manage the lock screen panel.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
             } header: {
                 Text("Media Panel")
             } footer: {
                 Text("Enable and style the media controls that appear above the system clock when the screen is locked.")
             }
-            .disabled(!showStandardMediaControls)
-            .opacity(showStandardMediaControls ? 1 : 0.5)
 
             Section {
                 Defaults.Toggle(key: .enableLockScreenTimerWidget) {

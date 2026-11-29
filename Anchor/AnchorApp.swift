@@ -158,7 +158,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var idleAnimationManager = IdleAnimationManager.shared
     lazy var downloadManager = DownloadManager.shared
     lazy var lockScreenPanelManager = LockScreenPanelManager.shared
-    lazy var mediaControlsStateCoordinator = MediaControlsStateCoordinator.shared
     lazy var systemTimerBridge = SystemTimerBridge.shared
     private var bluetoothAudioManager: BluetoothAudioManager?
     var closeNotchWorkItem: DispatchWorkItem?
@@ -751,6 +750,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Before anything reads Defaults: the bundle identifier changed with the
         // rename, which starts UserDefaults from empty unless we carry it over.
         PreferencesMigration.runIfNeeded()
+        MediaSurfacePreferenceMigration.restoreLegacyValues()
         if SystemActivityGate.sessionLockStatus() == true { hideWindowsForLock() }
         if UserDefaults.standard.integer(forKey: "Anchor.darkMaterialDesignVersion") < 2 {
             Defaults[.accentColor] = .white
@@ -1955,97 +1955,28 @@ extension CGRect: @retroactive Hashable {
 }
 
 @MainActor
-final class MediaControlsStateCoordinator {
-    static let shared = MediaControlsStateCoordinator()
-
-    private var cancellables = Set<AnyCancellable>()
-
-    private init() {
-        let masterPublisher = Defaults.publisher(.showStandardMediaControls)
-        let minimalisticPublisher = Defaults.publisher(.enableMinimalisticUI)
-
-        Publishers.CombineLatest(masterPublisher, minimalisticPublisher)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] masterChange, minimalisticChange in
-                self?.handleStateChange(
-                    showStandard: masterChange.newValue,
-                    minimalistic: minimalisticChange.newValue
-                )
+enum MediaSurfacePreferenceMigration {
+    /// Older builds saved independent values before suppressing media surfaces.
+    /// A setting already on takes precedence over a saved off value.
+    static func restoreLegacyValues() {
+        if let cached = Defaults[.cachedMusicLiveActivityPreference] {
+            if cached, !AnchorViewCoordinator.shared.musicLiveActivityEnabled {
+                AnchorViewCoordinator.shared.musicLiveActivityEnabled = true
             }
-            .store(in: &cancellables)
-    }
-
-    private func handleStateChange(showStandard: Bool, minimalistic: Bool) {
-        if !showStandard && !minimalistic {
-            cacheAndDisableMusicLiveActivity()
-        } else {
-            restoreMusicLiveActivity(clearCache: showStandard)
-        }
-
-        if showStandard {
-            restoreLockScreenPanelIfNeeded()
-            restoreMusicControlWindowIfNeeded()
-        } else {
-            cacheAndDisableLockScreenPanel()
-            cacheAndDisableMusicControlWindow()
-        }
-    }
-
-    private func cacheAndDisableMusicLiveActivity() {
-        if Defaults[.cachedMusicLiveActivityPreference] == nil {
-            Defaults[.cachedMusicLiveActivityPreference] = AnchorViewCoordinator.shared.musicLiveActivityEnabled
-        }
-
-        if AnchorViewCoordinator.shared.musicLiveActivityEnabled {
-            AnchorViewCoordinator.shared.musicLiveActivityEnabled = false
-        }
-    }
-
-    private func restoreMusicLiveActivity(clearCache: Bool) {
-        guard let cached = Defaults[.cachedMusicLiveActivityPreference] else { return }
-
-        if AnchorViewCoordinator.shared.musicLiveActivityEnabled != cached {
-            AnchorViewCoordinator.shared.musicLiveActivityEnabled = cached
-        }
-
-        if clearCache {
             Defaults[.cachedMusicLiveActivityPreference] = nil
         }
-    }
-
-    private func cacheAndDisableLockScreenPanel() {
-        if Defaults[.cachedLockScreenMediaWidgetPreference] == nil {
-            Defaults[.cachedLockScreenMediaWidgetPreference] = Defaults[.enableLockScreenMediaWidget]
+        if let cached = Defaults[.cachedLockScreenMediaWidgetPreference] {
+            if cached, !Defaults[.enableLockScreenMediaWidget] {
+                Defaults[.enableLockScreenMediaWidget] = true
+            }
+            Defaults[.cachedLockScreenMediaWidgetPreference] = nil
         }
-
-        if Defaults[.enableLockScreenMediaWidget] {
-            Defaults[.enableLockScreenMediaWidget] = false
-            LockScreenPanelManager.shared.hidePanel()
+        if let cached = Defaults[.cachedMusicControlWindowPreference] {
+            if cached, !Defaults[.musicControlWindowEnabled] {
+                Defaults[.musicControlWindowEnabled] = true
+            }
+            Defaults[.cachedMusicControlWindowPreference] = nil
         }
-    }
-
-    private func restoreLockScreenPanelIfNeeded() {
-        guard let cached = Defaults[.cachedLockScreenMediaWidgetPreference] else { return }
-        Defaults[.enableLockScreenMediaWidget] = cached
-        Defaults[.cachedLockScreenMediaWidgetPreference] = nil
-    }
-
-    private func cacheAndDisableMusicControlWindow() {
-        if Defaults[.cachedMusicControlWindowPreference] == nil {
-            Defaults[.cachedMusicControlWindowPreference] = Defaults[.musicControlWindowEnabled]
-        }
-
-        if Defaults[.musicControlWindowEnabled] {
-            Defaults[.musicControlWindowEnabled] = false
-        }
-
-        MusicControlWindowManager.hideAll()
-    }
-
-    private func restoreMusicControlWindowIfNeeded() {
-        guard let cached = Defaults[.cachedMusicControlWindowPreference] else { return }
-        Defaults[.musicControlWindowEnabled] = cached
-        Defaults[.cachedMusicControlWindowPreference] = nil
     }
 }
 
