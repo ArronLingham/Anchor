@@ -17,9 +17,10 @@ actions = battery[battery.index("    private func start()"):battery.index("    p
 (output / "BatteryMethods.swift").write_text("import Foundation\nextension BatteryFixture {\n" + actions.replace("private func", "func") + "}\n")
 
 fullscreen = Path("Anchor/Managers/System/FullscreenMediaDetection.swift").read_text()
-actions = fullscreen[fullscreen.index("    private func scheduleScan("):fullscreen.index("    private func updateFullScreenStatus()")]
+actions = fullscreen[fullscreen.index("    private func observePlaybackIfNeeded()"):fullscreen.index("    private func observe(_")]
+actions += fullscreen[fullscreen.index("    private func scheduleScan("):fullscreen.index("    private func updateFullScreenStatus()")]
 actions = actions.replace("private func", "func").replace("DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)", "enqueue(work)")
-(output / "FullscreenMethods.swift").write_text("import Foundation\nextension FullscreenFixture {\n" + actions + "}\n")
+(output / "FullscreenMethods.swift").write_text("import Foundation\nimport Combine\nextension FullscreenFixture {\n" + actions + "}\n")
 PY
 xcrun swiftc -swift-version 5 "$output"/{CapsLockManager,BatteryMethods,FullscreenMethods}.swift tests/HostObservationDisableLifecycleTests.swift -o "$output/check"
 "$output/check"

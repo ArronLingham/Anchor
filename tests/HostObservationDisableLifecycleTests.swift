@@ -3,6 +3,10 @@ import Foundation
 
 enum Defaults {
     enum Key { case enableCapsLockIndicator, enableBatteryHistory }
+    enum ModeKey { case hideNotchOption }
+    enum HideMode { case nowPlayingOnly, always }
+    static var hideMode = HideMode.nowPlayingOnly
+    static subscript(key: ModeKey) -> HideMode { hideMode }
     struct Change { let newValue: Bool }
     private static var values: [Key: Bool] = [:]
     private static let changes = PassthroughSubject<(Key, Bool), Never>()
@@ -67,11 +71,19 @@ final class BatteryFixture {
 }
 
 @MainActor
+final class MusicManager {
+    static let shared = MusicManager()
+    @Published var bundleIdentifier: String?
+}
+
+@MainActor
 final class FullscreenFixture {
     var generation = UUID()
     var wantsMonitoring = true
     var scan: DispatchWorkItem?
     var observers: [(NotificationCenter, NSObjectProtocol)] = []
+    var playbackObservation: AnyCancellable?
+    var playbackSession: UUID?
     var fullscreenStatus = ["display": true]
     var queued: [DispatchWorkItem] = []
     var scans = 0
@@ -130,6 +142,27 @@ enum HostObservationDisableLifecycleTests {
         fullscreen.scheduleScan(generation: fullscreen.generation)
         fullscreen.queued.last?.perform()
         precondition(fullscreen.scans == 2)
+        fullscreen.observePlaybackIfNeeded()
+        let playing = MusicManager.shared
+        let beforePlayback = fullscreen.queued.count
+        playing.bundleIdentifier = "player.one"
+        await waitUntil { fullscreen.queued.count == beforePlayback + 1 }
+        fullscreen.queued.last?.perform()
+        precondition(fullscreen.scans == 3)
+
+        playing.bundleIdentifier = "player.two"
+        fullscreen.stopMonitoring()
+        precondition(fullscreen.playbackObservation == nil && fullscreen.playbackSession == nil)
+        fullscreen.observePlaybackIfNeeded()
+        try? await Task.sleep(for: .milliseconds(20))
+        precondition(fullscreen.queued.count == beforePlayback + 1)
+        playing.bundleIdentifier = "player.three"
+        await waitUntil { fullscreen.queued.count == beforePlayback + 2 }
+        fullscreen.stopPlaybackObservation()
+        Defaults.hideMode = .always
+        playing.bundleIdentifier = "player.four"
+        try? await Task.sleep(for: .milliseconds(20))
+        precondition(fullscreen.queued.count == beforePlayback + 2)
         print("Caps Lock monitoring, battery sample and fullscreen scan disablement checks passed")
     }
 
