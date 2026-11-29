@@ -184,6 +184,22 @@ class AnchorViewCoordinator: ObservableObject {
             }
             .store(in: &cancellables)
 
+        Defaults.publisher(.enableShelf)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] change in
+                guard !change.newValue, self?.currentView == .shelf else { return }
+                self?.currentView = .home
+            }
+            .store(in: &cancellables)
+
+        Defaults.publisher(.enableSystemStats)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] change in
+                guard !change.newValue, self?.currentView == .stats else { return }
+                self?.currentView = .home
+            }
+            .store(in: &cancellables)
+
         Defaults.publisher(.enableMinimalisticUI)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] change in
@@ -204,6 +220,8 @@ class AnchorViewCoordinator: ObservableObject {
             Defaults.publisher(.enableClipboardManager).map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.clipboardDisplayMode).map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.enableTerminalFeature).map { _ in () }.eraseToAnyPublisher(),
+            Defaults.publisher(.enableShelf).map { _ in () }.eraseToAnyPublisher(),
+            Defaults.publisher(.enableSystemStats).map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.enableMinimalisticUI).map { _ in () }.eraseToAnyPublisher()
         )
         .debounce(for: .milliseconds(100), scheduler: DispatchQueue.main)
