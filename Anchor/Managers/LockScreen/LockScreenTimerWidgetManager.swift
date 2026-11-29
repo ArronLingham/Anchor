@@ -40,11 +40,12 @@ final class LockScreenTimerWidgetManager {
 
     private let timerManager = TimerManager.shared
     private var cancellables = Set<AnyCancellable>()
+    private var timerObservation: AnyCancellable?
+    private var timerObservationSession = UUID()
     private var isLocked: Bool = false
     private var isPreviewing: Bool = false
 
     private init() {
-        observeTimerState()
         observeDefaults()
     }
 
@@ -53,6 +54,7 @@ final class LockScreenTimerWidgetManager {
         if isLocked {
             updateVisibility()
         } else {
+            updateTimerObservation()
             LockScreenTimerWidgetPanelManager.shared.hide(animated: false)
         }
     }
@@ -71,14 +73,24 @@ final class LockScreenTimerWidgetManager {
         LockScreenTimerWidgetPanelManager.shared.refreshRelativeToMusicPanel(animated: animated)
     }
 
-    private func observeTimerState() {
-        timerManager.$isTimerActive
+    private func updateTimerObservation() {
+        guard wantsTimerPresentation else {
+            if timerObservation != nil {
+                timerObservationSession = UUID()
+                timerObservation = nil
+            }
+            return
+        }
+        guard timerObservation == nil else { return }
+        let session = timerObservationSession
+        timerObservation = timerManager.$isTimerActive
             .combineLatest(timerManager.$activeSource)
+            .dropFirst()
             .receive(on: RunLoop.main)
             .sink { [weak self] _, _ in
-                self?.updateVisibility()
+                guard let self, self.timerObservationSession == session else { return }
+                self.updateVisibility()
             }
-            .store(in: &cancellables)
     }
 
     private func observeDefaults() {
@@ -89,14 +101,7 @@ final class LockScreenTimerWidgetManager {
 
         Defaults.publisher(.enableLockScreenTimerWidget, options: [])
             .receive(on: RunLoop.main)
-            .sink { [weak self] change in
-                guard let self else { return }
-                if change.newValue {
-                    self.updateVisibility()
-                } else {
-                    LockScreenTimerWidgetPanelManager.shared.hide()
-                }
-            }
+            .sink { [weak self] _ in self?.updateVisibility() }
             .store(in: &cancellables)
 
         Defaults.publisher(.lockScreenTimerVerticalOffset, options: [])
@@ -115,7 +120,12 @@ final class LockScreenTimerWidgetManager {
             .store(in: &cancellables)
     }
 
+    private var wantsTimerPresentation: Bool {
+        (isLocked || isPreviewing) && Defaults[.enableTimerFeature] && Defaults[.enableLockScreenTimerWidget]
+    }
+
     private func updateVisibility() {
+        updateTimerObservation()
         guard shouldDisplayWidget() else {
             LockScreenTimerWidgetPanelManager.shared.hide()
             return
@@ -124,8 +134,7 @@ final class LockScreenTimerWidgetManager {
     }
 
     private func shouldDisplayWidget() -> Bool {
-        guard Defaults[.enableTimerFeature] else { return false }
-        guard Defaults[.enableLockScreenTimerWidget] else { return false }
+        guard wantsTimerPresentation else { return false }
         if isPreviewing {
             return timerManager.isTimerActive
         }
