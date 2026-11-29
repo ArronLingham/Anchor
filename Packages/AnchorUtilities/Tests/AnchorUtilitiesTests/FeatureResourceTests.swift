@@ -6,6 +6,17 @@ import XCTest
 @testable import AnchorUtilities
 
 final class FeatureResourceTests: XCTestCase {
+    func testCleanerScheduleRejectsCallbacksFromRetiredSessions() {
+        var generation = CleanerSchedulerGeneration()
+        let scheduled = generation.capture()
+        XCTAssertTrue(generation.accepts(scheduled, enabled: true))
+        XCTAssertFalse(generation.accepts(scheduled, enabled: false))
+
+        generation.retire()
+        XCTAssertFalse(generation.accepts(scheduled, enabled: true))
+        XCTAssertTrue(generation.accepts(generation.capture(), enabled: true))
+    }
+
     func testAutoQuitDeferredCallbacksRejectRetiredSessions() {
         var gate = AutoQuitLifecycleGate()
         let first = gate.ticket

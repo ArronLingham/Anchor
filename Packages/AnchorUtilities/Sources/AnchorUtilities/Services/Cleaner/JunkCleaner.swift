@@ -116,6 +116,7 @@ final class JunkCleaner: ObservableObject {
     }
 
     func reset() {
+        guard phase != .cleaning else { return }
         scanToken = UUID()
         scanCancellation?.cancel()
         scanCancellation = nil
@@ -129,7 +130,8 @@ final class JunkCleaner: ObservableObject {
     /// `attended: false` is a pass nobody watches: it skips the screenshot
     /// search, which reads the user's own folders and can ask for access.
     func scan(attended: Bool) {
-        guard phase != .scanning else { return }
+        guard AppFeature.cleaner.isAvailable else { return }
+        guard phase != .scanning, phase != .cleaning else { return }
         attendedScan = attended
         let token = UUID()
         scanToken = token
@@ -188,6 +190,7 @@ final class JunkCleaner: ObservableObject {
     /// instead of handing it to Finder, which is an administrator password
     /// prompt. No default: each caller says whether someone is there to answer.
     func cleanSelected(escalate: Bool) {
+        guard AppFeature.cleaner.isAvailable, phase == .results else { return }
         let chosen = items.filter(\.include)
         guard !chosen.isEmpty else { return }
         phase = .cleaning

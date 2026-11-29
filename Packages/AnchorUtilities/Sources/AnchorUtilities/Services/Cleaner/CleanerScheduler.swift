@@ -4,6 +4,20 @@
 import AppKit
 import Combine
 
+struct CleanerSchedulerGeneration {
+    private(set) var value = 0
+
+    mutating func retire() {
+        value &+= 1
+    }
+
+    func capture() -> Int { value }
+
+    func accepts(_ ticket: Int, enabled: Bool) -> Bool {
+        enabled && ticket == value
+    }
+}
+
 /// Runs the safe part of the cleanup on a schedule the user picked: daily or
 /// weekly at a chosen time. Only ever cleans what a manual scan would start
 /// with already checked (the safe groups), everything still goes to the
@@ -20,8 +34,15 @@ final class CleanerScheduler: ObservableObject {
     private var wakeObserver: NSObjectProtocol?
     private var clockObservers: [NSObjectProtocol] = []
     private var runObserver: AnyCancellable?
+    private var activeRun: UUID?
+    private var acceptedMove = false
+    private var generation = CleanerSchedulerGeneration()
 
     private init() {}
+
+    private var isEnabled: Bool {
+        AppFeature.cleaner.isAvailable && settings.frequency != .off
+    }
 
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
@@ -36,6 +57,7 @@ final class CleanerScheduler: ObservableObject {
     }
 
     func stop() {
+        generation.retire()
         timer?.invalidate()
         timer = nil
         if let wakeObserver {
@@ -44,18 +66,29 @@ final class CleanerScheduler: ObservableObject {
         wakeObserver = nil
         for observer in clockObservers { NotificationCenter.default.removeObserver(observer) }
         clockObservers = []
-        runObserver = nil
+        let cleaner = JunkCleaner.existing
+        // Keep the observer even if a completed move is awaiting delivery.
+        if !acceptedMove {
+            let wasRunning = activeRun != nil
+            activeRun = nil
+            runObserver = nil
+            if wasRunning, cleaner?.phase == .scanning || cleaner?.phase == .results {
+                cleaner?.reset()
+            }
+        }
         if nextFire != nil { nextFire = nil }
     }
 
     private func installWakeObserver() {
         guard wakeObserver == nil else { return }
+        let ticket = generation.capture()
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil, queue: .main) { [weak self] _ in
             // A fire date that passed during sleep never triggers its timer;
             // recomputing catches the miss within a couple of minutes.
-            self?.scheduleNext()
+            guard let self, self.generation.accepts(ticket, enabled: self.isEnabled) else { return }
+            self.scheduleNext()
         }
         // The chosen time means the user's wall clock: when the time zone
         // or the system clock changes, the armed fire date is stale and the
@@ -64,7 +97,8 @@ final class CleanerScheduler: ObservableObject {
                           NSNotification.Name.NSSystemClockDidChange].map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil,
                                                    queue: .main) { [weak self] _ in
-                self?.scheduleNext()
+                guard let self, self.generation.accepts(ticket, enabled: self.isEnabled) else { return }
+                self.scheduleNext()
             }
         }
     }
@@ -79,8 +113,8 @@ final class CleanerScheduler: ObservableObject {
     }
 
     private func scheduleNext() {
+        guard isEnabled else { stop(); return }
         let current = settings
-        guard current.frequency != .off else { return }
 
         let defaults = UtilityPreferences.standard
         let lastRunStamp = defaults.double(forKey: DefaultsKey.cleanerLastAutoRun)
@@ -106,9 +140,13 @@ final class CleanerScheduler: ObservableObject {
     }
 
     private func schedule(at fireDate: Date) {
+        guard isEnabled else { stop(); return }
         timer?.invalidate()
-        let timer = Timer(fire: fireDate, interval: 0, repeats: false) { [weak self] _ in
-            self?.runAutomaticCleanup()
+        let scheduledGeneration = generation.capture()
+        let timer = Timer(fire: fireDate, interval: 0, repeats: false) { [weak self] timer in
+            guard let self, self.timer === timer,
+                  self.generation.accepts(scheduledGeneration, enabled: self.isEnabled) else { return }
+            self.runAutomaticCleanup()
         }
         // Tight tolerance: one shot a day costs nothing, and a schedule that
         // fires a minute late reads as broken to anyone testing it.
@@ -121,6 +159,8 @@ final class CleanerScheduler: ObservableObject {
     /// One automatic pass: scan, clean exactly what the scan pre checked
     /// (the safe groups), record the outcome, leave the tool idle again.
     private func runAutomaticCleanup() {
+        guard isEnabled else { stop(); return }
+        let runGeneration = generation.capture()
         let cleaner = JunkCleaner.shared
         guard cleaner.phase == .idle, runObserver == nil else {
             // The user is in the middle of a manual session: their review
@@ -129,6 +169,8 @@ final class CleanerScheduler: ObservableObject {
             return
         }
 
+        let run = UUID()
+        activeRun = run
         // dropFirst: a published property replays its CURRENT value (.idle)
         // to every new subscriber, and that echo must not be read as "the
         // user interrupted the pass" before the pass even started.
@@ -136,20 +178,28 @@ final class CleanerScheduler: ObservableObject {
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] phase in
-                guard let self else { return }
+                guard let self, self.activeRun == run else { return }
+                // Completion belongs to an accepted file operation. Preserve
+                // its accounting even if scheduling was switched off while it ran.
+                if case let .done(freed, failed) = phase, self.acceptedMove {
+                    self.finishRun(freed: freed, failed: failed, ticket: runGeneration)
+                    return
+                }
+                guard self.generation.accepts(runGeneration, enabled: self.isEnabled) else { return }
                 switch phase {
                 case .results:
+                    guard cleaner.phase == .results else { return }
                     // The scan pre checks exactly the safe groups; an
                     // automatic run takes that selection as is.
                     if cleaner.selectedCount > 0 {
                         cleaner.cleanSelected(escalate: false)
+                        self.acceptedMove = cleaner.phase == .cleaning
                     } else {
-                        self.finishRun(freed: 0, failed: 0)
+                        self.finishRun(freed: 0, failed: 0, ticket: runGeneration)
                     }
-                case let .done(freed, failed):
-                    self.finishRun(freed: freed, failed: failed)
                 case .idle:
                     // The user (or a reset) interrupted the automatic pass.
+                    self.activeRun = nil
                     self.runObserver = nil
                     self.scheduleNext()
                 default:
@@ -159,15 +209,22 @@ final class CleanerScheduler: ObservableObject {
         cleaner.scan(attended: false)
     }
 
-    private func finishRun(freed: Int64, failed: Int) {
+    private func finishRun(freed: Int64, failed: Int, ticket: Int) {
+        let expectedPhase: JunkCleaner.Phase = acceptedMove ? .done(freed: freed, failed: failed) : .results
+        acceptedMove = false
+        activeRun = nil
         runObserver = nil
-        JunkCleaner.shared.reset()
+        if let cleaner = JunkCleaner.existing, cleaner.phase == expectedPhase { cleaner.reset() }
         let defaults = UtilityPreferences.standard
         defaults.set(Date().timeIntervalSince1970, forKey: DefaultsKey.cleanerLastAutoRun)
         defaults.set(freed, forKey: DefaultsKey.cleanerLastAutoFreed)
         defaults.set(failed, forKey: DefaultsKey.cleanerLastAutoFailed)
-        notifyIfWanted(freed: freed, failed: failed)
-        scheduleNext()
+        if isEnabled {
+            if generation.accepts(ticket, enabled: true) {
+                notifyIfWanted(freed: freed, failed: failed)
+            }
+            scheduleNext()
+        }
     }
 
     /// Reports the outcome when the user asked to be told, through the
