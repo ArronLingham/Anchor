@@ -11,7 +11,10 @@ source = Path("Anchor/Managers/ClaudeUsage/ClaudeUsageManager.swift").read_text(
 start = source.index("    private final class ResumeLease")
 end = source.index("\n    private var activeResumeLease", start)
 lease = source[start:end].replace("    private final class", "final class", 1)
-Path(sys.argv[1]).write_text("import Foundation\n" + lease)
+phone = Path("Anchor/Managers/ClaudeUsage/PhonePush.swift").read_text()
+start = phone.index("final class PhonePushAdmission")
+end = phone.index("\nenum PhonePush", start)
+Path(sys.argv[1]).write_text("import Foundation\n" + lease + phone[start:end])
 
 required = [
     "Defaults.publisher(.claudeUsageAutoResume)",

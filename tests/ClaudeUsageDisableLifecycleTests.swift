@@ -45,6 +45,14 @@ enum ClaudeUsageDisableLifecycleTests {
         precondition(oldGeneration.performIfActive { 1 } == nil)
         precondition(newGeneration.performIfActive { 2 } == 2)
 
+        let admission = PhonePushAdmission()
+        let queued = admission.check { true }
+        let disabled = admission.check { false }
+        precondition(queued() && !disabled())
+        admission.retire()
+        precondition(!queued(), "Retired notification cannot submit after re-enable")
+        precondition(admission.check { true }())
+
         print("Claude usage resume lease retirement and off/on generation checks passed")
     }
 }

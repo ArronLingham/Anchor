@@ -122,6 +122,8 @@ final class ClaudeUsageManager: ObservableObject {
 
     private var watcher: ClaudeTranscriptWatcher?
     private var watchSession: UUID?
+    private let watchPhoneAdmission = PhonePushAdmission()
+    private let resumePhoneAdmission = PhonePushAdmission()
     private var wakeObserver: NSObjectProtocol?
     private var resetTimer: DispatchSourceTimer?
     private var resetGeneration: UInt = 0
@@ -227,6 +229,7 @@ final class ClaudeUsageManager: ObservableObject {
 
     private func applyAutoResumeEnabled(_ enabled: Bool) {
         guard !enabled else { return }
+        resumePhoneAdmission.retire()
         retireActiveResume()
         if live.phase == .resuming {
             setPhase(.resumed)
@@ -290,6 +293,8 @@ final class ClaudeUsageManager: ObservableObject {
     }
 
     private func stopWatching() {
+        watchPhoneAdmission.retire()
+        resumePhoneAdmission.retire()
         retireActiveResume()
         watchSession = nil
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
@@ -356,6 +361,7 @@ final class ClaudeUsageManager: ObservableObject {
             title: "Claude is back",
             body: "Your Claude usage window has reset.",
             deliverAt: target,
+            shouldProceed: watchPhoneAdmission.check { Defaults[.claudeUsageWatchEnabled] },
             completion: { ok in
                 if !ok {
                     Logger.log("Claude usage: scheduled phone push not sent", category: .warning)
@@ -729,6 +735,9 @@ final class ClaudeUsageManager: ObservableObject {
                 title: "Claude is back",
                 body: "The usage window reset, but auto-resume could not start Claude.",
                 deliverAt: nil,
+                shouldProceed: resumePhoneAdmission.check {
+                    Defaults[.claudeUsageWatchEnabled] && Defaults[.claudeUsageAutoResume]
+                },
                 completion: nil)
 
         case .failed(let message):
@@ -742,6 +751,9 @@ final class ClaudeUsageManager: ObservableObject {
                 title: "Claude is back",
                 body: "The usage window reset, but auto-resume failed.",
                 deliverAt: nil,
+                shouldProceed: resumePhoneAdmission.check {
+                    Defaults[.claudeUsageWatchEnabled] && Defaults[.claudeUsageAutoResume]
+                },
                 completion: nil)
         }
     }

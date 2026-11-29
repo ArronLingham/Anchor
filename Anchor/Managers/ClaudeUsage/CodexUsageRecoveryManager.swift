@@ -13,16 +13,18 @@ final class CodexUsageRecoveryManager {
     private var started = false
     private var phoneTimer: Timer?
     private var phoneReset: Date?
-    private var phoneGeneration = UUID()
+    private let phoneAdmission = PhonePushAdmission()
     private var phoneAttempts = 0
+    private var phoneSendPending = false
     private var wakeObserver: NSObjectProtocol?
     func start() {
         guard !started else { return }
         started = true
         UtilityCodexRecovery.shared.$resetDate.removeDuplicates().sink { [weak self] date in
             guard let self else { return }
-            self.phoneTimer?.invalidate(); self.phoneTimer = nil
-            self.phoneReset = date; self.phoneGeneration = UUID(); self.phoneAttempts = 0
+            self.retirePhone()
+            self.phoneReset = date
+            self.phoneAttempts = 0
             if let date { self.schedulePhone(reset: date) }
         }.store(in: &subscriptions)
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -31,24 +33,33 @@ final class CodexUsageRecoveryManager {
                     if let self, let date = self.phoneReset { self.schedulePhone(reset: date) }
                 }
             }
-        Defaults.publisher(.codexUsageWatchEnabled).sink { [weak self] _ in
-            Task { @MainActor in self?.sync() }
-        }.store(in: &subscriptions)
+        Defaults.publisher(.codexUsageWatchEnabled)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] change in
+                self?.sync(enabled: change.newValue)
+            }
+            .store(in: &subscriptions)
         Defaults.publisher(.codexUsageAutoResume).sink { [weak self] _ in
             Task { @MainActor in self?.sync() }
         }.store(in: &subscriptions)
         sync()
     }
-    private func sync() {
-        if !Defaults[.codexUsageWatchEnabled] {
-            phoneTimer?.invalidate(); phoneTimer = nil; phoneReset = nil; phoneGeneration = UUID()
-        }
-        UtilityCodexRecovery.shared.configure(enabled: Defaults[.codexUsageWatchEnabled],
+    private func sync(enabled: Bool = Defaults[.codexUsageWatchEnabled]) {
+        if !enabled { retirePhone() }
+        UtilityCodexRecovery.shared.configure(enabled: enabled,
                                              autoResume: Defaults[.codexUsageAutoResume])
     }
+    private func retirePhone() {
+        phoneTimer?.invalidate()
+        phoneTimer = nil
+        phoneReset = nil
+        phoneSendPending = false
+        phoneAdmission.retire()
+    }
+
     private func schedulePhone(reset: Date) {
         phoneTimer?.invalidate(); phoneTimer = nil
-        guard Defaults[.codexUsageWatchEnabled], phoneReset == reset,
+        guard Defaults[.codexUsageWatchEnabled], phoneReset == reset, !phoneSendPending,
               Defaults[.codexPhoneLastScheduled] != reset.timeIntervalSince1970 else { return }
         // ntfy rejects delivery more than three days ahead. Use a one-shot
         // deadline to enter that window, and recheck it on wake/relaunch.
@@ -59,11 +70,14 @@ final class CodexUsageRecoveryManager {
             }
             return
         }
-        let token = phoneGeneration
+        let token = phoneAdmission.capture()
+        phoneSendPending = true
         PhonePush.send(title: "Codex usage reset", body: "Your Codex usage window has reset.",
-                       deliverAt: reset) { [weak self] sent in
+                       deliverAt: reset,
+                       shouldProceed: phoneAdmission.check { Defaults[.codexUsageWatchEnabled] }) { [weak self] sent in
             Task { @MainActor in
-                guard let self, self.phoneGeneration == token, self.phoneReset == reset else { return }
+                guard let self, self.phoneAdmission.accepts(token), self.phoneReset == reset else { return }
+                self.phoneSendPending = false
                 if sent { Defaults[.codexPhoneLastScheduled] = reset.timeIntervalSince1970 }
                 else if self.phoneAttempts < 3 {
                     self.phoneAttempts += 1

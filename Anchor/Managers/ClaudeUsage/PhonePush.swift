@@ -119,6 +119,21 @@ enum ClaudeUsageKeychain {
 /// window has reset" is the intended level of detail.
 ///
 /// Phone push is opt-in: with no topic configured every call is a no-op.
+/// Authorization for the queued portion of a push, before handing it to the server.
+final class PhonePushAdmission: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generation = UUID()
+
+    func capture() -> UUID { lock.withLock { generation } }
+    func retire() { lock.withLock { generation = UUID() } }
+    func accepts(_ token: UUID) -> Bool { lock.withLock { generation == token } }
+
+    func check(whileEnabled: @escaping @Sendable () -> Bool) -> @Sendable () -> Bool {
+        let token = capture()
+        return { self.accepts(token) && whileEnabled() }
+    }
+}
+
 enum PhonePush {
     /// ntfy refuses a scheduled delivery nearer than this.
     private static let minimumDelay: TimeInterval = 10
@@ -147,14 +162,19 @@ enum PhonePush {
     /// arbitrary background queue — hop to the main queue yourself if you need it.
     /// It reports false for a missing topic, a malformed server or topic, a reset
     /// further out than ntfy will schedule, and any transport or HTTP failure.
-    static func send(title: String, body: String, deliverAt: Date?, completion: ((Bool) -> Void)?) {
+    static func send(title: String, body: String, deliverAt: Date?,
+                     shouldProceed: @escaping @Sendable () -> Bool = { true },
+                     completion: ((Bool) -> Void)?) {
         queue.async {
+            guard shouldProceed() else { return }
             guard let request = makeRequest(title: title, body: body, deliverAt: deliverAt) else {
-                completion?(false)
+                if shouldProceed() { completion?(false) }
                 return
             }
+            guard shouldProceed() else { return }
 
             session.dataTask(with: request) { _, response, error in
+                guard shouldProceed() else { return }
                 if let error {
                     NSLog("PhonePush: request failed: \(error.localizedDescription)")
                     completion?(false)
