@@ -136,7 +136,8 @@ final class AudioDeviceToolsManager: ObservableObject {
     private var pinDecision = InputPinDecision()
     private var lastOwnChange = Date.distantPast
     private var assertionTimestamps: [Date] = []
-    private var listenerInstalled = false
+    private var inputListener: AudioObjectPropertyListenerBlock?
+    private var inputListenerSession: UUID?
 
     /// Mute states captured before muting everything, so unmute restores what
     /// the user had rather than blanket-unmuting a device they had muted
@@ -150,13 +151,11 @@ final class AudioDeviceToolsManager: ObservableObject {
         started = true
 
         Defaults.publisher(.pinnedInputDeviceUID)
-            .sink { [weak self] _ in
-                Task { @MainActor in self?.syncInputPin() }
-            }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] change in self?.syncInputPin(uid: change.newValue) }
             .store(in: &cancellables)
 
-        refreshInputDevices()
-        syncInputPin()
+        syncInputPin(uid: Defaults[.pinnedInputDeviceUID])
     }
 
     // MARK: Output cycling
@@ -246,20 +245,22 @@ final class AudioDeviceToolsManager: ObservableObject {
 
     // MARK: Input pinning
 
-    private func syncInputPin() {
-        // The listener is installed on first use and then left in place.
-        // `AudioObjectRemovePropertyListenerBlock` needs the *same* block
-        // object it was given, which a closure capture cannot reproduce, so a
-        // remove would silently fail and leave a listener the manager believed
-        // was gone. Leaving it is honest and costs nothing: with no device
-        // pinned the callback returns on `evaluatePin`'s first guard.
-        guard !Defaults[.pinnedInputDeviceUID].isEmpty else { return }
+    private func syncInputPin(uid: String) {
+        guard !uid.isEmpty else {
+            removeInputListener()
+            lastOwnChange = .distantPast
+            assertionTimestamps.removeAll()
+            return
+        }
+        guard Defaults[.pinnedInputDeviceUID] == uid else { return }
         installInputListener()
+        refreshInputDevices()
         evaluatePin()
     }
 
     private func evaluatePin() {
         let pinned = Defaults[.pinnedInputDeviceUID]
+        guard !pinned.isEmpty else { return }
         let current = (try? AudioObjectID.readDefaultInputDevice()).flatMap { try? $0.readDeviceUID() }
         let connected = inputDevices.contains { $0.uid == pinned }
 
@@ -279,6 +280,7 @@ final class AudioDeviceToolsManager: ObservableObject {
             (try? $0.readDeviceUID()) == pinned
         }) else { return }
 
+        guard Defaults[.pinnedInputDeviceUID] == pinned else { return }
         do {
             try AudioObjectID.setDefaultInputDevice(target)
             lastOwnChange = Date()
@@ -328,23 +330,49 @@ final class AudioDeviceToolsManager: ObservableObject {
         }
     }
 
-    private func installInputListener() {
-        guard !listenerInstalled else { return }
-        listenerInstalled = true
-
-        var address = AudioObjectPropertyAddress(
+    private static var inputListenerAddress: AudioObjectPropertyAddress {
+        AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultInputDevice,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain)
+    }
 
-        AudioObjectAddPropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.main
-        ) { [weak self] _, _ in
+    private func installInputListener() {
+        guard inputListenerSession == nil else { return }
+        if inputListener != nil { removeInputListener() }
+        guard inputListener == nil else { return }
+
+        let session = UUID()
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             MainActor.assumeIsolated {
-                self?.refreshInputDevices()
-                self?.evaluatePin()
+                guard let self, self.inputListenerSession == session,
+                      !Defaults[.pinnedInputDeviceUID].isEmpty else { return }
+                self.refreshInputDevices()
+                self.evaluatePin()
             }
         }
+        var address = Self.inputListenerAddress
+        let status = AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject), &address, .main, listener)
+        guard status == noErr else {
+            NSLog("AudioDeviceTools: could not observe input changes (%d)", status)
+            return
+        }
+        inputListener = listener
+        inputListenerSession = session
+    }
+
+    private func removeInputListener() {
+        inputListenerSession = nil
+        guard let inputListener else { return }
+        var address = Self.inputListenerAddress
+        let status = AudioObjectRemovePropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject), &address, .main, inputListener)
+        guard status == noErr else {
+            NSLog("AudioDeviceTools: could not remove input observation (%d)", status)
+            return
+        }
+        self.inputListener = nil
     }
 
     /// Shows the microphone HUD in the notch.
