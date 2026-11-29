@@ -134,6 +134,7 @@ class TimerManager: ObservableObject {
     // MARK: - Initialization
     private init() {
         DispatchQueue.main.async {
+            guard Defaults[.enableTimerFeature] else { return }
             Task { @MainActor in FocusSessionManager.shared.restoreIfNeeded() }
         }
     }
@@ -146,6 +147,7 @@ class TimerManager: ObservableObject {
     
     // MARK: - Timer Methods
     func startTimer(duration: TimeInterval, name: String = "Timer", preset: TimerPreset? = nil) {
+        guard Defaults[.enableTimerFeature] else { return }
         guard duration.isFinite, duration > 0, duration <= 7 * 24 * 3600 else { return }
         interruptFocusTimer()
         if activeSource == .external { endExternalTimer(triggerSmoothClose: false) }
@@ -164,6 +166,7 @@ class TimerManager: ObservableObject {
     func startFocusTimer(duration: TimeInterval, name: String,
                          onFinish: @escaping () -> Void, onInterrupt: @escaping () -> Void,
                          onPause: @escaping (Bool, TimeInterval) -> Void) {
+        guard Defaults[.enableTimerFeature] else { return }
         startTimer(duration: max(0.1, duration), name: name)
         activeSource = .focus
         focusCompletion = onFinish; focusInterruption = onInterrupt; focusPauseChange = onPause
@@ -171,15 +174,20 @@ class TimerManager: ObservableObject {
 
     private func scheduleCountdown() {
         timerInstance?.invalidate()
+        let generation = timerGeneration
         let scheduled = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.updateCountdown() }
+            Task { @MainActor in
+                guard let self, self.timerGeneration == generation else { return }
+                self.updateCountdown()
+            }
         }
         scheduled.tolerance = 0.1
         timerInstance = scheduled
     }
 
     private func updateCountdown() {
-        guard isTimerActive, !isPaused, let deadline = timerDeadline else { return }
+        guard Defaults[.enableTimerFeature], isTimerActive, !isPaused,
+              let deadline = timerDeadline else { return }
         remainingTime = ceil(deadline.timeIntervalSinceNow)
         elapsedTime = max(0, totalDuration - remainingTime)
         lastUpdated = Date()
@@ -230,6 +238,7 @@ class TimerManager: ObservableObject {
     }
     
     func forceStopTimer() {
+        timerGeneration = UUID()
         interruptFocusTimer()
         if activeSource == .external {
             endExternalTimer(triggerSmoothClose: false)
@@ -265,6 +274,7 @@ class TimerManager: ObservableObject {
     }
 
     func adoptExternalTimer(name: String, totalDuration: TimeInterval, remaining: TimeInterval, isPaused: Bool) {
+        guard Defaults[.enableTimerFeature], Defaults[.mirrorSystemTimer] else { return }
         guard activeSource != .manual && activeSource != .focus else { return }
 
         timerInstance?.invalidate()
@@ -291,6 +301,7 @@ class TimerManager: ObservableObject {
     }
 
     func updateExternalTimer(remaining: TimeInterval, totalDuration: TimeInterval?, isPaused paused: Bool, name: String? = nil) {
+        guard Defaults[.enableTimerFeature], Defaults[.mirrorSystemTimer] else { return }
         guard activeSource == .external else { return }
 
         if let name, !name.isEmpty, name != timerName {
@@ -312,7 +323,8 @@ class TimerManager: ObservableObject {
     }
 
     func completeExternalTimer() {
-        guard activeSource == .external else { return }
+        guard Defaults[.enableTimerFeature], Defaults[.mirrorSystemTimer],
+              activeSource == .external else { return }
 
         remainingTime = 0
         elapsedTime = totalDuration

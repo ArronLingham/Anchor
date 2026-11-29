@@ -935,7 +935,7 @@ struct ContentView: View {
                           ClaudeUsageLiveActivity()
                               .id("claude-usage-live-activity")
                               .transition(closedLiveActivitySwapTransition)
-                      } else if (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .timer) && vm.notchState == .closed && timerManager.isTimerActive && coordinator.timerLiveActivityEnabled && !vm.hideOnClosed {
+                      } else if enableTimerFeature && (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .timer) && vm.notchState == .closed && timerManager.isTimerActive && coordinator.timerLiveActivityEnabled && !vm.hideOnClosed {
                           TimerLiveActivity()
                       } else if (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .reminder) && vm.notchState == .closed && reminderManager.isActive && enableReminderLiveActivity && !vm.hideOnClosed {
                           ReminderLiveActivity()
@@ -1253,7 +1253,7 @@ struct ContentView: View {
     }
 
     private func resolveMusicSecondaryLiveActivity(isMusicPairingEligible: Bool = true) -> MusicSecondaryLiveActivity? {
-        if coordinator.timerLiveActivityEnabled && timerManager.isTimerActive {
+        if enableTimerFeature && coordinator.timerLiveActivityEnabled && timerManager.isTimerActive {
             return .timer
         }
 

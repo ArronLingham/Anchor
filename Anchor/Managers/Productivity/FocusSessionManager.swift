@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Defaults
 import Foundation
 
 @MainActor
@@ -41,6 +42,7 @@ final class FocusSessionManager: ObservableObject {
     }
 
     func restoreIfNeeded() {
+        guard Defaults[.enableTimerFeature] else { return }
         guard !restored else { return }
         restored = true
         guard state.hasSession, !state.awaitingNext else { return }
@@ -52,6 +54,7 @@ final class FocusSessionManager: ObservableObject {
     }
 
     func startFocus(intention: String = "") {
+        guard Defaults[.enableTimerFeature] else { return }
         // Cancel through the timer first so its interruption callback cannot erase the new state.
         if TimerManager.shared.activeSource == .focus { TimerManager.shared.forceStopTimer() }
         state = FocusCycleState()
@@ -74,6 +77,12 @@ final class FocusSessionManager: ObservableObject {
 
     func stop() {
         if TimerManager.shared.activeSource == .focus { TimerManager.shared.forceStopTimer() }
+        state = FocusCycleState()
+        persist()
+    }
+
+    func handleTimerFeatureDisabled() {
+        guard state.hasSession else { return }
         state = FocusCycleState()
         persist()
     }

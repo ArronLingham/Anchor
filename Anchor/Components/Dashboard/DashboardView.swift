@@ -402,6 +402,7 @@ private struct DashboardTimerCard: View {
 private struct DashboardTaskCard: View {
     @ObservedObject private var todos = TodoManager.shared
     @Default(.todoShowCompleted) private var showCompleted
+    @Default(.enableTimerFeature) private var timerFeatureEnabled
     @State private var title = ""
     @State private var draftPriority = 0
     var showsAll: Bool
@@ -433,7 +434,9 @@ private struct DashboardTaskCard: View {
                     ), label: "Priority for \(item.title)")
                     if let due = item.dueDate { Text(due, style: .date).font(.caption).foregroundStyle(item.isOverdue ? .red : .secondary) }
                 }.contextMenu {
-                    Button("Focus on this task") { FocusSessionManager.shared.startFocus(intention: item.title) }
+                    if timerFeatureEnabled {
+                        Button("Focus on this task") { FocusSessionManager.shared.startFocus(intention: item.title) }
+                    }
                     Button("Complete") { todos.complete(item) }
                 }
             }

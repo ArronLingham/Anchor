@@ -172,7 +172,7 @@ class AnchorViewCoordinator: ObservableObject {
         Defaults.publisher(.enableTimerFeature)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] change in
-                self?.handleTimerFeatureToggle(change.newValue)
+                MainActor.assumeIsolated { self?.handleTimerFeatureToggle(change.newValue) }
             }
             .store(in: &cancellables)
 
@@ -232,10 +232,13 @@ class AnchorViewCoordinator: ObservableObject {
         }
     }
 
+    @MainActor
     private func handleTimerFeatureToggle(_ isEnabled: Bool) {
-        guard !isEnabled, currentView == .timer else { return }
-        withAnimation(.smooth) {
-            currentView = .home
+        guard !isEnabled else { return }
+        TimerManager.shared.forceStopTimer()
+        FocusSessionManager.shared.handleTimerFeatureDisabled()
+        if currentView == .timer {
+            withAnimation(.smooth) { currentView = .home }
         }
     }
 

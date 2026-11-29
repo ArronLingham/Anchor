@@ -82,6 +82,11 @@ final class LockScreenTimerWidgetManager {
     }
 
     private func observeDefaults() {
+        Defaults.publisher(.enableTimerFeature, options: [])
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.updateVisibility() }
+            .store(in: &cancellables)
+
         Defaults.publisher(.enableLockScreenTimerWidget, options: [])
             .receive(on: RunLoop.main)
             .sink { [weak self] change in
@@ -119,6 +124,7 @@ final class LockScreenTimerWidgetManager {
     }
 
     private func shouldDisplayWidget() -> Bool {
+        guard Defaults[.enableTimerFeature] else { return false }
         guard Defaults[.enableLockScreenTimerWidget] else { return false }
         if isPreviewing {
             return timerManager.isTimerActive

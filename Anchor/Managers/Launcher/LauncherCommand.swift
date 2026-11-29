@@ -49,7 +49,7 @@ struct LauncherCommand: Identifiable {
             DashboardWindowController.shared.show()
         },
         LauncherCommand(id: "anchor.focus", title: "Start Focus Session", subtitle: "Start a focus and break cycle", symbolName: "scope", keywords: ["focus", "pomodoro", "work"]) {
-            Defaults[.enableTimerFeature] = true
+            guard Defaults[.enableTimerFeature] else { return }
             FocusSessionManager.shared.startFocus()
         },
         LauncherCommand(id: "anchor.clipboard", title: "Clipboard Library", subtitle: "Search copies, pins and collections", symbolName: "doc.on.clipboard", keywords: ["clipboard", "history", "copies", "pins"]) {
@@ -266,6 +266,9 @@ struct LauncherCommand: Identifiable {
         // into it: `all` is a `static let` evaluated once, and the user's
         // shortcuts change while the app is running.
         var candidates = all
+        if !Defaults[.enableTimerFeature] {
+            candidates.removeAll { $0.id == "anchor.focus" }
+        }
         candidates += UtilityWorkspace.shared.features.map { feature in
             LauncherCommand(id: "utility.\(feature.id)", title: feature.title,
                             subtitle: feature.summary, symbolName: feature.symbol,

@@ -108,6 +108,7 @@ final class SystemTimerBridge {
     private var fileMonitor: DispatchSourceFileSystemObject?
     private var ticker: DispatchSourceTimer?
     private var defaultsCancellable: AnyCancellable?
+    private var timerFeatureCancellable: AnyCancellable?
 
     private var didWarnAboutAccessibility = false
 
@@ -115,7 +116,7 @@ final class SystemTimerBridge {
         logDebug("Initializing SystemTimerBridge (mirror enabled: \(Defaults[.mirrorSystemTimer]))")
         defaultsCancellable = Defaults.publisher(.mirrorSystemTimer, options: [])
             .sink { [weak self] change in
-                if change.newValue {
+                if change.newValue && Defaults[.enableTimerFeature] {
                     self?.logDebug("mirrorSystemTimer enabled via Defaults change")
                     self?.startIfNeeded()
                 } else {
@@ -124,7 +125,16 @@ final class SystemTimerBridge {
                 }
             }
 
-        if Defaults[.mirrorSystemTimer] {
+        timerFeatureCancellable = Defaults.publisher(.enableTimerFeature, options: [])
+            .sink { [weak self] change in
+                if change.newValue, Defaults[.mirrorSystemTimer] {
+                    self?.startIfNeeded()
+                } else if !change.newValue {
+                    self?.stopMonitoring(clearTimer: true)
+                }
+            }
+
+        if Defaults[.enableTimerFeature] && Defaults[.mirrorSystemTimer] {
             startIfNeeded()
         }
     }
@@ -144,6 +154,7 @@ final class SystemTimerBridge {
     private func startIfNeeded() {
         queue.async { [weak self] in
             guard let self else { return }
+            guard Defaults[.enableTimerFeature], Defaults[.mirrorSystemTimer] else { return }
             guard !self.isMonitoring else { return }
             self.logInfo("Starting monitoring pipeline")
 
