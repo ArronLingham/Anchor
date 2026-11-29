@@ -74,6 +74,10 @@ final class SystemTimerBridge {
         .appendingPathComponent("Library/Preferences/com.apple.mobiletimerd.plist")
     private let queue = DispatchQueue(label: "com.dynamicisland.systemtimer.bridge", qos: .userInitiated)
 
+    private let preferenceEpoch = OSAllocatedUnfairLock(initialState: UUID())
+    // The bridge queue owns this session. It can be retired from any thread.
+    private var monitoringEpoch: UUID?
+
     private var metadata: TimerMetadata?
     private var initialTotalDuration: TimeInterval?
     private var latestRemaining: TimeInterval?
@@ -104,7 +108,6 @@ final class SystemTimerBridge {
     private let maxLogBufferBytes = 1_048_576 // 1 MB; drop backlog beyond this
 
     private var menuExtra: AXUIElement?
-    private var fileDescriptor: CInt = -1
     private var fileMonitor: DispatchSourceFileSystemObject?
     private var ticker: DispatchSourceTimer?
     private var defaultsCancellable: AnyCancellable?
@@ -151,11 +154,24 @@ final class SystemTimerBridge {
         logger.error("\(message, privacy: OSLogPrivacy.public)")
     }
 
+    private func accepts(_ epoch: UUID) -> Bool {
+        preferenceEpoch.withLock { $0 == epoch }
+            && Defaults[.enableTimerFeature] && Defaults[.mirrorSystemTimer]
+    }
+
+    private func publish(_ update: @escaping (SystemTimerBridge) -> Void) {
+        guard let epoch = monitoringEpoch else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.accepts(epoch) else { return }
+            update(self)
+        }
+    }
+
     private func startIfNeeded() {
+        let epoch = preferenceEpoch.withLock { $0 }
         queue.async { [weak self] in
-            guard let self else { return }
-            guard Defaults[.enableTimerFeature], Defaults[.mirrorSystemTimer] else { return }
-            guard !self.isMonitoring else { return }
+            guard let self, self.accepts(epoch), !self.isMonitoring else { return }
+            self.monitoringEpoch = epoch
             self.logInfo("Starting monitoring pipeline")
 
             self.refreshMetadata()
@@ -186,10 +202,12 @@ final class SystemTimerBridge {
     }
 
     private func stopMonitoring(clearTimer: Bool) {
+        preferenceEpoch.withLock { $0 = UUID() }
         queue.async { [weak self] in
             guard let self else { return }
             self.logInfo("Stopping monitoring pipeline (clearTimer: \(clearTimer))")
 
+            self.monitoringEpoch = nil
             self.stopLogStream()
 
             self.ticker?.cancel()
@@ -197,11 +215,6 @@ final class SystemTimerBridge {
 
             self.fileMonitor?.cancel()
             self.fileMonitor = nil
-
-            if self.fileDescriptor != -1 {
-                close(self.fileDescriptor)
-                self.fileDescriptor = -1
-            }
 
             self.menuExtra = nil
             self.initialTotalDuration = nil
@@ -216,6 +229,8 @@ final class SystemTimerBridge {
             self.logRestartWorkItem?.cancel()
             self.logRestartWorkItem = nil
             self.pendingMainUpdate = nil
+            self.mainDispatchScheduled = false
+            self.lastMainDispatch = nil
 
             if clearTimer {
                 self.logDebug("Clearing external timer state via TimerManager")
@@ -227,10 +242,12 @@ final class SystemTimerBridge {
     }
 
     private func setupTicker() {
+        guard let epoch = monitoringEpoch, accepts(epoch) else { return }
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now(), repeating: .seconds(1), leeway: .milliseconds(150))
         timer.setEventHandler { [weak self] in
-            self?.pollMenuExtra()
+            guard let self, self.accepts(epoch) else { return }
+            self.pollMenuExtra()
         }
         timer.resume()
         ticker = timer
@@ -239,6 +256,7 @@ final class SystemTimerBridge {
 
     @discardableResult
     private func startLogStream() -> Bool {
+        guard let epoch = monitoringEpoch, accepts(epoch) else { return false }
         if let process = logProcess, process.isRunning {
             return true
         }
@@ -267,17 +285,19 @@ final class SystemTimerBridge {
         nonJSONLogLineCount = 0
         logPipe = outputPipe
 
-        outputPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+        outputPipe.fileHandleForReading.readabilityHandler = { [weak self, weak process] handle in
             let data = handle.availableData
             guard !data.isEmpty else { return }
-            self?.queue.async { [weak self] in
-                self?.consumeLogData(data)
+            self?.queue.async { [weak self, weak process] in
+                guard let self, let process, self.logProcess === process, self.accepts(epoch) else { return }
+                self.consumeLogData(data)
             }
         }
 
-        process.terminationHandler = { [weak self] _ in
-            self?.queue.async { [weak self] in
-                self?.handleLogStreamTermination()
+        process.terminationHandler = { [weak self] process in
+            self?.queue.async { [weak self, weak process] in
+                guard let self, let process, self.logProcess === process, self.accepts(epoch) else { return }
+                self.handleLogStreamTermination()
             }
         }
 
@@ -335,9 +355,10 @@ final class SystemTimerBridge {
 
     private func scheduleLogStreamRestart() {
         logRestartWorkItem?.cancel()
+        guard let epoch = monitoringEpoch else { return }
 
         let workItem = DispatchWorkItem { [weak self] in
-            guard let self else { return }
+            guard let self, self.accepts(epoch) else { return }
             self.logRestartWorkItem = nil
             let started = self.startLogStream()
             if !started, AXIsProcessTrusted(), self.ticker == nil {
@@ -394,13 +415,13 @@ final class SystemTimerBridge {
     }
 
     private func startFileMonitor() {
+        guard let epoch = monitoringEpoch, accepts(epoch) else { return }
         let fd = open(preferencesPath, O_EVTONLY)
         guard fd != -1 else {
             logError("Unable to monitor preferences at \(preferencesPath)")
             return
         }
 
-        fileDescriptor = fd
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd,
             eventMask: [.write, .extend, .attrib, .rename],
@@ -408,14 +429,11 @@ final class SystemTimerBridge {
         )
 
         source.setEventHandler { [weak self] in
-            self?.refreshMetadata()
+            guard let self, self.accepts(epoch) else { return }
+            self.refreshMetadata()
         }
 
-        source.setCancelHandler { [weak self] in
-            guard let fd = self?.fileDescriptor, fd != -1 else { return }
-            close(fd)
-            self?.fileDescriptor = -1
-        }
+        source.setCancelHandler { close(fd) }
 
         source.resume()
         fileMonitor = source
@@ -508,6 +526,7 @@ final class SystemTimerBridge {
 
     /// Throttles updates to ≤1/`minMainDispatchInterval` (latest wins); completion bypasses so end isn't dropped. Runs on serial `queue`, no locking needed.
     private func scheduleMainUpdate(_ update: PendingMainUpdate) {
+        guard let epoch = monitoringEpoch, accepts(epoch) else { return }
         let isCompletion = update.remaining <= 0
         pendingMainUpdate = update
 
@@ -523,7 +542,8 @@ final class SystemTimerBridge {
 
         mainDispatchScheduled = true
         queue.asyncAfter(deadline: .now() + delay) { [weak self] in
-            self?.flushMainUpdate()
+            guard let self, self.accepts(epoch) else { return }
+            self.flushMainUpdate()
         }
     }
 
@@ -533,10 +553,10 @@ final class SystemTimerBridge {
         pendingMainUpdate = nil
         lastMainDispatch = Date()
 
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+        logDidCompleteActiveTimer = update.remaining <= 0
+        publish { bridge in
             if TimerManager.shared.isExternalTimerActive {
-                self.logDebug("Updating existing external timer (total: \(update.total))")
+                bridge.logDebug("Updating existing external timer (total: \(update.total))")
                 TimerManager.shared.updateExternalTimer(
                     remaining: update.remaining,
                     totalDuration: update.total,
@@ -544,7 +564,7 @@ final class SystemTimerBridge {
                     name: update.name
                 )
             } else {
-                self.logInfo("Adopting system timer as external source (name: \(update.name))")
+                bridge.logInfo("Adopting system timer as external source (name: \(update.name))")
                 TimerManager.shared.adoptExternalTimer(
                     name: update.name,
                     totalDuration: update.total,
@@ -554,11 +574,8 @@ final class SystemTimerBridge {
             }
 
             if update.remaining <= 0 {
-                self.logDidCompleteActiveTimer = true
-                self.logInfo("System timer reported completion")
+                bridge.logInfo("System timer reported completion")
                 TimerManager.shared.completeExternalTimer()
-            } else {
-                self.logDidCompleteActiveTimer = false
             }
         }
     }
@@ -568,7 +585,7 @@ final class SystemTimerBridge {
         guard TimerManager.shared.isExternalTimerActive else { return }
 
         logDebug("Timer menu extra missing; ending external timer")
-        DispatchQueue.main.async {
+        publish { _ in
             TimerManager.shared.endExternalTimer(triggerSmoothClose: true)
         }
     }
@@ -831,13 +848,13 @@ final class SystemTimerBridge {
 
         guard triggerSmoothClose else { return }
 
-        DispatchQueue.main.async {
+        publish { bridge in
             guard TimerManager.shared.isExternalTimerActive else { return }
             if didComplete {
-                self.logDebug("Timer finished; scheduling delayed cleanup")
+                bridge.logDebug("Timer finished; scheduling delayed cleanup")
                 TimerManager.shared.scheduleCompletedExternalTimerCleanup()
             } else {
-                self.logDebug("Ending external timer immediately")
+                bridge.logDebug("Ending external timer immediately")
                 TimerManager.shared.endExternalTimer(triggerSmoothClose: true)
             }
         }
@@ -906,12 +923,13 @@ final class SystemTimerBridge {
 
         if TimerManager.shared.isExternalTimerActive {
             let remaining = latestRemaining ?? metadata.duration
-            DispatchQueue.main.async {
-                self.logDebug("Syncing metadata update with TimerManager (remaining: \(remaining))")
+            let paused = latestPaused
+            publish { bridge in
+                bridge.logDebug("Syncing metadata update with TimerManager (remaining: \(remaining))")
                 TimerManager.shared.updateExternalTimer(
                     remaining: remaining,
                     totalDuration: metadata.duration,
-                    isPaused: self.latestPaused,
+                    isPaused: paused,
                     name: metadata.title
                 )
             }
