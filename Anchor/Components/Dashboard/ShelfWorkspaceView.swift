@@ -9,6 +9,7 @@ struct ShelfWorkspaceView: View {
     @ObservedObject private var shelf = ShelfManager.shared
     @ObservedObject private var actions = ShelfFileActions.shared
     @State private var selected = Set<UUID>()
+    @State private var shelfID = UUID()
     @State private var query = ""
     @AppStorage("AnchorShelfSort") private var sort = "recent"
     @State private var isTargeted = false
@@ -58,6 +59,8 @@ struct ShelfWorkspaceView: View {
         .background(AnchorCorners.rectangle(cornerRadius: 12).fill(isTargeted ? Color.accentColor.opacity(0.15) : .clear))
         .overlay(AnchorCorners.rectangle(cornerRadius: 12).anchorStrokeBorder(isTargeted ? Color.accentColor : Color.primary.opacity(seamless ? 0 : 0.08)))
         .onDrop(of: [.fileURL], isTargeted: $isTargeted, perform: load)
+        .onAppear { shelf.shelfDidAppear(shelfID) }
+        .onDisappear { shelf.shelfDidDisappear(shelfID) }
         .focusable()
         .onKeyPress(.space) {
             guard !searchFocused, !urls.isEmpty else { return .ignored }

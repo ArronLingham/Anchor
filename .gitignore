@@ -85,6 +85,8 @@ __pycache__/
 !/scripts/regen-settings-indexes.sh
 !/scripts/settings_index.py
 /tests/*
+!/tests/NativeShelfTests.swift
+!/tests/run_native_shelf_tests.sh
 !/tests/run_native_clipboard_panel_lifecycle_tests.sh
 !/tests/PointerButtonPressesTests.swift
 !/tests/run_pointer_button_presses_tests.sh

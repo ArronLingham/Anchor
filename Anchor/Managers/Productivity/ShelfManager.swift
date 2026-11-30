@@ -19,7 +19,6 @@
 
 import AppKit
 import Combine
-import Defaults
 import Foundation
 import QuickLookThumbnailing
 
@@ -35,7 +34,8 @@ import QuickLookThumbnailing
 /// a bookmark rather than 4 GB of duplication.
 @MainActor
 final class ShelfManager: ObservableObject {
-    static let shared = ShelfManager()
+    static let shared = ShelfManager(storeURL: AppSupportDirectory.subdirectory("Shelf")
+        .appendingPathComponent("items.json"))
 
     struct Item: Identifiable, Codable, Equatable {
         let id: UUID
@@ -51,23 +51,36 @@ final class ShelfManager: ObservableObject {
 
     @Published private(set) var items: [Item] = []
     @Published private(set) var storageError: String?
-    /// Thumbnails, generated once per item and held only while the shelf exists.
+    /// Thumbnails are shared by visible Shelf surfaces.
     @Published private(set) var thumbnails: [UUID: NSImage] = [:]
 
     private let storeURL: URL
-    private var thumbnailTasks: [UUID: Task<Void, Never>] = [:]
+    private var loaded = false
+    private var visibleShelves: Set<UUID> = []
+    private var thumbnailRequests: [UUID: (id: UUID, request: QLThumbnailGenerator.Request)] = [:]
 
-    private init() {
-        storeURL = AppSupportDirectory.subdirectory("Shelf")
-            .appendingPathComponent("items.json")
-        // Defer loading: reading a bookmark can touch a volume, and
-        // nothing in a manager's init may block the run loop starting.
-        DispatchQueue.main.async { [weak self] in self?.load() }
+    init(storeURL: URL) {
+        self.storeURL = storeURL
+    }
+
+    func shelfDidAppear(_ id: UUID) {
+        guard visibleShelves.insert(id).inserted, visibleShelves.count == 1 else { return }
+        if loaded {
+            items.forEach(generateThumbnail)
+        } else {
+            _ = loadIfNeeded()
+        }
+    }
+
+    func shelfDidDisappear(_ id: UUID) {
+        guard visibleShelves.remove(id) != nil, visibleShelves.isEmpty else { return }
+        cancelThumbnails()
     }
 
     // MARK: - Contents
 
     func add(urls: [URL]) {
+        guard urls.contains(where: \.isFileURL), loadIfNeeded() else { return }
         var added = false
         for url in urls where url.isFileURL {
             guard let bookmark = try? url.bookmarkData(
@@ -93,11 +106,13 @@ final class ShelfManager: ObservableObject {
     }
 
     func remove(_ selection: [Item]) {
+        guard loadIfNeeded() else { return }
         let removedIDs = Set(selection.map(\.id))
         guard items.contains(where: { removedIDs.contains($0.id) }) else { return }
         for id in removedIDs {
-            thumbnailTasks[id]?.cancel()
-            thumbnailTasks[id] = nil
+            if let pending = thumbnailRequests.removeValue(forKey: id) {
+                QLThumbnailGenerator.shared.cancel(pending.request)
+            }
         }
         thumbnails = thumbnails.filter { !removedIDs.contains($0.key) }
         items.removeAll { removedIDs.contains($0.id) }
@@ -105,12 +120,13 @@ final class ShelfManager: ObservableObject {
     }
 
     func togglePin(_ item: Item) {
-        guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+        guard loadIfNeeded(), let index = items.firstIndex(where: { $0.id == item.id }) else { return }
         items[index].isPinned = !(items[index].isPinned ?? false)
         save()
     }
 
     func clearUnpinned() {
+        guard loadIfNeeded() else { return }
         remove(items.filter { $0.isPinned != true })
     }
 
@@ -137,9 +153,8 @@ final class ShelfManager: ObservableObject {
     }
 
     func clear() {
-        thumbnailTasks.values.forEach { $0.cancel() }
-        thumbnailTasks.removeAll()
-        thumbnails.removeAll()
+        guard loadIfNeeded() else { return }
+        cancelThumbnails()
         items.removeAll()
         save()
     }
@@ -169,41 +184,57 @@ final class ShelfManager: ObservableObject {
     // MARK: - Thumbnails
 
     private func generateThumbnail(for item: Item) {
-        guard let url = resolve(item) else { return }
-        thumbnailTasks[item.id]?.cancel()
-        thumbnailTasks[item.id] = Task { [weak self] in
-            let request = QLThumbnailGenerator.Request(
-                fileAt: url, size: CGSize(width: 64, height: 64),
-                scale: 2, representationTypes: .thumbnail)
-            let image: NSImage? = await withCheckedContinuation { cont in
-                QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { rep, _ in
-                    cont.resume(returning: rep?.nsImage)
-                }
-            }
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                guard let self else { return }
+        let itemID = item.id
+        guard !visibleShelves.isEmpty, thumbnails[itemID] == nil, thumbnailRequests[itemID] == nil,
+              let url = resolve(item) else { return }
+        let requestID = UUID()
+        let request = QLThumbnailGenerator.Request(
+            fileAt: url, size: CGSize(width: 64, height: 64),
+            scale: 2, representationTypes: .thumbnail)
+        thumbnailRequests[itemID] = (requestID, request)
+        QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak self] representation, _ in
+            let image = representation?.nsImage
+            Task { @MainActor [weak self] in
+                guard let self, self.thumbnailRequests[itemID]?.id == requestID else { return }
+                self.thumbnailRequests[itemID] = nil
                 // Fall back to the file's icon rather than leaving a blank tile.
-                self.thumbnails[item.id] = image ?? NSWorkspace.shared.icon(forFile: url.path)
-                self.thumbnailTasks[item.id] = nil
+                self.thumbnails[itemID] = image ?? NSWorkspace.shared.icon(forFile: url.path)
             }
         }
     }
 
+    private func cancelThumbnails() {
+        let requests = thumbnailRequests.values
+        thumbnailRequests.removeAll()
+        for pending in requests {
+            QLThumbnailGenerator.shared.cancel(pending.request)
+        }
+        thumbnails.removeAll()
+    }
+
     // MARK: - Persistence
 
-    private func load() {
-        guard FileManager.default.fileExists(atPath: storeURL.path) else { return }
+    private func loadIfNeeded() -> Bool {
+        guard !loaded else { return true }
         let previous = storeURL.appendingPathExtension("previous")
         do {
             items = try JSONDecoder().decode([Item].self, from: Data(contentsOf: storeURL))
         } catch {
-            if let data = try? Data(contentsOf: previous), let recovered = try? JSONDecoder().decode([Item].self, from: data) {
-                items = recovered
-                storageError = "Recovered the previous shelf. The unreadable file has been preserved."
-            } else { storageError = "The shelf could not be loaded. Its saved file has been preserved." }
+            let missingPrimary = (error as? CocoaError)?.code == .fileReadNoSuchFile
+            do {
+                items = try JSONDecoder().decode([Item].self, from: Data(contentsOf: previous))
+                storageError = "Recovered the previous shelf."
+            } catch {
+                // An empty shelf is writable only if neither saved copy exists.
+                guard missingPrimary, (error as? CocoaError)?.code == .fileReadNoSuchFile else {
+                    storageError = "The shelf could not be loaded. Its saved files have been preserved."
+                    return false
+                }
+            }
         }
+        loaded = true
         items.forEach { generateThumbnail(for: $0) }
+        return true
     }
 
     private func save() {
