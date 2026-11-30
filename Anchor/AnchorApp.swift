@@ -82,20 +82,7 @@ struct AnchorApp: App {
             CheckForUpdatesView(updater: updaterController.updater)
             Divider()
             Button("Restart Anchor") {
-                guard let bundleIdentifier = Bundle.main.bundleIdentifier else { return }
-
-                let workspace = NSWorkspace.shared
-
-                if let appURL = workspace.urlForApplication(withBundleIdentifier: bundleIdentifier)
-                {
-
-                    let configuration = NSWorkspace.OpenConfiguration()
-                    configuration.createsNewApplicationInstance = true
-
-                    workspace.openApplication(at: appURL, configuration: configuration)
-                }
-
-                NSApplication.shared.terminate(self)
+                UtilityWorkspace.shared.restartToReleaseMemory()
             }
             Button("Quit", role: .destructive) {
                 NSApplication.shared.terminate(self)

@@ -34,6 +34,15 @@ enum CaptureDisablementGuard {
             return nil
         }
     }
+
+    static func relaunchReason(recording: Bool = false, editorOpen: Bool = false,
+                               screenshotPreview: Bool = false, captureInProgress: Bool = false) -> String? {
+        if recording { return "Finish or cancel the recording before restarting Anchor." }
+        if editorOpen { return "Save or close the capture editor before restarting Anchor." }
+        if screenshotPreview { return "Save or close the screenshot preview before restarting Anchor." }
+        if captureInProgress { return "Wait for the current capture to finish before restarting Anchor." }
+        return nil
+    }
 }
 
 /// Bridges the pure feature catalog to the live singletons. Every binding is
@@ -90,7 +99,52 @@ final class FeatureRuntime: ObservableObject {
     /// quitting flushes the clipboard history and every other pending write
     /// first: a reopen that arrives while the app is still here does nothing,
     /// and the restart ends as a plain quit.
-    func relaunchApp() {
+    func relaunchApp(beforeTermination: () -> Void = {}) {
+        if let reason = Self.prepareRelaunch(blockedReason: relaunchBlockedReason(),
+                                             startHelper: startRelaunchHelper,
+                                             beforeTermination: beforeTermination) {
+            QuickToolHUD.show(icon: "exclamationmark.triangle", message: reason)
+            return
+        }
+        NSApp.terminate(nil)
+    }
+
+    /// Import writes its preferences only after the safety check and after a
+    /// helper is ready to reopen the app.
+    static func prepareRelaunch(blockedReason: String?, startHelper: () -> Bool,
+                                beforeTermination: () -> Void) -> String? {
+        if let blockedReason { return blockedReason }
+        guard startHelper() else { return "Anchor could not start its restart helper. Try again." }
+        beforeTermination()
+        return nil
+    }
+
+    private func relaunchBlockedReason() -> String? {
+        let recorder = ScreenRecorderService.existing
+        let screenshot = ScreenshotService.existing
+        if let reason = CaptureDisablementGuard.relaunchReason(
+            recording: recorder?.hasActiveCapture == true,
+            editorOpen: screenshot?.hasOpenEditors == true
+                || recorder?.hasOpenEditors(ownedBy: .screenRecorder) == true
+                || recorder?.hasOpenEditors(ownedBy: .mediaTools) == true,
+            screenshotPreview: screenshot?.hasOpenPreview == true,
+            captureInProgress: screenshot?.hasInFlightCaptureWork == true
+                || ScreenCaptureService.existing?.hasCommittedCapture == true) {
+            return reason
+        }
+        if ScratchpadService.existing?.prepareForDisable() == false {
+            return "Close any Scratchpad dialog and save its changes before restarting Anchor."
+        }
+        if RecentCaptureService.existing?.prepareForDisable() == false {
+            return "Recent captures could not be saved. Retry before restarting Anchor."
+        }
+        if ClipboardHistoryService.existing?.prepareForDisable() == false {
+            return "Clipboard history could not be saved. Retry before restarting Anchor."
+        }
+        return nil
+    }
+
+    private func startRelaunchHelper() -> Bool {
         let path = Bundle.main.bundlePath
         // Its own session: the reopen fires after we terminate, so the child
         // has to outlive the session it was started from. It gives up if we
@@ -105,12 +159,8 @@ final class FeatureRuntime: ObservableObject {
             kill -0 "$1" 2>/dev/null || /usr/bin/open "$2"
             """
         let pid = String(ProcessInfo.processInfo.processIdentifier)
-        // Nothing is quit until the helper is running: without it, terminating
-        // would close the app instead of restarting it.
-        guard (try? DetachedProcess.spawn(
+        return (try? DetachedProcess.spawn(
             "/bin/sh", ["-c", script, "vorssaint-relaunch", pid, path])) != nil
-        else { return }
-        NSApp.terminate(nil)
     }
 
     func isAvailable(_ feature: AppFeature) -> Bool { feature.isAvailable }

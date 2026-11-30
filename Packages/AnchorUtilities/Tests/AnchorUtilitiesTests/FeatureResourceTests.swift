@@ -26,6 +26,36 @@ final class FeatureResourceTests: XCTestCase {
         XCTAssertNil(session.owner(of: screenshot))
     }
 
+    func testRelaunchWithCaptureWorkLeavesSettingsUntouched() throws {
+        for reason in [
+            CaptureDisablementGuard.relaunchReason(recording: true),
+            CaptureDisablementGuard.relaunchReason(editorOpen: true),
+            CaptureDisablementGuard.relaunchReason(screenshotPreview: true),
+            CaptureDisablementGuard.relaunchReason(captureInProgress: true),
+        ] {
+            let blocked = try XCTUnwrap(reason)
+            XCTAssertEqual(FeatureRuntime.prepareRelaunch(
+                blockedReason: blocked,
+                startHelper: { XCTFail("A refused restart cannot start a helper"); return true },
+                beforeTermination: { XCTFail("A refused import cannot write settings") }), blocked)
+        }
+    }
+
+    func testRelaunchPreparesSettingsOnlyAfterHelperStarts() {
+        let idle = CaptureDisablementGuard.relaunchReason()
+        XCTAssertNil(idle)
+        XCTAssertNotNil(FeatureRuntime.prepareRelaunch(
+            blockedReason: idle, startHelper: { false },
+            beforeTermination: { XCTFail("Import cannot write settings if relaunch failed") }))
+        var steps: [String] = []
+        XCTAssertNil(FeatureRuntime.prepareRelaunch(
+            blockedReason: idle, startHelper: {
+                steps.append("helper")
+                return true
+            }, beforeTermination: { steps.append("settings") }))
+        XCTAssertEqual(steps, ["helper", "settings"])
+    }
+
     func testHoverFocusChecksCurrentPreferenceBeforeRaise() throws {
         let domain = "Anchor.hover-focus-test." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))

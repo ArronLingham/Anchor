@@ -73,6 +73,12 @@ enum SettingsBackup {
     /// Clears the exportable keys (unset ones fall back to their registered
     /// defaults), writes the file's values and relaunches.
     static func applyAndRelaunch(settings: [String: Any]) {
+        FeatureRuntime.shared.relaunchApp {
+            apply(settings: settings)
+        }
+    }
+
+    private static func apply(settings: [String: Any]) {
         ScratchpadService.shared.prepareForSettingsRestore()
         let defaults = UtilityPreferences.standard
         let localRecorderPresets = defaults.data(forKey: DefaultsKey.recorderEditorPresets)
@@ -116,6 +122,5 @@ enum SettingsBackup {
                 restored: defaults.stringArray(forKey: DefaultsKey.windowLayoutIgnoredApps) ?? [],
                 carried: windowLayoutPaths), forKey: DefaultsKey.windowLayoutIgnoredApps)
         }
-        FeatureRuntime.shared.relaunchApp()
     }
 }
