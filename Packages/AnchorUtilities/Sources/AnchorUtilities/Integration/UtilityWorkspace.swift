@@ -489,6 +489,7 @@ public final class UtilityWorkspace: ObservableObject {
         if AppFeature.soundOutputSwitcher.isAvailable { SoundOutputSwitcher.shared.stop() }
         if AppFeature.scratchpad.isAvailable { ScratchpadService.shared.suspend() }
         ClipboardHistoryService.existing?.flushBeforeTermination()
+        if !SelfUninstall.isUninstalling { ShelfService.existing?.flushForTermination() }
         if AppFeature.keepAwake.isAvailable { KeepAwakeManager.shared.deactivate(reason: .quit) }
         FanControlService.restoreBeforeTerminationIfNeeded()
         SystemShortcutTakeover.restoreAll()

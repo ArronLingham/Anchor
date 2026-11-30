@@ -277,6 +277,13 @@ final class ShelfService: ObservableObject {
                                                     qos: .utility)
 
     private var persistScheduled = false
+    /// Accepted edits that have not yet reached the persistence queue.
+    private var persistenceRevision: UInt64 = 0
+    private var persistedRevision: UInt64 = 0
+    private var terminationFlushStarted = false
+    /// A partially readable or unreadable store may still own payload files
+    /// represented by entries this build cannot decode.
+    private var restoreStorageWritable = true
     /// Gates persistence until the restore has landed, so an early mutation
     /// cannot overwrite the saved shelf with a partial list.
     private var restoreCompleted = false
@@ -2067,6 +2074,7 @@ final class ShelfService: ObservableObject {
     }
 
     private func retireOwnedPayloads(in removed: [Item]) {
+        guard restoreStorageWritable else { return }
         let urls = removed.flatMap { ownedPayloadURLs(in: $0) }
         guard !urls.isEmpty else { return }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .seconds(10 * 60)) {
@@ -2277,22 +2285,56 @@ final class ShelfService: ObservableObject {
     /// until the restore lands so an early mutation cannot overwrite the saved
     /// shelf with a partial list.
     private func schedulePersist() {
-        guard restoreCompleted, !persistScheduled else { return }
+        guard !terminationFlushStarted else { return }
+        persistenceRevision &+= 1
+        guard restoreCompleted, restoreStorageWritable, !persistScheduled else { return }
         persistScheduled = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.persistScheduled = false
+            guard !self.terminationFlushStarted else { return }
             self.persistItems()
         }
     }
 
     private func persistItems() {
+        let revision = persistenceRevision
         let pinned = pinnedIDs
         let persisted = items.map { Self.persistedItem(from: $0, pinnedIDs: pinned) }
         Self.persistQueue.async {
             guard let data = try? JSONEncoder().encode(persisted) else { return }
             UtilityPreferences.standard.set(data, forKey: DefaultsKey.shelfItems)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.persistenceRevision == revision else { return }
+                self.persistedRevision = revision
+            }
         }
+    }
+
+    /// Flushes accepted edits at the normal application exit boundary. Call
+    /// only on the main thread and only through `existing`, so termination
+    /// never instantiates Shelf just to save it. Promise senders are external
+    /// processes: cancel their deliveries and do not wait for them.
+    func flushForTermination() {
+        dispatchPrecondition(condition: .onQueue(.main))
+        terminationFlushStarted = true
+        cancelPendingPromiseDeliveries()
+        Self.persistQueue.sync {}
+        guard persistenceRevision != persistedRevision else { return }
+
+        let preferences = UtilityPreferences.standard
+        let currentData = preferences.data(forKey: DefaultsKey.shelfItems)
+        guard restoreStorageWritable else { return }
+
+        let pinned = pinnedIDs
+        let live = items.map { Self.persistedItem(from: $0, pinnedIDs: pinned) }
+        // The helper keeps unreadable and partial stores intact when restore
+        // has not completed, without invoking AppKit or touching user files.
+        guard let data = ShelfPersistenceSupport.terminationData(
+            existingData: currentData, liveItems: live, restoreCompleted: restoreCompleted
+        ) else { return }
+        preferences.set(data, forKey: DefaultsKey.shelfItems)
+        persistedRevision = persistenceRevision
     }
 
     /// Restores the saved shelf off the main thread (file checks and image
@@ -2333,9 +2375,15 @@ final class ShelfService: ObservableObject {
                 break
             }
             DispatchQueue.main.async {
+                guard !self.terminationFlushStarted else { return }
                 let restored = sanitized.compactMap { self.restoredItem(from: $0) }
                 let liveItemCount = self.itemCount
                 self.restoreCompleted = true
+                if case .items = store {
+                    self.restoreStorageWritable = true
+                } else {
+                    self.restoreStorageWritable = false
+                }
                 if !restored.isEmpty {
                     var remaining = max(0, ShelfPersistenceSupport.maxLeaves - self.itemCount)
                     let keptRestored = restored.filter { item in

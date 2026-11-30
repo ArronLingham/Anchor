@@ -758,6 +758,24 @@ enum ShelfPersistenceSupport {
     static let maxTextLength = 200_000
     static let maxDepth = 4
 
+    /// Builds the termination snapshot without constructing AppKit Items.
+    /// While restore is pending, preserve the complete stored list and put
+    /// accepted live items first; a partial or unreadable blob is never rewritten.
+    static func terminationData(existingData: Data?, liveItems: [ShelfPersistedItem],
+                                restoreCompleted: Bool) -> Data? {
+        let items: [ShelfPersistedItem]
+        if restoreCompleted {
+            items = liveItems
+        } else {
+            guard case let .items(existing) = load(existingData) else { return nil }
+            let liveIDs = Set(liveItems.map(\.id))
+            // Accepted live items have the same precedence as restore's
+            // in-memory merge, which reserves capacity for them first.
+            items = liveItems + existing.filter { !liveIDs.contains($0.id) }
+        }
+        return try? JSONEncoder().encode(items)
+    }
+
     /// The only way into the saved shelf. Callers get a case they have to
     /// answer for, so "the blob did not decode" cannot quietly become "the
     /// shelf is empty" the way decoding the array outright does. Entries are
