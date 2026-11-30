@@ -77,11 +77,93 @@ private final class BoundedExitStatus: @unchecked Sendable {
     var raw: Int32 = 0
 }
 
-enum BoundedProcessRunner {
+/// Defers waitpid until the caller has finished signalling a session group,
+/// then lets the process source reap asynchronously if SIGKILL takes time.
+private final class BoundedSessionChild: @unchecked Sendable {
+    private let lock = NSLock()
+    private let pid: pid_t
+    private var source: DispatchSourceProcess?
+    private var exitObserved = false
+    private var reapRequested = false
+    private var reapClaimed = false
+    private var rawStatus: Int32?
+    private let exited = DispatchSemaphore(value: 0)
+    private let reaped = DispatchSemaphore(value: 0)
+
+    init(pid: pid_t, queue: DispatchQueue) {
+        self.pid = pid
+        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
+        self.source = source
+        source.setEventHandler { [self] in noteExit() }
+        source.resume()
+    }
+
+    func waitForExit(until deadline: DispatchTime) -> Bool {
+        exited.wait(timeout: deadline) == .success
+    }
+
+    func requestReap() {
+        lock.lock()
+        reapRequested = true
+        let shouldReap = claimReapIfReady()
+        lock.unlock()
+        if shouldReap { reap() }
+    }
+
+    func waitForStatus(until deadline: DispatchTime) -> Int32? {
+        guard reaped.wait(timeout: deadline) == .success else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        return rawStatus
+    }
+
+    private func noteExit() {
+        lock.lock()
+        let firstObservation = !exitObserved
+        exitObserved = true
+        let shouldReap = claimReapIfReady()
+        lock.unlock()
+        if firstObservation { exited.signal() }
+        if shouldReap { reap() }
+    }
+
+    /// Called only with the lock held, so exactly one side wins the
+    /// exit-observed / reap-requested race.
+    private func claimReapIfReady() -> Bool {
+        guard exitObserved, reapRequested, !reapClaimed else { return false }
+        reapClaimed = true
+        return true
+    }
+
+    private func reap() {
+        var status: Int32 = 0
+        var waited: pid_t
+        repeat { waited = waitpid(pid, &status, 0) } while waited == -1 && errno == EINTR
+
+        lock.lock()
+        rawStatus = waited == pid ? status : nil
+        let source = self.source
+        self.source = nil
+        lock.unlock()
+
+        source?.setEventHandler {}
+        source?.cancel()
+        reaped.signal()
+    }
+}
+
+public enum BoundedProcessRunner {
     struct Result {
         let status: Int32
         let output: Data
         let timedOut: Bool
+    }
+
+    public struct SeparatedResult {
+        public let status: Int32
+        public let standardOutput: Data
+        public let standardError: Data
+        public let timedOut: Bool
     }
 
     static func run(_ path: String,
@@ -160,6 +242,102 @@ enum BoundedProcessRunner {
         }
     }
 
+    /// Runs a command in its own session while retaining bounded stdout and
+    /// stderr separately. A timeout signals the whole process group and keeps
+    /// the session leader unreaped until after escalation, so its PID cannot
+    /// be reused while the group is being signalled.
+    public static func runSeparatedInNewSession(_ path: String,
+                                                _ arguments: [String],
+                                                timeout: TimeInterval,
+                                                maxOutputBytes: Int,
+                                                environment: [String: String]? = nil) -> SeparatedResult {
+        let output = BoundedProcessOutput(limit: maxOutputBytes)
+        let errorOutput = BoundedProcessOutput(limit: maxOutputBytes)
+        let outputPipe = Pipe()
+        let errorPipe = Pipe()
+        let outputReader = outputPipe.fileHandleForReading
+        let errorReader = errorPipe.fileHandleForReading
+        let outputDrained = DispatchSemaphore(value: 0)
+        let errorDrained = DispatchSemaphore(value: 0)
+        outputReader.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+                outputDrained.signal()
+            } else { output.append(chunk) }
+        }
+        errorReader.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+                errorDrained.signal()
+            } else { errorOutput.append(chunk) }
+        }
+
+        let pid: pid_t
+        do {
+            pid = try spawnInNewSession(path, arguments, environment: environment,
+                                        output: outputPipe.fileHandleForWriting.fileDescriptor,
+                                        standardError: errorPipe.fileHandleForWriting.fileDescriptor)
+        } catch {
+            outputReader.readabilityHandler = nil
+            errorReader.readabilityHandler = nil
+            try? outputReader.close()
+            try? errorReader.close()
+            try? outputPipe.fileHandleForWriting.close()
+            try? errorPipe.fileHandleForWriting.close()
+            errorOutput.append(Data(error.localizedDescription.utf8))
+            return SeparatedResult(status: -1, standardOutput: output.value(),
+                                   standardError: errorOutput.value(), timedOut: false)
+        }
+        // The parent must not keep either pipe's write end open, or EOF can
+        // never arrive after the child and its descendants exit.
+        try? outputPipe.fileHandleForWriting.close()
+        try? errorPipe.fileHandleForWriting.close()
+
+        let child = BoundedSessionChild(pid: pid, queue: exitQueue)
+
+        let didFinish = child.waitForExit(until: .now() + max(0, timeout))
+        let timedOut = !didFinish
+        if timedOut {
+            // The child is a session leader and process-group leader. Signal
+            // descendants together with it, not just the direct executable.
+            _ = kill(-pid, SIGTERM)
+            // Keep the leader unreaped during the full grace period. The
+            // leader may exit promptly while a descendant ignores TERM.
+            Thread.sleep(forTimeInterval: 0.5)
+            // Escalate even if the leader exited: a TERM-ignoring descendant
+            // may still be running in the group.
+            _ = kill(-pid, SIGKILL)
+        }
+
+        // Request reaping only after timeout signals have been sent. Until
+        // then the unreaped leader pins its PID, preventing PGID reuse. If a
+        // SIGKILLed process exits late, its source reaps it asynchronously.
+        child.requestReap()
+        let rawStatus = timedOut ? nil : child.waitForStatus(until: .now() + 0.5)
+
+        // Descendants can inherit either stream after the leader exits. Do not
+        // let inherited descriptors turn command completion into an unbounded
+        // wait; output has already been drained asynchronously and is capped.
+        let drainDeadline = DispatchTime.now() + .milliseconds(200)
+        _ = outputDrained.wait(timeout: drainDeadline)
+        _ = errorDrained.wait(timeout: drainDeadline)
+        outputReader.readabilityHandler = nil
+        errorReader.readabilityHandler = nil
+        try? outputReader.close()
+        try? errorReader.close()
+
+        let status = rawStatus.map { raw -> Int32 in
+            let signal = raw & 0x7f
+            return signal == 0 ? (raw >> 8) & 0xff : signal
+        } ?? -1
+        return SeparatedResult(status: timedOut ? -1 : status,
+                               standardOutput: output.value(),
+                               standardError: errorOutput.value(),
+                               timedOut: timedOut)
+    }
+
     private static let exitQueue = DispatchQueue(label: "BoundedProcessRunner.exit")
 
     private static func collect(from pipe: Pipe,
@@ -218,7 +396,8 @@ enum BoundedProcessRunner {
     private static func spawnInNewSession(_ path: String,
                                           _ arguments: [String],
                                           environment: [String: String]?,
-                                          output: Int32) throws -> pid_t {
+                                          output: Int32,
+                                          standardError: Int32? = nil) throws -> pid_t {
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }
@@ -238,7 +417,7 @@ enum BoundedProcessRunner {
         defer { posix_spawn_file_actions_destroy(&actions) }
         posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO)
-        posix_spawn_file_actions_adddup2(&actions, output, STDERR_FILENO)
+        posix_spawn_file_actions_adddup2(&actions, standardError ?? output, STDERR_FILENO)
 
         let argv = ([path] + arguments).map { strdup($0) } + [nil]
         defer { argv.forEach { free($0) } }
