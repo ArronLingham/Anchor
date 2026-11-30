@@ -28,11 +28,11 @@ class AppleScriptHelper {
     class func execute(_ scriptText: String, whileAllowed: @escaping @Sendable () -> Bool = { true }) async throws -> NSAppleEventDescriptor? {
         try await withCheckedThrowingContinuation { continuation in
             Task.detached(priority: .userInitiated) {
+                let script = NSAppleScript(source: scriptText)
                 guard whileAllowed() else {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                let script = NSAppleScript(source: scriptText)
                 var error: NSDictionary?
                 if let descriptor = script?.executeAndReturnError(&error) {
                     continuation.resume(returning: descriptor)

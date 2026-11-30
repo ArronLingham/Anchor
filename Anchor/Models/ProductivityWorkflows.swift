@@ -94,9 +94,11 @@ final class DailyCommitRunGate {
     }
 }
 
-final class AppleNotesSyncGeneration {
+final class AppleNotesSyncGate: @unchecked Sendable {
     private let lock = NSLock()
     private var current = UUID()
+    private var activeWrites: Set<UUID> = []
+    private var terminationReservation: UUID?
 
     func capture() -> UUID {
         lock.lock(); defer { lock.unlock() }
@@ -109,8 +111,33 @@ final class AppleNotesSyncGeneration {
     }
 
     func accepts(_ ticket: UUID) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return current == ticket
+        lock.withLock { current == ticket && terminationReservation == nil }
+    }
+
+    func beginWrite(_ write: UUID, for ticket: UUID) -> Bool {
+        lock.withLock {
+            guard current == ticket, terminationReservation == nil else { return false }
+            return activeWrites.insert(write).inserted
+        }
+    }
+
+    func endWrite(_ write: UUID) {
+        lock.withLock { _ = activeWrites.remove(write) }
+    }
+
+    func reserveTermination() -> UUID? {
+        lock.withLock {
+            guard activeWrites.isEmpty, terminationReservation == nil else { return nil }
+            let reservation = UUID()
+            terminationReservation = reservation
+            return reservation
+        }
+    }
+
+    func cancelTermination(_ reservation: UUID) {
+        lock.withLock {
+            if terminationReservation == reservation { terminationReservation = nil }
+        }
     }
 }
 

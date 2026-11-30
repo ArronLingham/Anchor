@@ -94,7 +94,18 @@ final class UtilityIntegration: ObservableObject {
         workspace.onMicrophoneMuteChange = { muted in
             MainActor.assumeIsolated { AudioDeviceToolsManager.shared.updateGlobalMicrophoneMute(muted) }
         }
-        workspace.onReserveHostTermination = GitCommitManager.reserveTermination
+        workspace.onReserveHostTermination = {
+            let dailyCommit = GitCommitManager.reserveTermination()
+            guard case .ready(let releaseDailyCommit) = dailyCommit else { return dailyCommit }
+            guard let notes = AppleNotesSyncManager.reserveTermination() else {
+                releaseDailyCommit()
+                return .blocked("Wait for Apple Notes to finish saving before closing Anchor.")
+            }
+            return .ready {
+                AppleNotesSyncManager.cancelTermination(notes)
+                releaseDailyCommit()
+            }
+        }
         subscription = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification,
                                                            object: UserDefaults.standard)
             .receive(on: DispatchQueue.main)

@@ -23,9 +23,12 @@ extension Defaults.Key where Value == Date? {
 
 @MainActor
 enum AppleScriptHelper {
+    static var beforeAdmission: ((String) -> Void)?
     static var handler: ((String) async throws -> NSAppleEventDescriptor?)!
-    static func execute(_ script: String) async throws -> NSAppleEventDescriptor? {
-        try await handler(script)
+    static func execute(_ script: String, whileAllowed: @escaping @Sendable () -> Bool) async throws -> NSAppleEventDescriptor? {
+        beforeAdmission?(script)
+        guard whileAllowed() else { throw CancellationError() }
+        return try await handler(script)
     }
 }
 
@@ -178,6 +181,66 @@ struct AppleNotesSyncLifecycleTests {
         check(Defaults[.savedNotes].first?.pendingAppleNotesEdit == true, "edit during creation stays marked as unsent")
         check(Defaults[.savedNotes].first?.content == "edited during creation", "edit during creation survives")
 
+        let manager = AppleNotesSyncManager.shared
+        Defaults[.savedNotes] = [note]
+        scripts = []
+        AppleScriptHelper.handler = { script in
+            scripts.append(script)
+            return NSAppleEventDescriptor(string: "")
+        }
+        AppleScriptHelper.beforeAdmission = { _ in
+            Defaults[.enableAppleNotesSync] = false
+            Defaults[.enableAppleNotesSync] = true
+        }
+        _ = await manager.pushNote(note)
+        await manager.deleteRemoteNote(appleNotesId: "queued-delete")
+        _ = await manager.sync(localNotes: [note])
+        AppleScriptHelper.beforeAdmission = nil
+        check(scripts.isEmpty, "disable and re-enable between dispatch and admission rejects folder, delete and fetch scripts")
+        check(manager.lastError == nil, "retiring a sync is not a script error")
+        check(Defaults[.savedNotes] == [note], "retired scripts leave the note unchanged")
+
+        scripts = []
+        var pendingQuit: UUID?
+        AppleScriptHelper.beforeAdmission = { script in
+            if script.contains("delete item 1 of matches") {
+                pendingQuit = AppleNotesSyncManager.reserveTermination()
+            }
+        }
+        await manager.deleteRemoteNote(appleNotesId: "closing-delete")
+        AppleScriptHelper.beforeAdmission = nil
+        check(pendingQuit != nil && scripts.isEmpty, "a quit reservation blocks a previously queued delete at script admission")
+        if let pendingQuit { AppleNotesSyncManager.cancelTermination(pendingQuit) }
+
+        var rejectedQuit = false
+        var readAllowedQuit = false
+        AppleScriptHelper.handler = { script in
+            if script.contains("plaintext of n"), let reservation = AppleNotesSyncManager.reserveTermination() {
+                readAllowedQuit = true
+                AppleNotesSyncManager.cancelTermination(reservation)
+            }
+            if script.contains("make new note at folder") {
+                if let reservation = AppleNotesSyncManager.reserveTermination() {
+                    AppleNotesSyncManager.cancelTermination(reservation)
+                } else {
+                    rejectedQuit = true
+                }
+                Defaults[.enableNotes] = false
+                return NSAppleEventDescriptor(string: "admitted-note")
+            }
+            return NSAppleEventDescriptor(string: "")
+        }
+        _ = await manager.sync(localNotes: [note])
+        check(readAllowedQuit, "a read-only Notes fetch does not block quit")
+        check(rejectedQuit, "an admitted Notes write blocks quit")
+        check(Defaults[.savedNotes].first?.appleNotesId == "admitted-note", "an admitted write records its remote link before releasing quit")
+        if let reservation = AppleNotesSyncManager.reserveTermination() {
+            AppleNotesSyncManager.cancelTermination(reservation)
+        } else {
+            check(false, "a completed Notes write releases quit")
+        }
+
+        Defaults[.enableNotes] = true
         Defaults[.savedNotes] = []
         AppleScriptHelper.handler = { _ in NSAppleEventDescriptor(string: "") }
         let completed = await AppleNotesSyncManager.shared.sync(localNotes: [])

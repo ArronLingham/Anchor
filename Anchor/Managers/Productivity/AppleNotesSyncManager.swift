@@ -75,29 +75,33 @@ final class AppleNotesSyncManager: ObservableObject {
     private static let atollTagPattern = #"<!--atoll:id=([0-9A-Fa-f-]{36})-->"#
 
     private var syncTask: Task<Void, Never>?
-    private let generation = AppleNotesSyncGeneration()
+    nonisolated private static let gate = AppleNotesSyncGate()
     private var notesObserver: (any Defaults.Observation)?
     private var syncObserver: (any Defaults.Observation)?
 
     private init() {
-        let generation = generation
-        notesObserver = Defaults.observe(.enableNotes, options: []) { _ in generation.invalidate() }
-        syncObserver = Defaults.observe(.enableAppleNotesSync, options: []) { _ in generation.invalidate() }
+        let gate = Self.gate
+        notesObserver = Defaults.observe(.enableNotes, options: []) { _ in gate.invalidate() }
+        syncObserver = Defaults.observe(.enableAppleNotesSync, options: []) { _ in gate.invalidate() }
     }
 
-    static var permitsNewWork: Bool {
+    nonisolated static var permitsNewWork: Bool {
         AppleNotesSyncPolicy.permitsNewWork(notesEnabled: Defaults[.enableNotes],
                                             syncEnabled: Defaults[.enableAppleNotesSync])
     }
 
+    nonisolated static func reserveTermination() -> UUID? { gate.reserveTermination() }
+
+    nonisolated static func cancelTermination(_ reservation: UUID) { gate.cancelTermination(reservation) }
+
     func captureSession() -> UUID? {
         guard Self.permitsNewWork else { return nil }
-        let ticket = generation.capture()
+        let ticket = Self.gate.capture()
         return acceptsSession(ticket) ? ticket : nil
     }
 
     func acceptsSession(_ ticket: UUID) -> Bool {
-        Self.permitsNewWork && generation.accepts(ticket)
+        Self.permitsNewWork && Self.gate.accepts(ticket)
     }
 
     private func checkSyncAllowed(_ ticket: UUID) throws {
@@ -139,7 +143,7 @@ final class AppleNotesSyncManager: ObservableObject {
         defer { isSyncing = false }
 
         do {
-            let remoteNotes = try await fetchRemoteNotes()
+            let remoteNotes = try await fetchRemoteNotes(ticket: ticket)
             try checkSyncAllowed(ticket)
             var merged = try await merge(localNotes: localNotes, remoteNotes: remoteNotes, ticket: ticket)
             merged = try await pushUnlinkedLocalNotes(merged, ticket: ticket)
@@ -149,7 +153,7 @@ final class AppleNotesSyncManager: ObservableObject {
         } catch is CancellationError {
             return nil
         } catch {
-            lastError = error.localizedDescription
+            if acceptsSession(ticket) { lastError = error.localizedDescription }
             return nil
         }
     }
@@ -162,7 +166,6 @@ final class AppleNotesSyncManager: ObservableObject {
                 return note
             } else {
                 let newId = try await createRemoteNote(note, ticket: ticket)
-                rememberRemoteID(newId, for: note)
                 var updated = note
                 updated.appleNotesId = newId
                 return updated
@@ -170,7 +173,7 @@ final class AppleNotesSyncManager: ObservableObject {
         } catch is CancellationError {
             return nil
         } catch {
-            lastError = error.localizedDescription
+            if acceptsSession(ticket) { lastError = error.localizedDescription }
             return nil
         }
     }
@@ -179,9 +182,11 @@ final class AppleNotesSyncManager: ObservableObject {
         guard let ticket = session ?? captureSession(), acceptsSession(ticket) else { return }
 
         do {
-            try await deleteRemoteNote(id: appleNotesId)
+            try await deleteRemoteNote(id: appleNotesId, ticket: ticket)
+        } catch is CancellationError {
+            return
         } catch {
-            lastError = error.localizedDescription
+            if acceptsSession(ticket) { lastError = error.localizedDescription }
         }
     }
 
@@ -251,7 +256,6 @@ final class AppleNotesSyncManager: ObservableObject {
             try checkSyncAllowed(ticket)
             guard isCurrentLocalNote(updated[index]) else { continue }
             let newId = try await createRemoteNote(updated[index], ticket: ticket)
-            rememberRemoteID(newId, for: updated[index])
             updated[index].appleNotesId = newId
         }
         return updated
@@ -272,7 +276,7 @@ final class AppleNotesSyncManager: ObservableObject {
 
     // MARK: - AppleScript bridge
 
-    private func fetchRemoteNotes() async throws -> [RemoteAppleNote] {
+    private func fetchRemoteNotes(ticket: UUID) async throws -> [RemoteAppleNote] {
         let script = """
         set fieldSep to "\(Self.fieldSeparator)"
         set recordSep to "\(Self.recordSeparator)"
@@ -318,8 +322,10 @@ final class AppleNotesSyncManager: ObservableObject {
         end extractAtollId
         """
 
-        let output = try await runScriptReturningString(script)
-        return parseRemoteNotes(output)
+        return try await executeScript(script, ticket: ticket) {
+            try checkSyncAllowed(ticket)
+            return try parseRemoteNotes(scriptString($0))
+        }
     }
 
     private func parseRemoteNotes(_ payload: String) -> [RemoteAppleNote] {
@@ -369,7 +375,7 @@ final class AppleNotesSyncManager: ObservableObject {
     }
 
     private func createRemoteNote(_ note: NoteItem, ticket: UUID) async throws -> String {
-        try await ensureSyncFolderExists()
+        try await ensureSyncFolderExists(ticket: ticket)
         try checkSyncAllowed(ticket)
         guard isCurrentLocalNote(note) else { throw CancellationError() }
 
@@ -383,7 +389,11 @@ final class AppleNotesSyncManager: ObservableObject {
         end tell
         """
 
-        return try await runScriptReturningString(script)
+        return try await executeScript(script, ticket: ticket, writes: true) {
+            let remoteID = try scriptString($0)
+            rememberRemoteID(remoteID, for: note)
+            return remoteID
+        }
     }
 
     private func updateRemoteNote(id: String, note: NoteItem) async throws {
@@ -395,7 +405,7 @@ final class AppleNotesSyncManager: ObservableObject {
         throw AppleNotesSyncError.remoteContentRequiresProtection
     }
 
-    private func deleteRemoteNote(id: String) async throws {
+    private func deleteRemoteNote(id: String, ticket: UUID) async throws {
         let escapedId = appleScriptEscape(id)
         let script = """
         tell application "Notes"
@@ -405,10 +415,10 @@ final class AppleNotesSyncManager: ObservableObject {
             end if
         end tell
         """
-        try await runScriptVoid(script)
+        try await executeScript(script, ticket: ticket, writes: true) { _ in }
     }
 
-    private func ensureSyncFolderExists() async throws {
+    private func ensureSyncFolderExists(ticket: UUID) async throws {
         let script = """
         tell application "Notes"
             try
@@ -418,7 +428,7 @@ final class AppleNotesSyncManager: ObservableObject {
             end try
         end tell
         """
-        try await runScriptVoid(script)
+        try await executeScript(script, ticket: ticket, writes: true) { _ in }
     }
 
     private func htmlBody(for note: NoteItem) -> String {
@@ -448,30 +458,41 @@ final class AppleNotesSyncManager: ObservableObject {
             .replacingOccurrences(of: "\r", with: "\\n")
     }
 
-    private func runScriptReturningString(_ script: String) async throws -> String {
-        let descriptor = try await executeScript(script)
+    private func scriptString(_ descriptor: NSAppleEventDescriptor) throws -> String {
         guard let value = descriptor.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) else {
             throw AppleNotesSyncError.scriptFailed(String(localized: "Notes returned an empty response."))
         }
         return value
     }
 
-    private func runScriptVoid(_ script: String) async throws {
-        _ = try await executeScript(script)
-    }
-
-    private func executeScript(_ script: String) async throws -> NSAppleEventDescriptor {
+    private func executeScript<Result>(_ script: String, ticket: UUID, writes: Bool = false,
+                                      result: (NSAppleEventDescriptor) throws -> Result) async throws -> Result {
+        try checkSyncAllowed(ticket)
+        let write = writes ? UUID() : nil
+        let gate = Self.gate
+        // Keep an admitted write protected through its main-actor result,
+        // including saving the remote link after a successful creation.
+        defer { if let write { gate.endWrite(write) } }
+        let response: NSAppleEventDescriptor?
         do {
-            guard let descriptor = try await AppleScriptHelper.execute(script) else {
-                throw AppleNotesSyncError.scriptFailed(String(localized: "Notes script returned no result."))
-            }
-            return descriptor
-        } catch let error as NSError {
+            response = try await AppleScriptHelper.execute(script, whileAllowed: {
+                guard Self.permitsNewWork else { return false }
+                if let write { return gate.beginWrite(write, for: ticket) }
+                return gate.accepts(ticket)
+            })
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            let error = error as NSError
             if error.domain == "AppleScriptError", (error.userInfo["NSAppleScriptErrorNumber"] as? Int) == -1743 {
                 throw AppleNotesSyncError.automationDenied
             }
             let message = (error.userInfo["NSAppleScriptErrorMessage"] as? String) ?? error.localizedDescription
             throw AppleNotesSyncError.scriptFailed(message)
         }
+        guard let response else {
+            throw AppleNotesSyncError.scriptFailed(String(localized: "Notes script returned no result."))
+        }
+        return try result(response)
     }
 }
