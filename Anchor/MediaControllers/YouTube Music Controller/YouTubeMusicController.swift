@@ -51,6 +51,9 @@ final class YouTubeMusicController: MediaControllerProtocol {
     private var updateTimer: Timer?
     private var appStateObserver: Task<Void, Never>?
     private var reconnectDelay: TimeInterval = 1.0
+    private let retirementLock = NSLock()
+    private var retired = false
+    private var startupTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     
     // MARK: - Initialization
@@ -61,19 +64,35 @@ final class YouTubeMusicController: MediaControllerProtocol {
         
         setupAppStateObserver()
         
-        Task { [weak self] in
+        startupTask = Task { [weak self] in
             await self?.initializeIfAppActive()
         }
     }
 
-    deinit {
-        updateTimer?.invalidate()
+    deinit { stopMonitoring() }
+
+    private var acceptsWork: Bool {
+        !Task.isCancelled && retirementLock.withLock { !retired }
+    }
+
+    func stopMonitoring() {
+        let shouldStop = retirementLock.withLock {
+            guard !retired else { return false }
+            retired = true
+            return true
+        }
+        guard shouldStop else { return }
+        startupTask?.cancel()
+        stopPeriodicUpdates()
         appStateObserver?.cancel()
         reconnectTask?.cancel()
         artworkFetchTask?.cancel()
-        if let client = webSocketClient { Task { await client.disconnect() } }
+        if let client = webSocketClient {
+            webSocketClient = nil
+            Task { await client.disconnect() }
+        }
     }
-    
+
     // MARK: - MediaControllerProtocol Implementation
     func play() async { await sendCommand(endpoint: "/play", method: "POST") }
     
@@ -105,6 +124,7 @@ final class YouTubeMusicController: MediaControllerProtocol {
     }
     
     func updatePlaybackInfo() async {
+        guard acceptsWork else { return }
         guard isActive() else {
             resetPlaybackState()
             return
@@ -112,7 +132,9 @@ final class YouTubeMusicController: MediaControllerProtocol {
         
         do {
             let token = try await authManager.authenticate()
+            guard acceptsWork else { return }
             let response = try await httpClient.getPlaybackInfo(token: token)
+            guard acceptsWork else { return }
             await updatePlaybackState(with: response)
         } catch YouTubeMusicError.authenticationRequired {
             await authManager.invalidateToken()
@@ -158,7 +180,7 @@ final class YouTubeMusicController: MediaControllerProtocol {
     }
     
     private func handleAppTerminated(_ notification: Notification) async {
-        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+        guard acceptsWork, let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               app.bundleIdentifier == configuration.bundleIdentifier else {
             return
         }
@@ -178,10 +200,11 @@ final class YouTubeMusicController: MediaControllerProtocol {
     }
     
     private func initializeIfAppActive() async {
-        guard isActive() else { return }
+        guard acceptsWork, isActive() else { return }
         
         do {
             let token = try await authManager.authenticate()
+            guard acceptsWork else { return }
             await setupWebSocketIfPossible(token: token)
             await startPeriodicUpdates()
             await updatePlaybackInfo()
@@ -202,6 +225,7 @@ final class YouTubeMusicController: MediaControllerProtocol {
             await existingClient.disconnect()
         }
         
+        guard acceptsWork else { return }
         let client = YouTubeMusicWebSocketClient(
             onMessage: { [weak self] data in
                 await self?.handleWebSocketMessage(data)
@@ -213,7 +237,12 @@ final class YouTubeMusicController: MediaControllerProtocol {
         
         do {
             try await client.connect(to: wsURL, with: token)
-            webSocketClient = client
+            let installed = retirementLock.withLock {
+                guard !retired, !Task.isCancelled else { return false }
+                webSocketClient = client
+                return true
+            }
+            guard installed else { await client.disconnect(); return }
             stopPeriodicUpdates() // WebSocket will provide real-time updates
             // Do NOT reset reconnectDelay here - wait for authenticated message
         } catch {
@@ -223,6 +252,7 @@ final class YouTubeMusicController: MediaControllerProtocol {
     }
     
     private func handleWebSocketMessage(_ data: Data) async {
+        guard acceptsWork else { return }
         guard let message = WebSocketMessage(from: data) else {
             if let response = try? JSONDecoder().decode(PlaybackResponse.self, from: data) {
                 await updatePlaybackState(with: response)
@@ -283,6 +313,7 @@ final class YouTubeMusicController: MediaControllerProtocol {
     }
     
     private func handleWebSocketDisconnect(closeCode: URLSessionWebSocketTask.CloseCode?, closeReason: Data?) async {
+        guard acceptsWork else { return }
         // Check if this was an auth failure (close code 1008)
         let wasAuthFailure = closeCode?.rawValue == 1008
         
@@ -299,7 +330,7 @@ final class YouTubeMusicController: MediaControllerProtocol {
     }
     
     private func scheduleReconnect() async {
-        guard reconnectTask == nil, isActive() else { return }
+        guard acceptsWork, reconnectTask == nil, isActive() else { return }
         let delay = reconnectDelay
         reconnectDelay = min(reconnectDelay * 2, configuration.reconnectDelay.upperBound)
         // One cancellable retry instead of an async recursion retaining every
@@ -314,7 +345,7 @@ final class YouTubeMusicController: MediaControllerProtocol {
     }
     
     private func startPeriodicUpdates() async {
-        guard isActive() && webSocketClient == nil else { return }
+        guard acceptsWork, isActive(), webSocketClient == nil else { return }
         
         stopPeriodicUpdates()
         
@@ -347,15 +378,17 @@ final class YouTubeMusicController: MediaControllerProtocol {
         body: (any Codable & Sendable)? = nil,
         refresh: Bool = true
     ) async {
+        guard acceptsWork else { return }
         do {
             let token = try await authManager.authenticate()
-            
+            guard acceptsWork else { return }
             let data = try await httpClient.sendCommand(
                 endpoint: endpoint,
                 method: method,
                 body: body,
                 token: token
             )
+            guard acceptsWork else { return }
             // Lightweight endpoint-specific parsing
             if endpoint == "/shuffle" {
                 if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let shuffleState = json["state"] as? Bool {

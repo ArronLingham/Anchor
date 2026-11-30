@@ -677,7 +677,7 @@ class MusicManager: ObservableObject {
         playbackStartup = nil
         playbackObservers.removeAll()
         controllerCancellables.removeAll()
-        activeController = nil
+        releaseActiveController()
         isPearDesktopAutoSwitched = false
         cancelArtworkRequest()
         currentArtworkRequest = nil
@@ -774,6 +774,11 @@ class MusicManager: ObservableObject {
         transitionWorkItem?.cancel()
 
         // Release active controller
+        releaseActiveController()
+    }
+
+    private func releaseActiveController() {
+        (activeController as? YouTubeMusicController)?.stopMonitoring()
         activeController = nil
     }
 
@@ -787,7 +792,7 @@ class MusicManager: ObservableObject {
             suppliedArtworkURL = nil
             if videoArtworkURL != nil { videoArtworkURL = nil }
             controllerCancellables.removeAll()
-            activeController = nil
+            releaseActiveController()
         }
 
         let newController: (any MediaControllerProtocol)?

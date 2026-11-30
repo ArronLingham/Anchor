@@ -7,16 +7,40 @@ import Foundation
 enum YouTubeMusicError: Error { case authenticationRequired }
 enum ProbeError: Error { case offline }
 final class YouTubeMusicHTTPClient {
+    static var reads = 0
     static var response = PlaybackResponse(isPaused: true, title: "Test", artist: "Artist", album: nil,
         elapsedSeconds: 0, songDuration: 100, imageSrc: nil, repeatMode: nil, isShuffled: nil)
     init(baseURL: String) {}
-    func getPlaybackInfo(token: String) async throws -> PlaybackResponse { Self.response }
+    func getPlaybackInfo(token: String) async throws -> PlaybackResponse {
+        Self.reads += 1
+        return Self.response
+    }
     func sendCommand(endpoint: String, method: String, body: (any Codable & Sendable)?, token: String) async throws -> Data { Data() }
+}
+actor AuthBarrier {
+    static let shared = AuthBarrier()
+    private var pending: CheckedContinuation<String, Never>?
+    var isWaiting: Bool { pending != nil }
+
+    func wait() async -> String {
+        await withCheckedContinuation { pending = $0 }
+    }
+
+    func release() {
+        let continuation = pending
+        pending = nil
+        continuation?.resume(returning: "test")
+    }
 }
 final class YouTubeMusicAuthManager {
     static var fails = false
+    static var holdsAuthentication = false
     init(httpClient: YouTubeMusicHTTPClient) {}
-    func authenticate() async throws -> String { if Self.fails { throw ProbeError.offline }; return "test" }
+    func authenticate() async throws -> String {
+        if Self.holdsAuthentication { return await AuthBarrier.shared.wait() }
+        if Self.fails { throw ProbeError.offline }
+        return "test"
+    }
     func invalidateToken() async {}
 }
 final class YouTubeMusicWebSocketClient {
@@ -78,6 +102,28 @@ actor ImageService {
         retrying = nil
         await settle()
         check("offline retries do not retain controller", oldRetrying == nil)
+        YouTubeMusicAuthManager.fails = false
+        YouTubeMusicAuthManager.holdsAuthentication = true
+        let retired = YouTubeMusicController(configuration: config)
+        for _ in 0..<200 {
+            if await AuthBarrier.shared.isWaiting { break }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        let reachedAuthentication = await AuthBarrier.shared.isWaiting
+        check("startup reached the authentication barrier", reachedAuthentication)
+        let connectionsAtStop = YouTubeMusicWebSocketClient.connections
+        let readsAtStop = YouTubeMusicHTTPClient.reads
+        retired.stopMonitoring()
+        YouTubeMusicAuthManager.holdsAuthentication = false
+        await AuthBarrier.shared.release()
+        await settle()
+        await retired.pollPlaybackState()
+        check("retired startup cannot connect or poll after auth returns",
+              YouTubeMusicWebSocketClient.connections == connectionsAtStop && YouTubeMusicHTTPClient.reads == readsAtStop)
+        let replacement = YouTubeMusicController(configuration: config)
+        await settle()
+        check("a replacement starts normally", YouTubeMusicWebSocketClient.connections > connectionsAtStop)
+        replacement.stopMonitoring()
         let empty = PlaybackState(bundleIdentifier: "test")
         check("idle player has no placeholder metadata", empty.title.isEmpty && empty.artist.isEmpty && empty.album.isEmpty)
         print("\(passed) media resource checks passed; \(failed) failed")
