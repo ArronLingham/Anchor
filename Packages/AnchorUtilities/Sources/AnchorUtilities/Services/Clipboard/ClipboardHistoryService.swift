@@ -689,25 +689,25 @@ final class ClipboardHistoryService: ObservableObject {
     }
 
     func editImage(_ entry: ClipboardHistoryEntry) {
-        guard entry.kind == .image, AppFeature.screenshot.isAvailable,
-              let directory = ClipboardImageStore.directory else { return }
-        DispatchQueue.global(qos: .userInitiated).async {
-            let capture = autoreleasepool {
-                ClipboardHistoryImageSupport.editorImage(for: entry, directory: directory)
-                    .flatMap { ScreenshotService.imageCapture(from: $0) }
+        guard entry.kind == .image, let ticket = Self.availabilityTicket(),
+              let directory = ClipboardImageStore.directory,
+              let request = ScreenshotService.imageImport(whileSourceIsCurrent: {
+                  Self.acceptsAvailabilityTicket(ticket)
+              }) else { return }
+        request.load(read: {
+            ClipboardHistoryImageSupport.editorImage(for: entry, directory: directory)
+                .flatMap { ScreenshotService.imageCapture(from: $0) }
+        }) { [weak self] capture in
+            guard let self else { return }
+            guard let capture else {
+                NSSound.beep()
+                return
             }
-            DispatchQueue.main.async {
-                guard AppFeature.screenshot.isAvailable else { return }
-                guard let capture else {
-                    NSSound.beep()
-                    return
-                }
-                self.hideHistoryWindow()
-                appDelegate()?.closePopover()
-                NotchService.shared.perform {
-                    ScreenshotService.shared.openEditor(with: capture)
-                }
-            }
+            self.hideHistoryWindow()
+            appDelegate()?.closePopover()
+            NotchService.shared.perform(request.whileCurrent {
+                ScreenshotService.shared.openEditor(with: capture)
+            })
         }
     }
 

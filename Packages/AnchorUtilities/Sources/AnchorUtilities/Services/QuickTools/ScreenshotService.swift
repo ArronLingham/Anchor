@@ -115,6 +115,30 @@ final class ScreenshotHistoryWrites<Capture, Editor: AnyObject> {
     }
 }
 
+/// An editor import may cross a read queue, the main queue, and a deferred
+/// presentation. Both the initiating source and Screenshot must stay current.
+struct ScreenshotImageImport {
+    let isCurrent: () -> Bool
+
+    func load(on enqueue: (@escaping () -> Void) -> Void = {
+        DispatchQueue.global(qos: .userInitiated).async(execute: $0)
+    }, read: @escaping () -> ScreenshotSelectionController.Capture?,
+       completion: @escaping (ScreenshotSelectionController.Capture?) -> Void) {
+        enqueue {
+            guard isCurrent() else { return }
+            let capture = autoreleasepool(invoking: read)
+            DispatchQueue.main.async(execute: whileCurrent { completion(capture) })
+        }
+    }
+
+    func whileCurrent(_ action: @escaping () -> Void) -> () -> Void {
+        {
+            guard isCurrent() else { return }
+            action()
+        }
+    }
+}
+
 /// The screenshot tool: freeze-first area, window and full screen capture
 /// with an annotation editor, pinned floating captures and direct clipboard
 /// or file output. Purely on demand and needs Screen Recording, requested
@@ -122,11 +146,23 @@ final class ScreenshotHistoryWrites<Capture, Editor: AnyObject> {
 /// general shortcut and hands completed pictures back here.
 final class ScreenshotService: ObservableObject {
     private static let restorationGate = ClipboardPresentationGate()
+    private static let clipboardImageGate = ClipboardPresentationGate()
     static func restorationTicket() -> UUID? {
         restorationGate.capture(currentlyAvailable: AppFeature.screenshot.isAvailable)
     }
     static func acceptsRestoration(_ ticket: UUID) -> Bool {
         restorationGate.accepts(ticket, currentlyAvailable: AppFeature.screenshot.isAvailable)
+    }
+
+    static func imageImport(whileSourceIsCurrent: @escaping () -> Bool) -> ScreenshotImageImport? {
+        guard let ticket = restorationTicket(), whileSourceIsCurrent() else { return nil }
+        return ScreenshotImageImport {
+            acceptsRestoration(ticket) && whileSourceIsCurrent()
+        }
+    }
+
+    private static var clipboardImageShortcutEnabled: Bool {
+        UtilityPreferences.standard.bool(forKey: DefaultsKey.screenshotClipboardShortcutEnabled)
     }
     private static let serviceSlot = FeatureServiceSlot<ScreenshotService>([.screenshot], make: { ScreenshotService() }, onDisable: { !$0.hasProtectedWork })
     static var shared: ScreenshotService { serviceSlot.value }
@@ -251,6 +287,8 @@ final class ScreenshotService: ObservableObject {
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
         Self.restorationGate.update(available: AppFeature.screenshot.isAvailable)
+        let clipboardEnabled = Self.clipboardImageShortcutEnabled
+        Self.clipboardImageGate.update(available: AppFeature.screenshot.isAvailable && clipboardEnabled)
         guard AppFeature.screenshot.isAvailable else {
             fullScreenShortcutRegistrationFailed = false
             lastCaptureShortcutRegistrationFailed = false
@@ -285,8 +323,6 @@ final class ScreenshotService: ObservableObject {
             enabled: lastCaptureEnabled,
             shortcut: lastCaptureShortcut,
             storageKey: DefaultsKey.screenshotLastCaptureShortcut)
-        let clipboardEnabled = defaults.bool(
-            forKey: DefaultsKey.screenshotClipboardShortcutEnabled)
         let clipboardShortcut = GlobalShortcut.saved(
             for: DefaultsKey.screenshotClipboardShortcut,
             fallback: .screenshotClipboardDefault)
@@ -317,6 +353,7 @@ final class ScreenshotService: ObservableObject {
     func suspend() {
         QRResultController.shared.close(ownedBy: .screenshot)
         Self.restorationGate.update(available: false)
+        Self.clipboardImageGate.update(available: false)
         fullScreenHotkey.unregister()
         lastCaptureHotkey.unregister()
         clipboardHotkey.unregister()
@@ -1016,39 +1053,36 @@ final class ScreenshotService: ObservableObject {
     }
 
     private func openClipboardImage() {
-        GeneralPasteboardAccess.shared.async { [weak self] in
-            let capture = autoreleasepool {
-                Self.clipboardCapture(from: NSPasteboard.general)
+        guard let ticket = Self.clipboardImageGate.capture(currentlyAvailable: Self.clipboardImageShortcutEnabled),
+              let request = Self.imageImport(whileSourceIsCurrent: {
+                  Self.clipboardImageGate.accepts(ticket, currentlyAvailable: Self.clipboardImageShortcutEnabled)
+              }) else { return }
+        request.load(on: GeneralPasteboardAccess.shared.async, read: {
+            Self.clipboardCapture(from: NSPasteboard.general)
+        }) { [weak self] capture in
+            guard let self else { return }
+            guard let capture else {
+                QuickToolHUD.show(icon: "photo", message: self.strings.clipboardImageMissing)
+                return
             }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, AppFeature.screenshot.isAvailable else { return }
-                guard let capture else {
-                    QuickToolHUD.show(icon: "photo", message: self.strings.clipboardImageMissing)
-                    return
-                }
-                self.openEditor(with: capture)
-            }
+            self.openEditor(with: capture)
         }
     }
 
     /// Opens a picture from the shelf, read off the main thread. A file that
     /// does not read as an image only beeps.
-    func editImage(at url: URL) {
-        guard AppFeature.screenshot.isAvailable else { return }
-        DispatchQueue.global(qos: .userInitiated).async {
-            let capture = autoreleasepool {
-                NSImage(contentsOf: url).flatMap { Self.imageCapture(from: $0) }
+    static func editImage(at url: URL, whileSourceIsCurrent: @escaping () -> Bool) {
+        guard let request = imageImport(whileSourceIsCurrent: whileSourceIsCurrent) else { return }
+        request.load(read: {
+            NSImage(contentsOf: url).flatMap { Self.imageCapture(from: $0) }
+        }) { capture in
+            guard let capture else {
+                NSSound.beep()
+                return
             }
-            DispatchQueue.main.async {
-                guard AppFeature.screenshot.isAvailable else { return }
-                guard let capture else {
-                    NSSound.beep()
-                    return
-                }
-                NotchService.shared.perform {
-                    ScreenshotService.shared.openEditor(with: capture)
-                }
-            }
+            NotchService.shared.perform(request.whileCurrent {
+                ScreenshotService.shared.openEditor(with: capture)
+            })
         }
     }
 

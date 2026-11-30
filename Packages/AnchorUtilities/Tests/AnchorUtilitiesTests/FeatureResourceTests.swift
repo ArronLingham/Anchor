@@ -6,6 +6,57 @@ import XCTest
 @testable import AnchorUtilities
 
 final class FeatureResourceTests: XCTestCase {
+    func testScreenshotImportRejectsQueuedReadsAndDeferredPresentationAfterEitherOwnerRetires() throws {
+        for retireSource in [true, false] {
+            let source = ClipboardPresentationGate()
+            let screenshot = ClipboardPresentationGate()
+            let sourceTicket = try XCTUnwrap(source.capture(currentlyAvailable: true))
+            let screenshotTicket = try XCTUnwrap(screenshot.capture(currentlyAvailable: true))
+            let request = ScreenshotImageImport {
+                source.accepts(sourceTicket, currentlyAvailable: true)
+                    && screenshot.accepts(screenshotTicket, currentlyAvailable: true)
+            }
+            var work: (() -> Void)?
+            var reads = 0
+            let ready = expectation(description: "current image result reaches main")
+            var present: (() -> Void)?
+            request.load(on: { work = $0 }, read: {
+                reads += 1
+                return nil
+            }) { _ in
+                present = request.whileCurrent { XCTFail("Retired import must not present") }
+                ready.fulfill()
+            }
+            let queued = try XCTUnwrap(work)
+            queued()
+            wait(for: [ready], timeout: 2)
+            XCTAssertEqual(reads, 1)
+
+            let owner = retireSource ? source : screenshot
+            owner.update(available: false)
+            owner.update(available: true)
+            queued()
+            try XCTUnwrap(present)()
+            XCTAssertEqual(reads, 1, "A queued read must stay retired after re-enable")
+        }
+    }
+
+    func testScreenshotImportDiscardsAResultRetiredDuringDecode() throws {
+        let screenshot = ClipboardPresentationGate()
+        let ticket = try XCTUnwrap(screenshot.capture(currentlyAvailable: true))
+        let request = ScreenshotImageImport {
+            screenshot.accepts(ticket, currentlyAvailable: true)
+        }
+        let flushed = expectation(description: "main queue drained")
+        request.load(on: { $0() }, read: {
+            screenshot.update(available: false)
+            screenshot.update(available: true)
+            return nil
+        }) { _ in XCTFail("Retired result must not reach presentation") }
+        DispatchQueue.main.async { flushed.fulfill() }
+        wait(for: [flushed], timeout: 2)
+    }
+
     func testQuickToolHotkeyRetiresQueuedPressWithoutInterruptingAnotherRegistration() throws {
         let old = QuickToolHotkey.PressRegistration(id: 1)
         let other = QuickToolHotkey.PressRegistration(id: 2)

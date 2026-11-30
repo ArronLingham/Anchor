@@ -17,6 +17,11 @@ import UniformTypeIdentifiers
 /// No permissions required: the shortcut is a Carbon hot key, and the shake
 /// detector is a passive global mouse monitor.
 final class ShelfService: ObservableObject {
+    private static let imageEditGate = ClipboardPresentationGate()
+
+    private static var isEnabled: Bool {
+        AppFeature.shelf.isAvailable && UtilityPreferences.standard.bool(forKey: DefaultsKey.shelfEnabled)
+    }
     private static weak var initializedInstance: ShelfService?
     static let shared: ShelfService = {
         let service = ShelfService()
@@ -335,9 +340,11 @@ final class ShelfService: ObservableObject {
 
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
+        let enabled = Self.isEnabled
+        Self.imageEditGate.update(available: enabled)
         reloadAutomaticExclusions()
         if NotchSupport.routesShelf() { hide(); hideDocked(); retractEdgePeek() }
-        if AppFeature.shelf.isAvailable, UtilityPreferences.standard.bool(forKey: DefaultsKey.shelfEnabled) {
+        if enabled {
             syncHotkey()
             syncDragMonitor()
         } else {
@@ -349,6 +356,15 @@ final class ShelfService: ObservableObject {
             hideDocked()
         }
         syncDockedShelf()
+    }
+
+    func editImage(startingAt item: Item) {
+        guard let ticket = Self.imageEditGate.capture(currentlyAvailable: Self.isEnabled),
+              let url = ShelfInteractionSupport.editableImage(in: fileURLsForActions(startingAt: item))
+        else { return }
+        ScreenshotService.editImage(at: url, whileSourceIsCurrent: {
+            Self.imageEditGate.accepts(ticket, currentlyAvailable: Self.isEnabled)
+        })
     }
 
     func addAutomaticExclusion(_ bundleIdentifier: String) {

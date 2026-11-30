@@ -659,9 +659,7 @@ final class ShelfTileView: NSView, NSDraggingSource {
     }
 
     @objc private func editImage() {
-        guard let url = ShelfInteractionSupport.editableImage(
-            in: ShelfService.shared.fileURLsForActions(startingAt: item)) else { return }
-        ScreenshotService.shared.editImage(at: url)
+        ShelfService.shared.editImage(startingAt: item)
     }
 
     @objc private func revealFiles() {
