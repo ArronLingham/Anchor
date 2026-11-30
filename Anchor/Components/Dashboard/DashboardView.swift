@@ -150,7 +150,7 @@ struct DashboardView: View {
             case .nowPlaying: DashboardMediaCard(expanded: section == .media)
             case .focus: DashboardTimerCard()
             case .upcoming: DashboardCalendarCard()
-            case .shelf: ShelfWorkspaceView(seamless: true)
+            case .shelf: ShelfWorkspaceView(seamless: true, isActive: isActive)
             case .clipboard: DashboardClipboardCard()
             case .quicklinks: DashboardQuicklinksCard()
             case .appAudio: DashboardAppAudioCard()

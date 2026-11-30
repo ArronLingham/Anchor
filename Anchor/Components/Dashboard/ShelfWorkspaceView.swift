@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// Shared by the notch and dashboard; every action uses the same persisted shelf.
 struct ShelfWorkspaceView: View {
     var seamless = false
+    var isActive = true
     @ObservedObject private var shelf = ShelfManager.shared
     @ObservedObject private var actions = ShelfFileActions.shared
     @State private var selected = Set<UUID>()
@@ -59,7 +60,8 @@ struct ShelfWorkspaceView: View {
         .background(AnchorCorners.rectangle(cornerRadius: 12).fill(isTargeted ? Color.accentColor.opacity(0.15) : .clear))
         .overlay(AnchorCorners.rectangle(cornerRadius: 12).anchorStrokeBorder(isTargeted ? Color.accentColor : Color.primary.opacity(seamless ? 0 : 0.08)))
         .onDrop(of: [.fileURL], isTargeted: $isTargeted, perform: load)
-        .onAppear { shelf.shelfDidAppear(shelfID) }
+        .onAppear { updateShelfVisibility(isActive) }
+        .onChange(of: isActive) { _, active in updateShelfVisibility(active) }
         .onDisappear { shelf.shelfDidDisappear(shelfID) }
         .focusable()
         .onKeyPress(.space) {
@@ -67,6 +69,14 @@ struct ShelfWorkspaceView: View {
             actions.preview(urls); return .handled
         }
         .onChange(of: shelf.items) { _, items in selected.formIntersection(Set(items.map(\.id))) }
+    }
+
+    private func updateShelfVisibility(_ visible: Bool) {
+        if visible {
+            shelf.shelfDidAppear(shelfID)
+        } else {
+            shelf.shelfDidDisappear(shelfID)
+        }
     }
 
     private var toolbar: some View {
