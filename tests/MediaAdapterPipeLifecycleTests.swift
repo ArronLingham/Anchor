@@ -66,6 +66,18 @@ struct MediaAdapterPipeLifecycleTests {
         precondition(closed == nil && !replacement.acceptsUpdates)
         liveChild.waitUntilExit()
         precondition(!liveChild.isRunning)
-        print("Media adapter pipe delivered input and retired a pending read on close")
+        let retiredWork = MediaControllerWorkLifetime()
+        precondition(retiredWork.isActive)
+        precondition(retiredWork.retire() && !retiredWork.retire())
+        do {
+            try await AppleScriptHelper.executeVoid("return 7", whileAllowed: { retiredWork.isActive })
+            preconditionFailure("Retired controller started AppleScript")
+        } catch is CancellationError {
+            precondition(!retiredWork.isActive)
+        }
+        let freshController = MediaControllerWorkLifetime()
+        let freshResult = try await AppleScriptHelper.execute("return 7", whileAllowed: { freshController.isActive })
+        precondition(freshResult?.int32Value == 7)
+        print("Media adapter launch, pipe shutdown, and retired AppleScript admission checks passed")
     }
 }

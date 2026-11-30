@@ -13,5 +13,6 @@ swiftc -swift-version 5 Anchor/Models/PlaybackState.swift Anchor/MediaController
   sed -n '/^final class MediaAdapterLifetime {/,$p' Anchor/MediaControllers/NowPlayingController.swift
 } > "$media_test_output/JSONLinesPipeHandler.swift"
 swiftc -swift-version 5 "$media_test_output/JSONLinesPipeHandler.swift" \
-  tests/MediaAdapterPipeLifecycleTests.swift -o "$media_test_output/pipe-check"
+  Anchor/Models/PlaybackState.swift Anchor/MediaControllers/MediaControllerProtocol.swift \
+  Anchor/Helpers/AppleScriptHelper.swift tests/MediaAdapterPipeLifecycleTests.swift -o "$media_test_output/pipe-check"
 "$media_test_output/pipe-check"

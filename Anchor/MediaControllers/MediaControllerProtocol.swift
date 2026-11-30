@@ -24,6 +24,7 @@
 import Foundation
 import AppKit
 import Combine
+import os
 
 protocol MediaControllerProtocol: ObservableObject {
     var playbackStatePublisher: AnyPublisher<PlaybackState, Never> { get }
@@ -38,4 +39,20 @@ protocol MediaControllerProtocol: ObservableObject {
     func toggleRepeat() async
     func isActive() -> Bool
     func updatePlaybackInfo() async
+    func stopMonitoring()
+}
+
+/// Admission for a backend that may still be retained by a suspended request.
+final class MediaControllerWorkLifetime: Sendable {
+    private let state = OSAllocatedUnfairLock(initialState: true)
+
+    var isActive: Bool { state.withLock { $0 } }
+
+    func retire() -> Bool {
+        state.withLock { active in
+            guard active else { return false }
+            active = false
+            return true
+        }
+    }
 }

@@ -778,9 +778,7 @@ class MusicManager: ObservableObject {
     }
 
     private func releaseActiveController() {
-        (activeController as? YouTubeMusicController)?.stopMonitoring()
-        (activeController as? NowPlayingController)?.stopMonitoring()
-        (activeController as? FilteredNowPlayingController)?.stopMonitoring()
+        activeController?.stopMonitoring()
         activeController = nil
     }
 

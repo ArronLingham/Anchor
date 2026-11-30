@@ -54,6 +54,7 @@ class AppleMusicController: MediaControllerProtocol {
     /// smaller is likely an empty descriptor or error string, not image data.
     private static let minimumArtworkSize = 16
 
+    private let workLifetime = MediaControllerWorkLifetime()
     private var notificationTask: Task<Void, Never>?
     private var lastCatalogArtworkKey: String?
     private var cachedCatalogArtwork: Data?
@@ -80,7 +81,10 @@ class AppleMusicController: MediaControllerProtocol {
         }
     }
     
-    deinit {
+    deinit { stopMonitoring() }
+
+    func stopMonitoring() {
+        guard workLifetime.retire() else { return }
         notificationTask?.cancel()
     }
     
@@ -136,7 +140,8 @@ class AppleMusicController: MediaControllerProtocol {
     }
     
     func updatePlaybackInfo() async {
-        guard let descriptor = try? await fetchPlaybackInfoAsync() else { return }
+        guard workLifetime.isActive, let descriptor = try? await fetchPlaybackInfoAsync(),
+              workLifetime.isActive else { return }
         guard descriptor.numberOfItems >= 8 else { return }
         var updatedState = self.playbackState
 
@@ -162,6 +167,7 @@ class AppleMusicController: MediaControllerProtocol {
             )
         }
 
+        guard workLifetime.isActive else { return }
         updatedState.lastUpdated = Date()
         self.playbackState = updatedState
     }
@@ -169,6 +175,7 @@ class AppleMusicController: MediaControllerProtocol {
     // MARK: - Private Methods
 
     private func fetchArtworkFromCatalog(title: String, artist: String, album: String) async -> Data? {
+        guard workLifetime.isActive else { return nil }
         let key = "\(title)|\(artist)|\(album)"
 
         if key == lastCatalogArtworkKey, let cached = cachedCatalogArtwork {
@@ -201,12 +208,13 @@ class AppleMusicController: MediaControllerProtocol {
                 $0.trackName?.lowercased() == normalizedTitle
             }) ?? response.results.first
 
-            guard let artworkURLString = match?.artworkUrl100 else { return nil }
+            guard workLifetime.isActive, let artworkURLString = match?.artworkUrl100 else { return nil }
 
             let highResURL = artworkURLString.replacingOccurrences(of: "100x100", with: "600x600")
             guard let imageURL = URL(string: highResURL) else { return nil }
 
             let (imageData, _) = try await URLSession.shared.data(from: imageURL)
+            guard workLifetime.isActive else { return nil }
             lastCatalogArtworkKey = key
             cachedCatalogArtwork = imageData
             return imageData
@@ -217,7 +225,7 @@ class AppleMusicController: MediaControllerProtocol {
 
     private func executeCommand(_ command: String) async {
         let script = "tell application \"Music\" to \(command)"
-        try? await AppleScriptHelper.executeVoid(script)
+        try? await AppleScriptHelper.executeVoid(script, whileAllowed: { [workLifetime] in workLifetime.isActive })
     }
     
     private func fetchPlaybackInfoAsync() async throws -> NSAppleEventDescriptor? {
@@ -251,6 +259,6 @@ class AppleMusicController: MediaControllerProtocol {
             end try
         end tell
         """
-        return try await AppleScriptHelper.execute(script)
+        return try await AppleScriptHelper.execute(script, whileAllowed: { [workLifetime] in workLifetime.isActive })
     }
 }

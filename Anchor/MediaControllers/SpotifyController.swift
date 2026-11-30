@@ -41,6 +41,7 @@ class SpotifyController: MediaControllerProtocol {
         true
     }
 
+    private let workLifetime = MediaControllerWorkLifetime()
     private var notificationTask: Task<Void, Never>?
     private var sessionChangeCancellable: AnyCancellable?
 
@@ -107,7 +108,10 @@ class SpotifyController: MediaControllerProtocol {
             }
     }
 
-    deinit {
+    deinit { stopMonitoring() }
+
+    func stopMonitoring() {
+        guard workLifetime.retire() else { return }
         if let launchObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(launchObserver)
         }
@@ -144,7 +148,8 @@ class SpotifyController: MediaControllerProtocol {
     }
 
     func updatePlaybackInfo() async {
-        guard let descriptor = try? await fetchPlaybackInfoAsync() else { return }
+        guard workLifetime.isActive, let descriptor = try? await fetchPlaybackInfoAsync(),
+              workLifetime.isActive else { return }
         guard descriptor.numberOfItems >= 11 else { return }
 
         let isPlaying = descriptor.atIndex(1)?.booleanValue ?? false
@@ -160,6 +165,7 @@ class SpotifyController: MediaControllerProtocol {
         let spotifyURLString = descriptor.atIndex(11)?.stringValue ?? ""
         let trackURI = Self.canonicalTrackURI(from: trackIdentifier, spotifyURLString: spotifyURLString)
         let cachedArtistResult = await trackMetadataResolver.cachedArtistResult(for: trackURI)
+        guard workLifetime.isActive else { return }
         let displayArtist = cachedArtistResult?.displayName ?? currentTrackArtist
 
         var state = PlaybackState(
@@ -211,12 +217,13 @@ class SpotifyController: MediaControllerProtocol {
             let currentState = state
             let expectedTrackURI = trackURI
 
-            artworkFetchTask = Task {
+            artworkFetchTask = Task { [weak self, workLifetime] in
+                guard workLifetime.isActive, !Task.isCancelled else { return }
                 do {
                     let data = try await ImageService.shared.fetchImageData(from: url)
 
                     await MainActor.run { [weak self] in
-                        guard let self = self else { return }
+                        guard let self, workLifetime.isActive, !Task.isCancelled else { return }
                         guard expectedTrackURI.isEmpty || self.currentArtworkTrackURI == expectedTrackURI else {
                             self.artworkFetchTask = nil
                             return
@@ -238,16 +245,17 @@ class SpotifyController: MediaControllerProtocol {
     }
 
     private func scheduleArtistMetadataFetchIfNeeded(for trackURI: String) {
-        guard !trackURI.isEmpty else { return }
+        guard workLifetime.isActive, !trackURI.isEmpty else { return }
         guard artistMetadataFetchTask == nil else { return }
 
         artistMetadataFetchTask = Task { [weak self] in
-            guard let self else { return }
+            guard let self, self.workLifetime.isActive, !Task.isCancelled else { return }
 
             let displayName = await self.trackMetadataResolver.artistDisplayName(for: trackURI)
             guard !Task.isCancelled else { return }
 
             await MainActor.run {
+                guard self.workLifetime.isActive, !Task.isCancelled else { return }
                 guard self.currentArtistTrackURI == trackURI else {
                     self.artistMetadataFetchTask = nil
                     return
@@ -266,7 +274,7 @@ class SpotifyController: MediaControllerProtocol {
 
     private func executeCommand(_ command: String) async {
         let script = "tell application \"Spotify\" to \(command)"
-        try? await AppleScriptHelper.executeVoid(script)
+        try? await AppleScriptHelper.executeVoid(script, whileAllowed: { [workLifetime] in workLifetime.isActive })
     }
 
     private func executeAndRefresh(_ command: String) async {
@@ -298,7 +306,7 @@ class SpotifyController: MediaControllerProtocol {
         end tell
         """
 
-        return try await AppleScriptHelper.execute(script)
+        return try await AppleScriptHelper.execute(script, whileAllowed: { [workLifetime] in workLifetime.isActive })
     }
 
     static func canonicalTrackURI(from trackIdentifier: String, spotifyURLString: String) -> String {

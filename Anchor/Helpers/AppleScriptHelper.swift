@@ -25,9 +25,13 @@ import Foundation
 
 class AppleScriptHelper {
     @discardableResult
-    class func execute(_ scriptText: String) async throws -> NSAppleEventDescriptor? {
+    class func execute(_ scriptText: String, whileAllowed: @escaping @Sendable () -> Bool = { true }) async throws -> NSAppleEventDescriptor? {
         try await withCheckedThrowingContinuation { continuation in
             Task.detached(priority: .userInitiated) {
+                guard whileAllowed() else {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 let script = NSAppleScript(source: scriptText)
                 var error: NSDictionary?
                 if let descriptor = script?.executeAndReturnError(&error) {
@@ -41,7 +45,7 @@ class AppleScriptHelper {
         }
     }
     
-    class func executeVoid(_ scriptText: String) async throws {
-        _ = try await execute(scriptText)
+    class func executeVoid(_ scriptText: String, whileAllowed: @escaping @Sendable () -> Bool = { true }) async throws {
+        _ = try await execute(scriptText, whileAllowed: whileAllowed)
     }
 }
