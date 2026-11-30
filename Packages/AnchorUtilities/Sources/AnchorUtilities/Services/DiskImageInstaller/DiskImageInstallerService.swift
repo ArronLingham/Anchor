@@ -7,7 +7,14 @@ import Foundation
 import SwiftUI
 
 final class DiskImageInstallerService {
-    static let shared = DiskImageInstallerService()
+    private(set) static weak var existing: DiskImageInstallerService?
+    static let shared: DiskImageInstallerService = {
+        let installer = DiskImageInstallerService()
+        existing = installer
+        return installer
+    }()
+
+    private(set) var isInstalling = false
 
     private struct FileIdentity: Equatable {
         let device: UInt64
@@ -220,6 +227,7 @@ final class DiskImageInstallerService {
     private func beginInstall(_ candidate: Candidate, strings: DiskImageInstallerStrings,
                               trashingDownload trashesDownload: Bool, revealingApp revealsApp: Bool,
                               useUserApplications usesUserApplications: Bool) {
+        isInstalling = true
         showProgress(for: candidate, strings: strings)
 
         workQueue.async { [weak self] in
@@ -228,6 +236,7 @@ final class DiskImageInstallerService {
                 ?? InstallResult(outcome: .failed(.copy), destinationURL: nil)
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
+                self.isInstalling = false
                 self.hideProgress()
                 self.present(result: result, candidate: candidate) { [weak self] in
                     if revealsApp, result.outcome.isInstalled, let destinationURL = result.destinationURL {

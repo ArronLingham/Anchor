@@ -6,6 +6,44 @@ import XCTest
 @testable import AnchorUtilities
 
 final class FeatureResourceTests: XCTestCase {
+    func testProtectedUtilityOperationsBlockQuitAndImportButKeepFeatureOwnersIndependent() {
+        let operations: [(ProtectedUtilityOperation, AppFeature?)] = [
+            (.appUpdate, .appUpdates), (.appRemoval, .uninstaller),
+            (.homebrew, .homebrew), (.cleanup, .cleaner),
+            (.whatsapp, .cleaner), (.spaces, .spacesOrder), (.diskImageInstall, nil),
+        ]
+        XCTAssertEqual(operations.count, ProtectedUtilityOperation.allCases.count)
+        for (operation, owner) in operations {
+            XCTAssertEqual(ProtectedUtilityOperation.blocking(feature: owner) { $0 == operation }, operation)
+            XCTAssertEqual(operation.disableReason != nil, owner != nil)
+            XCTAssertNil(ProtectedUtilityOperation.blocking(feature: .cameraPreview) { $0 == operation })
+            let runtime = FeatureRuntime(bindings: [:], isOperationActive: { $0 == operation })
+            XCTAssertEqual(runtime.terminationBlockedReason(for: .quit), operation.exitReason(.quit))
+            let restart = runtime.terminationBlockedReason(for: .restart)
+            XCTAssertEqual(restart, operation.exitReason(.restart))
+            XCTAssertEqual(FeatureRuntime.prepareRelaunch(
+                blockedReason: restart,
+                startHelper: { XCTFail("Busy operation must leave restart helper unstaged"); return true },
+                beforeTermination: { XCTFail("Busy operation must leave settings untouched") }), restart)
+            XCTAssertEqual(runtime.terminationBlockedReason(for: .uninstall), operation.exitReason(.uninstall))
+        }
+        XCTAssertNil(ProtectedUtilityOperation.blocking(feature: .diskImageInstaller) { $0 == .diskImageInstall })
+    }
+
+    func testApprovedTerminationSkipsRepeatPreflightOnlyForItsQuit() {
+        var acceptedWork = false
+        let runtime = FeatureRuntime(bindings: [:], isOperationActive: { _ in acceptedWork })
+        XCTAssertNil(runtime.terminationBlockedReason(for: .restart))
+        acceptedWork = true
+        let reason = ProtectedUtilityOperation.appUpdate.exitReason(.quit)
+        XCTAssertEqual(runtime.terminationBlockedReason(for: .quit), reason)
+        runtime.terminateAfterPreflight {
+            XCTAssertNil(runtime.terminationBlockedReason(for: .quit))
+            XCTAssertNotNil(runtime.terminationBlockedReason(for: .restart))
+        }
+        XCTAssertEqual(runtime.terminationBlockedReason(for: .quit), reason)
+    }
+
     func testScreenshotImportRejectsQueuedReadsAndDeferredPresentationAfterEitherOwnerRetires() throws {
         for retireSource in [true, false] {
             let source = ClipboardPresentationGate()

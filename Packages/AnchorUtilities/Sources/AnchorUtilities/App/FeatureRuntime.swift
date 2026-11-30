@@ -3,6 +3,61 @@
 
 import AppKit
 
+enum AppExitAction: String {
+    case quit = "quitting Anchor"
+    case restart = "restarting Anchor"
+    case uninstall = "uninstalling Anchor"
+}
+
+/// A write already accepted by a utility has the same protection wherever
+/// the user tries to stop its owner or the whole app.
+enum ProtectedUtilityOperation: CaseIterable {
+    case appUpdate, appRemoval, homebrew, cleanup, whatsapp, spaces, diskImageInstall
+
+    var feature: AppFeature? {
+        switch self {
+        case .appUpdate: return .appUpdates
+        case .appRemoval: return .uninstaller
+        case .homebrew: return .homebrew
+        case .cleanup, .whatsapp: return .cleaner
+        case .spaces: return .spacesOrder
+        // An accepted install may finish after its mount observer is off.
+        case .diskImageInstall: return nil
+        }
+    }
+
+    var instruction: String {
+        switch self {
+        case .appUpdate: return "Finish the app update"
+        case .appRemoval: return "Finish removing the app"
+        case .homebrew: return "Finish or cancel the package operation"
+        case .cleanup: return "Finish the cleanup"
+        case .whatsapp: return "Finish the WhatsApp file operation"
+        case .spaces: return "Wait for the Spaces setting to finish changing"
+        case .diskImageInstall: return "Wait for the disk image installation to finish"
+        }
+    }
+
+    var disableReason: String? {
+        switch self {
+        case .appUpdate: return "\(instruction) before disabling App Updates."
+        case .appRemoval: return "\(instruction) before disabling the Uninstaller."
+        case .homebrew: return "\(instruction) before disabling Homebrew."
+        case .cleanup, .whatsapp: return "\(instruction) before disabling the Cleaner."
+        case .spaces: return "\(instruction) before disabling it."
+        case .diskImageInstall: return nil
+        }
+    }
+
+    func exitReason(_ action: AppExitAction) -> String {
+        "\(instruction) before \(action.rawValue)."
+    }
+
+    static func blocking(feature: AppFeature? = nil, isActive: (Self) -> Bool) -> Self? {
+        allCases.first { (feature == nil || $0.feature == feature) && isActive($0) }
+    }
+}
+
 /// Keep each feature available until its own open capture work is resolved.
 enum CaptureDisablementGuard {
     static func sharedCaptureReason(for feature: AppFeature, sharedCapture: Bool, enabling: Bool) -> String? {
@@ -36,11 +91,13 @@ enum CaptureDisablementGuard {
     }
 
     static func relaunchReason(recording: Bool = false, editorOpen: Bool = false,
-                               screenshotPreview: Bool = false, captureInProgress: Bool = false) -> String? {
-        if recording { return "Finish or cancel the recording before restarting Anchor." }
-        if editorOpen { return "Save or close the capture editor before restarting Anchor." }
-        if screenshotPreview { return "Save or close the screenshot preview before restarting Anchor." }
-        if captureInProgress { return "Wait for the current capture to finish before restarting Anchor." }
+                               screenshotPreview: Bool = false, captureInProgress: Bool = false,
+                               action: AppExitAction = .restart) -> String? {
+        let ending = "before \(action.rawValue)."
+        if recording { return "Finish or cancel the recording \(ending)" }
+        if editorOpen { return "Save or close the capture editor \(ending)" }
+        if screenshotPreview { return "Save or close the screenshot preview \(ending)" }
+        if captureInProgress { return "Wait for the current capture to finish \(ending)" }
         return nil
     }
 }
@@ -72,11 +129,15 @@ final class FeatureRuntime: ObservableObject {
     private var appliedAvailability = Set(AppFeature.allCases.filter(\.isAvailable))
 
     private let serviceBindings: [AppFeature: () -> Void]
+    private let isOperationActive: (ProtectedUtilityOperation) -> Bool
+    private var terminationPreauthorized = false
 
     /// Injected bindings keep lifecycle tests independent of input hooks,
     /// camera permissions and other real hardware.
-    init(bindings: [AppFeature: () -> Void]? = nil) {
+    init(bindings: [AppFeature: () -> Void]? = nil,
+         isOperationActive: ((ProtectedUtilityOperation) -> Bool)? = nil) {
         serviceBindings = bindings ?? Self.bindings
+        self.isOperationActive = isOperationActive ?? Self.readOperationStatus
     }
 
     /// True while something that loaded this session is now uninstalled, so
@@ -100,13 +161,13 @@ final class FeatureRuntime: ObservableObject {
     /// first: a reopen that arrives while the app is still here does nothing,
     /// and the restart ends as a plain quit.
     func relaunchApp(beforeTermination: () -> Void = {}) {
-        if let reason = Self.prepareRelaunch(blockedReason: relaunchBlockedReason(),
+        if let reason = Self.prepareRelaunch(blockedReason: terminationBlockedReason(for: .restart),
                                              startHelper: startRelaunchHelper,
                                              beforeTermination: beforeTermination) {
             QuickToolHUD.show(icon: "exclamationmark.triangle", message: reason)
             return
         }
-        NSApp.terminate(nil)
+        terminateAfterPreflight()
     }
 
     /// Import writes its preferences only after the safety check and after a
@@ -119,7 +180,23 @@ final class FeatureRuntime: ObservableObject {
         return nil
     }
 
-    private func relaunchBlockedReason() -> String? {
+    func shouldAllowTermination() -> Bool {
+        guard let reason = terminationBlockedReason(for: .quit) else { return true }
+        QuickToolHUD.show(icon: "exclamationmark.triangle", message: reason)
+        return false
+    }
+
+    /// The delegate must not repeat the preflight after a settings import or
+    /// an uninstall has already committed its preferences.
+    func terminateAfterPreflight(_ terminate: () -> Void = { NSApp.terminate(nil) }) {
+        terminationPreauthorized = true
+        defer { terminationPreauthorized = false }
+        terminate()
+    }
+
+    func terminationBlockedReason(for action: AppExitAction) -> String? {
+        if action == .quit, terminationPreauthorized { return nil }
+        if SelfUninstall.isUninstalling { return "Wait for Anchor to finish uninstalling." }
         let recorder = ScreenRecorderService.existing
         let screenshot = ScreenshotService.existing
         if let reason = CaptureDisablementGuard.relaunchReason(
@@ -129,19 +206,38 @@ final class FeatureRuntime: ObservableObject {
                 || recorder?.hasOpenEditors(ownedBy: .mediaTools) == true,
             screenshotPreview: screenshot?.hasOpenPreview == true,
             captureInProgress: screenshot?.hasInFlightCaptureWork == true
-                || ScreenCaptureService.existing?.hasCommittedCapture == true) {
+                || ScreenCaptureService.existing?.hasCommittedCapture == true,
+            action: action) {
             return reason
         }
+        if let operation = ProtectedUtilityOperation.blocking(isActive: isOperationActive) {
+            return operation.exitReason(action)
+        }
+        let ending = "before \(action.rawValue)."
         if ScratchpadService.existing?.prepareForDisable() == false {
-            return "Close any Scratchpad dialog and save its changes before restarting Anchor."
+            return "Close any Scratchpad dialog and save its changes \(ending)"
         }
         if RecentCaptureService.existing?.prepareForDisable() == false {
-            return "Recent captures could not be saved. Retry before restarting Anchor."
+            return "Recent captures could not be saved. Retry \(ending)"
         }
         if ClipboardHistoryService.existing?.prepareForDisable() == false {
-            return "Clipboard history could not be saved. Retry before restarting Anchor."
+            return "Clipboard history could not be saved. Retry \(ending)"
         }
         return nil
+    }
+
+    private static func readOperationStatus(_ operation: ProtectedUtilityOperation) -> Bool {
+        switch operation {
+        case .appUpdate: return AppUpdatesService.existing?.isApplyingUpdates == true
+        case .appRemoval: return AppUninstaller.existing?.isRemoving == true
+        case .homebrew: return HomebrewManager.existing?.operation != nil
+        case .cleanup: return JunkCleaner.existing?.phase == .cleaning
+        case .whatsapp:
+            return WhatsAppDownloadManager.existing?.phase == .cleaning
+                || WhatsAppDownloadOrganizer.existing?.isBusy == true
+        case .spaces: return NativeSpacesOrder.existing?.isApplying == true
+        case .diskImageInstall: return DiskImageInstallerService.existing?.isInstalling == true
+        }
     }
 
     private func startRelaunchHelper() -> Bool {
@@ -216,19 +312,10 @@ final class FeatureRuntime: ObservableObject {
             }
         default: break
         }
+        if let reason = ProtectedUtilityOperation.blocking(feature: feature, isActive: isOperationActive)?.disableReason {
+            return reason
+        }
         switch feature {
-        case .homebrew where HomebrewManager.existing?.operation != nil:
-            return "Finish or cancel the package operation before disabling Homebrew."
-        case .appUpdates where AppUpdatesService.existing?.isApplyingUpdates == true:
-            return "Finish the app update before disabling App Updates."
-        case .uninstaller where AppUninstaller.existing?.isRemoving == true:
-            return "Finish removing the app before disabling the Uninstaller."
-        case .cleaner where JunkCleaner.existing?.phase == .cleaning:
-            return "Finish the cleanup before disabling the Cleaner."
-        case .cleaner where WhatsAppDownloadManager.shared.phase == .cleaning || WhatsAppDownloadOrganizer.shared.isBusy:
-            return "Finish the WhatsApp file operation before disabling the Cleaner."
-        case .spacesOrder where NativeSpacesOrder.shared.isApplying:
-            return "Wait for the Spaces setting to finish changing before disabling it."
         case .scratchpad:
             if ScratchpadService.existing?.prepareForDisable() == false {
                 return "Scratchpad could not save its edits. Close any open dialog and retry saving before disabling it."

@@ -11,7 +11,12 @@ import Foundation
 /// the configured folder. File bytes are read only to calculate a local SHA-256
 /// digest used for exact duplicate detection.
 final class WhatsAppDownloadOrganizer: ObservableObject {
-    static let shared = WhatsAppDownloadOrganizer()
+    private(set) static weak var existing: WhatsAppDownloadOrganizer?
+    static let shared: WhatsAppDownloadOrganizer = {
+        let organizer = WhatsAppDownloadOrganizer()
+        existing = organizer
+        return organizer
+    }()
 
     enum Phase: Equatable {
         case idle, waiting, organizing, undoing

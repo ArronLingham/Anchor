@@ -319,6 +319,11 @@ final class UpdateService: ObservableObject {
     /// writable by this user (standard account with the app in /Applications),
     /// the script runs through an admin prompt instead of failing silently.
     private func launchInstaller(dmgPath: String, offered: String?) {
+        if let reason = FeatureRuntime.shared.terminationBlockedReason(for: .restart) {
+            abortInstall(dmgPath: dmgPath, offered: offered)
+            QuickToolHUD.show(icon: "exclamationmark.triangle", message: reason)
+            return
+        }
         let appPath = Bundle.main.bundlePath
         let pid = ProcessInfo.processInfo.processIdentifier
         let fm = FileManager.default
@@ -372,7 +377,7 @@ final class UpdateService: ObservableObject {
         }
         // Quit so the installer can replace the bundle; it relaunches us.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-            NSApp.terminate(nil)
+            FeatureRuntime.shared.terminateAfterPreflight()
         }
     }
 
@@ -401,7 +406,7 @@ final class UpdateService: ObservableObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 if granted {
-                    NSApp.terminate(nil)
+                    FeatureRuntime.shared.terminateAfterPreflight()
                 } else {
                     ExtraBrightnessService.shared.syncWithPreferences()
                     // The user dismissed the admin prompt: keep the offer so

@@ -33,7 +33,12 @@ final class WhatsAppScanCancellation {
 /// attributes to WhatsApp, and moves reviewed/eligible items to the Trash.
 /// It never reads file contents or reaches into WhatsApp's container.
 final class WhatsAppDownloadManager: ObservableObject {
-    static let shared = WhatsAppDownloadManager()
+    private(set) static weak var existing: WhatsAppDownloadManager?
+    static let shared: WhatsAppDownloadManager = {
+        let manager = WhatsAppDownloadManager()
+        existing = manager
+        return manager
+    }()
 
     enum Phase: Equatable {
         case idle, scanning, results, cleaning

@@ -44,6 +44,10 @@ enum BundleMigration {
         let newPath = parent.appendingPathComponent(newName).path
         guard oldPath != newPath,
               FileManager.default.isWritableFile(atPath: parent.path) else { return false }
+        if let reason = FeatureRuntime.shared.terminationBlockedReason(for: .restart) {
+            QuickToolHUD.show(icon: "exclamationmark.triangle", message: reason)
+            return false
+        }
 
         let pid = ProcessInfo.processInfo.processIdentifier
         // Wait for us to quit, then rename in place (or, if the new name already
@@ -80,7 +84,9 @@ enum BundleMigration {
             try? FileManager.default.removeItem(at: scriptURL)
             return false   // could not stage the rename; keep running as we are
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NSApp.terminate(nil) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            FeatureRuntime.shared.terminateAfterPreflight()
+        }
         return true
     }
 

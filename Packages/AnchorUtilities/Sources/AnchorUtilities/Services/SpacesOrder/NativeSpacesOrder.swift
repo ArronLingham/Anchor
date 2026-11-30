@@ -50,7 +50,12 @@ struct NativeSpacesSystem {
 /// One observed value for both the settings page and quick panel. No timer:
 /// the Dock notification and app activation refresh changes made elsewhere.
 final class NativeSpacesOrder: ObservableObject {
-    static let shared = NativeSpacesOrder(system: .live)
+    private(set) static weak var existing: NativeSpacesOrder?
+    static let shared: NativeSpacesOrder = {
+        let order = NativeSpacesOrder(system: .live)
+        existing = order
+        return order
+    }()
     @Published private(set) var fixedOrder: Bool?
     @Published private(set) var isApplying = false
     @Published private(set) var isManaged = false

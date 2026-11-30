@@ -321,6 +321,7 @@ public final class UtilityWorkspace: ObservableObject {
 
     public var needsRestartToUnload: Bool { FeatureRuntime.shared.needsRestartToUnload }
     public func restartToReleaseMemory() { FeatureRuntime.shared.relaunchApp() }
+    public func shouldAllowTermination() -> Bool { FeatureRuntime.shared.shouldAllowTermination() }
     public func clearFeatureNotice() { featureNotice = nil }
     func reportFeatureNotice(_ message: String) { featureNotice = message }
 

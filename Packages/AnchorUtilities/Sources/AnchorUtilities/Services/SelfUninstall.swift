@@ -13,6 +13,7 @@ import ServiceManagement
 /// bundle id; and the only thing deleted is the app's own bundle, which is moved
 /// to the Trash (reversible). Nothing leaves the machine.
 enum SelfUninstall {
+    private(set) static var isUninstalling = false
     private static var bundleID: String { Bundle.main.bundleIdentifier ?? "com.arronlingham.Anchor" }
 
     /// Resets every TCC permission the app holds, drops the login item and the
@@ -73,6 +74,7 @@ enum SelfUninstall {
         // rearming services in the app that remains installed.
         func stop(_ body: String, sleepRestored: Bool = false) {
             DispatchQueue.main.async {
+                isUninstalling = false
                 if sleepRestored { KeepAwakeManager.shared.resumeAfterSystemTeardown() }
                 Permissions.shared.refresh()
                 FeatureRuntime.shared.sync(AppFeature.allCases)
@@ -81,6 +83,11 @@ enum SelfUninstall {
             }
         }
         DispatchQueue.main.async {
+            if let reason = FeatureRuntime.shared.terminationBlockedReason(for: .uninstall) {
+                onFailure(reason)
+                return
+            }
+            isUninstalling = true
             guard suspendInputInterceptors() else {
                 stop(L10n.shared.s.advancedUninstallFailedBody)
                 return
@@ -122,7 +129,7 @@ enum SelfUninstall {
                     // could still leave this app installed.
                     detachLoginItem()
                     removePreferences()
-                    DispatchQueue.main.async { trashOwnBundleAndQuit() }
+                    DispatchQueue.main.async { trashOwnBundleAndQuit(onFailure: onFailure) }
                 }
             }
         }
@@ -269,9 +276,12 @@ enum SelfUninstall {
     /// path is the running app's own location, checked to be an `.app`, so this
     /// can only ever remove this app. A detached helper does the move so the
     /// bundle is not mutated while it is running.
-    private static func trashOwnBundleAndQuit() {
+    private static func trashOwnBundleAndQuit(onFailure: (String) -> Void) {
         let app = Bundle.main.bundlePath
-        guard app.hasSuffix(".app"), app != "/" else { NSApp.terminate(nil); return }
+        guard app.hasSuffix(".app"), app != "/" else {
+            FeatureRuntime.shared.terminateAfterPreflight()
+            return
+        }
         let pid = ProcessInfo.processInfo.processIdentifier
         let script = """
         #!/bin/sh
@@ -303,9 +313,11 @@ enum SelfUninstall {
             // to exit, so a child left in our session would be torn down with
             // us before it ever gets to move the bundle.
             try DetachedProcess.spawn("/bin/sh", [scriptURL.path, app, "\(pid)"])
-            NSApp.terminate(nil)
+            FeatureRuntime.shared.terminateAfterPreflight()
         } catch {
             try? FileManager.default.removeItem(at: scriptURL)
+            isUninstalling = false
+            onFailure(L10n.shared.s.advancedUninstallFailedBody)
         }
     }
 }
