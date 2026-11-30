@@ -130,14 +130,20 @@ final class FeatureRuntime: ObservableObject {
 
     private let serviceBindings: [AppFeature: () -> Void]
     private let isOperationActive: (ProtectedUtilityOperation) -> Bool
+    private let reserveHostTermination: () -> UtilityWorkspace.HostTerminationReservation
     private var terminationPreauthorized = false
+    private var releaseHostTermination: (() -> Void)?
 
     /// Injected bindings keep lifecycle tests independent of input hooks,
     /// camera permissions and other real hardware.
     init(bindings: [AppFeature: () -> Void]? = nil,
-         isOperationActive: ((ProtectedUtilityOperation) -> Bool)? = nil) {
+         isOperationActive: ((ProtectedUtilityOperation) -> Bool)? = nil,
+         reserveHostTermination: (() -> UtilityWorkspace.HostTerminationReservation)? = nil) {
         serviceBindings = bindings ?? Self.bindings
         self.isOperationActive = isOperationActive ?? Self.readOperationStatus
+        self.reserveHostTermination = reserveHostTermination ?? {
+            UtilityWorkspace.shared.onReserveHostTermination?() ?? .ready(release: {})
+        }
     }
 
     /// True while something that loaded this session is now uninstalled, so
@@ -161,9 +167,14 @@ final class FeatureRuntime: ObservableObject {
     /// first: a reopen that arrives while the app is still here does nothing,
     /// and the restart ends as a plain quit.
     func relaunchApp(beforeTermination: () -> Void = {}) {
-        if let reason = Self.prepareRelaunch(blockedReason: terminationBlockedReason(for: .restart),
+        if let reason = reserveTermination(for: .restart) {
+            QuickToolHUD.show(icon: "exclamationmark.triangle", message: reason)
+            return
+        }
+        if let reason = Self.prepareRelaunch(blockedReason: nil,
                                              startHelper: startRelaunchHelper,
                                              beforeTermination: beforeTermination) {
+            cancelTerminationReservation()
             QuickToolHUD.show(icon: "exclamationmark.triangle", message: reason)
             return
         }
@@ -181,22 +192,45 @@ final class FeatureRuntime: ObservableObject {
     }
 
     func shouldAllowTermination() -> Bool {
-        guard let reason = terminationBlockedReason(for: .quit) else { return true }
+        if terminationPreauthorized { return true }
+        guard let reason = reserveTermination(for: .quit) else { return true }
         QuickToolHUD.show(icon: "exclamationmark.triangle", message: reason)
         return false
+    }
+
+    /// A successful reservation closes native admission before any helper is
+    /// staged. A background transaction cannot begin between preflight and quit.
+    func reserveTermination(for action: AppExitAction) -> String? {
+        if let reason = terminationBlockedReason(for: action) { return reason }
+        switch reserveHostTermination() {
+        case .blocked(let reason): return reason
+        case .ready(let release):
+            releaseHostTermination = release
+            return nil
+        }
+    }
+
+    func cancelTerminationReservation() {
+        let release = releaseHostTermination
+        releaseHostTermination = nil
+        release?()
     }
 
     /// The delegate must not repeat the preflight after a settings import or
     /// an uninstall has already committed its preferences.
     func terminateAfterPreflight(_ terminate: () -> Void = { NSApp.terminate(nil) }) {
         terminationPreauthorized = true
-        defer { terminationPreauthorized = false }
+        defer {
+            terminationPreauthorized = false
+            cancelTerminationReservation()
+        }
         terminate()
     }
 
     func terminationBlockedReason(for action: AppExitAction) -> String? {
         if action == .quit, terminationPreauthorized { return nil }
         if SelfUninstall.isUninstalling { return "Wait for Anchor to finish uninstalling." }
+        if releaseHostTermination != nil { return "Anchor is already preparing to close." }
         let recorder = ScreenRecorderService.existing
         let screenshot = ScreenshotService.existing
         if let reason = CaptureDisablementGuard.relaunchReason(

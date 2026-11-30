@@ -75,6 +75,7 @@ enum SelfUninstall {
         func stop(_ body: String, sleepRestored: Bool = false) {
             DispatchQueue.main.async {
                 isUninstalling = false
+                FeatureRuntime.shared.cancelTerminationReservation()
                 if sleepRestored { KeepAwakeManager.shared.resumeAfterSystemTeardown() }
                 Permissions.shared.refresh()
                 FeatureRuntime.shared.sync(AppFeature.allCases)
@@ -83,7 +84,7 @@ enum SelfUninstall {
             }
         }
         DispatchQueue.main.async {
-            if let reason = FeatureRuntime.shared.terminationBlockedReason(for: .uninstall) {
+            if let reason = FeatureRuntime.shared.reserveTermination(for: .uninstall) {
                 onFailure(reason)
                 return
             }
@@ -317,6 +318,7 @@ enum SelfUninstall {
         } catch {
             try? FileManager.default.removeItem(at: scriptURL)
             isUninstalling = false
+            FeatureRuntime.shared.cancelTerminationReservation()
             onFailure(L10n.shared.s.advancedUninstallFailedBody)
         }
     }

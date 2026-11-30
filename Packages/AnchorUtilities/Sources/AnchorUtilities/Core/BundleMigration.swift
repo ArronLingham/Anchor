@@ -44,7 +44,7 @@ enum BundleMigration {
         let newPath = parent.appendingPathComponent(newName).path
         guard oldPath != newPath,
               FileManager.default.isWritableFile(atPath: parent.path) else { return false }
-        if let reason = FeatureRuntime.shared.terminationBlockedReason(for: .restart) {
+        if let reason = FeatureRuntime.shared.reserveTermination(for: .restart) {
             QuickToolHUD.show(icon: "exclamationmark.triangle", message: reason)
             return false
         }
@@ -82,6 +82,7 @@ enum BundleMigration {
             try DetachedProcess.spawn("/bin/sh", [scriptURL.path, oldPath, newPath, "\(pid)"])
         } catch {
             try? FileManager.default.removeItem(at: scriptURL)
+            FeatureRuntime.shared.cancelTerminationReservation()
             return false   // could not stage the rename; keep running as we are
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {

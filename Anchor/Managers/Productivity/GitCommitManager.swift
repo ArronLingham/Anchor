@@ -18,6 +18,7 @@
  */
 
 import AppKit
+import AnchorUtilities
 import Combine
 import Defaults
 import Foundation
@@ -73,6 +74,13 @@ final class GitCommitManager: ObservableObject {
     private var started = false
     nonisolated private static let runGate = DailyCommitRunGate()
     nonisolated private static let seedLock = NSLock()
+
+    nonisolated static func reserveTermination() -> UtilityWorkspace.HostTerminationReservation {
+        guard let reservation = runGate.reserveTermination() else {
+            return .blocked("Wait for Daily Commit to finish before closing Anchor.")
+        }
+        return .ready { runGate.cancelTermination(reservation) }
+    }
 
     private init() {
         lastRunAt = Defaults[.gitDailyCommitLastRun]
@@ -478,6 +486,10 @@ final class GitCommitManager: ObservableObject {
 
         let gitDir = await git(["rev-parse", "--git-dir"], in: path)
         let gitDirPath = gitDir.out.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard gitDir.status == 0, !gitDirPath.isEmpty else {
+            return RunRecord(repo: name, succeeded: false,
+                             detail: firstLine(gitDir.err))
+        }
         let resolvedGitDir = gitDirPath.hasPrefix("/")
             ? gitDirPath
             : (path as NSString).appendingPathComponent(gitDirPath)
@@ -490,23 +502,30 @@ final class GitCommitManager: ObservableObject {
         }
 
         let message = renderedMessage()
+        let stagesChanges = Defaults[.gitDailyCommitStageChanges]
         var committedRealWork = false
 
-        if Defaults[.gitDailyCommitStageChanges] {
+        if stagesChanges {
             let status = await git(["status", "--porcelain"], in: path)
+            guard status.status == 0 else {
+                return RunRecord(repo: name, succeeded: false, detail: firstLine(status.err))
+            }
             if !status.out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let add = await git(["add", "-A"], in: path)
                 guard add.status == 0 else {
                     return RunRecord(repo: name, succeeded: false,
-                                     detail: String(localized: "git add failed"))
+                                     detail: firstLine(add.err))
                 }
                 committedRealWork = true
             }
         }
 
-        // --allow-empty covers both paths: nothing staged, or staged changes
-        // that turn out to be a no-op.
-        let commit = await git(["commit", "--allow-empty", "-m", message], in: path)
+        // The empty checkpoint leaves even previously staged work in the
+        // user's index. Git uses a separate index for --only with no paths.
+        var arguments = ["commit", "--allow-empty"]
+        if !stagesChanges { arguments.append("--only") }
+        arguments += ["-m", message]
+        let commit = await git(arguments, in: path)
         guard commit.status == 0 else {
             return RunRecord(
                 repo: name, succeeded: false,
@@ -584,49 +603,19 @@ final class GitCommitManager: ObservableObject {
     ) async -> (status: Int32, out: String, err: String) {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                let process = Process()
-                process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-                process.arguments = arguments
-                process.currentDirectoryURL = URL(fileURLWithPath: directory)
-
                 var environment = ProcessInfo.processInfo.environment
                 environment["GIT_TERMINAL_PROMPT"] = "0"
                 environment["GIT_ASKPASS"] = "/usr/bin/true"
                 environment["SSH_ASKPASS"] = "/usr/bin/true"
                 environment["GIT_OPTIONAL_LOCKS"] = "0"
-                process.environment = environment
-
-                let outPipe = Pipe()
-                let errPipe = Pipe()
-                process.standardOutput = outPipe
-                process.standardError = errPipe
-
-                do {
-                    try process.run()
-                } catch {
-                    continuation.resume(returning: (-1, "", error.localizedDescription))
-                    return
-                }
-
-                // Read before waiting: a pipe that fills up blocks the child,
-                // which would then never exit and defeat the timeout below.
-                let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-
-                let deadline = Date().addingTimeInterval(timeout)
-                while process.isRunning, Date() < deadline {
-                    usleep(50_000)
-                }
-                if process.isRunning {
-                    process.terminate()
-                    continuation.resume(returning: (-1, "", "timed out"))
-                    return
-                }
-
+                let result = BoundedProcessRunner.runSeparatedInNewSession(
+                    "/usr/bin/git", ["-C", directory] + arguments,
+                    timeout: timeout, maxOutputBytes: 128 * 1024, environment: environment)
                 continuation.resume(returning: (
-                    process.terminationStatus,
-                    String(decoding: outData, as: UTF8.self),
-                    String(decoding: errData, as: UTF8.self)
+                    result.status,
+                    String(decoding: result.standardOutput, as: UTF8.self),
+                    result.timedOut ? String(localized: "Git timed out")
+                        : String(decoding: result.standardError, as: UTF8.self)
                 ))
             }
         }

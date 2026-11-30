@@ -44,6 +44,34 @@ final class FeatureResourceTests: XCTestCase {
         XCTAssertEqual(runtime.terminationBlockedReason(for: .quit), reason)
     }
 
+    func testTerminationReservesNativeAdmissionAndReleasesItOnFailure() {
+        var held = false
+        var nativeWork = true
+        let runtime = FeatureRuntime(bindings: [:], isOperationActive: { _ in false },
+            reserveHostTermination: {
+                if nativeWork { return .blocked("Daily Commit is running") }
+                XCTAssertFalse(held)
+                held = true
+                return .ready { held = false }
+            })
+
+        XCTAssertEqual(runtime.reserveTermination(for: .restart), "Daily Commit is running")
+        XCTAssertFalse(held)
+        nativeWork = false
+        XCTAssertNil(runtime.reserveTermination(for: .restart))
+        XCTAssertTrue(held)
+        XCTAssertNotNil(runtime.reserveTermination(for: .quit))
+        runtime.cancelTerminationReservation()
+        XCTAssertFalse(held)
+
+        XCTAssertNil(runtime.reserveTermination(for: .restart))
+        runtime.terminateAfterPreflight {
+            XCTAssertTrue(held)
+            XCTAssertTrue(runtime.shouldAllowTermination())
+        }
+        XCTAssertFalse(held)
+    }
+
     func testScreenshotImportRejectsQueuedReadsAndDeferredPresentationAfterEitherOwnerRetires() throws {
         for retireSource in [true, false] {
             let source = ClipboardPresentationGate()

@@ -319,7 +319,7 @@ final class UpdateService: ObservableObject {
     /// writable by this user (standard account with the app in /Applications),
     /// the script runs through an admin prompt instead of failing silently.
     private func launchInstaller(dmgPath: String, offered: String?) {
-        if let reason = FeatureRuntime.shared.terminationBlockedReason(for: .restart) {
+        if let reason = FeatureRuntime.shared.reserveTermination(for: .restart) {
             abortInstall(dmgPath: dmgPath, offered: offered)
             QuickToolHUD.show(icon: "exclamationmark.triangle", message: reason)
             return
@@ -329,6 +329,7 @@ final class UpdateService: ObservableObject {
         let fm = FileManager.default
 
         guard let resultURL = Self.installResultURL, let expectedVersion = offered else {
+            FeatureRuntime.shared.cancelTerminationReservation()
             abortInstall(dmgPath: dmgPath, offered: offered)
             return
         }
@@ -360,6 +361,7 @@ final class UpdateService: ObservableObject {
             try UpdateInstallerSupport.installerScript()
                 .write(to: scriptURL, atomically: true, encoding: .utf8)
         } catch {
+            FeatureRuntime.shared.cancelTerminationReservation()
             failInstall(dmgPath: dmgPath, message: error.localizedDescription)
             return
         }
@@ -372,6 +374,7 @@ final class UpdateService: ObservableObject {
                                        "\(getuid())", expectedVersion])
         } catch {
             try? FileManager.default.removeItem(at: scriptURL)
+            FeatureRuntime.shared.cancelTerminationReservation()
             failInstall(dmgPath: dmgPath, message: error.localizedDescription)
             return
         }
@@ -404,10 +407,14 @@ final class UpdateService: ObservableObject {
         ExtraBrightnessService.shared.stop()
         AdminShell.runInProcess(command, prompt: L10n.shared.s.adminPromptUpdate) { [weak self] granted in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self else {
+                    FeatureRuntime.shared.cancelTerminationReservation()
+                    return
+                }
                 if granted {
                     FeatureRuntime.shared.terminateAfterPreflight()
                 } else {
+                    FeatureRuntime.shared.cancelTerminationReservation()
                     ExtraBrightnessService.shared.syncWithPreferences()
                     // The user dismissed the admin prompt: keep the offer so
                     // the button simply works again.

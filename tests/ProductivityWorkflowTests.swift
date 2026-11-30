@@ -49,7 +49,15 @@ struct ProductivityWorkflowTests {
         check(DailyCommitCountPolicy.nextCatchUp(after: windowEnd, end: windowEnd, remaining: 1) == nil, "no catch-up is scheduled after the window")
         let runGate = DailyCommitRunGate()
         check(runGate.begin() && !runGate.begin(), "concurrent commit runs cannot claim the same slot")
+        check(runGate.reserveTermination() == nil, "quit is refused during an admitted Git transaction")
         runGate.end()
+        let priorExit = runGate.reserveTermination()!
+        check(!runGate.begin(), "an approved quit rejects new Git transactions")
+        runGate.cancelTermination(priorExit)
+        let currentExit = runGate.reserveTermination()!
+        runGate.cancelTermination(priorExit)
+        check(!runGate.begin(), "an old cancellation cannot release a newer quit")
+        runGate.cancelTermination(currentExit)
         check(runGate.begin(), "a completed run releases the next slot")
         runGate.end()
         let search = AnchorQuicklink(title: "Search", keyword: "g", target: "https://example.com/search?q={query}")

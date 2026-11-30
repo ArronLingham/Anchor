@@ -20,6 +20,11 @@ public struct UtilityFeature: Identifiable, Equatable {
 /// The only boundary between Anchor and the native utility engines. No second
 /// application delegate, updater, main menu, or executable owns app lifecycle.
 public final class UtilityWorkspace: ObservableObject {
+    public enum HostTerminationReservation {
+        case ready(release: () -> Void)
+        case blocked(String)
+    }
+
     public static let shared = UtilityWorkspace()
     @Published public private(set) var revision = 0
     @Published public private(set) var favorites: [String]
@@ -34,6 +39,7 @@ public final class UtilityWorkspace: ObservableObject {
     public var onShowAnchorMenuIcon: (() -> Void)?
     public var onWindowActivityChange: ((Bool) -> Void)?
     public var onMicrophoneMuteChange: ((Bool) -> Void)?
+    public var onReserveHostTermination: (() -> HostTerminationReservation)?
 
     lazy var host = AppDelegate()
     private var started = false

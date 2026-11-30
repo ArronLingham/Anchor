@@ -49,6 +49,7 @@ final class DailyCommitRunGate {
     private let lock = NSLock()
     private var active = false
     private var generation = UUID()
+    private var terminationReservation: UUID?
 
     var automaticTicket: UUID { lock.withLock { generation } }
 
@@ -62,9 +63,24 @@ final class DailyCommitRunGate {
 
     func begin() -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard !active else { return false }
+        guard !active, terminationReservation == nil else { return false }
         active = true
         return true
+    }
+
+    func reserveTermination() -> UUID? {
+        lock.withLock {
+            guard !active, terminationReservation == nil else { return nil }
+            let reservation = UUID()
+            terminationReservation = reservation
+            return reservation
+        }
+    }
+
+    func cancelTermination(_ reservation: UUID) {
+        lock.withLock {
+            if terminationReservation == reservation { terminationReservation = nil }
+        }
     }
 
     func end() {

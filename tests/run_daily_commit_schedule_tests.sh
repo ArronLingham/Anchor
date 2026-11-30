@@ -64,7 +64,18 @@ extension Defaults.Key where Value == String {
 }
 SWIFT
 swiftc -emit-library -emit-module -module-name Defaults "$work/Defaults.swift" -o "$work/libDefaults.dylib"
-swiftc -I "$work" -L "$work" -lDefaults -Xlinker -rpath -Xlinker "$work" \
+cat > "$work/UtilityWorkspace.swift" <<'SWIFT'
+public enum UtilityWorkspace {
+    public enum HostTerminationReservation {
+        case ready(release: () -> Void)
+        case blocked(String)
+    }
+}
+SWIFT
+swiftc -emit-library -emit-module -module-name AnchorUtilities \
+  Packages/AnchorUtilities/Sources/AnchorUtilities/Services/BoundedProcessRunner.swift \
+  "$work/UtilityWorkspace.swift" -o "$work/libAnchorUtilities.dylib"
+swiftc -I "$work" -L "$work" -lDefaults -lAnchorUtilities -Xlinker -rpath -Xlinker "$work" \
   Anchor/Models/ProductivityWorkflows.swift Anchor/Managers/Productivity/GitCommitManager.swift \
   tests/DailyCommitScheduleTests.swift -o "$work/check"
 "$work/check"

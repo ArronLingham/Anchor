@@ -94,6 +94,7 @@ final class UtilityIntegration: ObservableObject {
         workspace.onMicrophoneMuteChange = { muted in
             MainActor.assumeIsolated { AudioDeviceToolsManager.shared.updateGlobalMicrophoneMute(muted) }
         }
+        workspace.onReserveHostTermination = GitCommitManager.reserveTermination
         subscription = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification,
                                                            object: UserDefaults.standard)
             .receive(on: DispatchQueue.main)

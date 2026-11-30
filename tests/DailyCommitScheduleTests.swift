@@ -1,4 +1,5 @@
 import AppKit
+import AnchorUtilities
 import Defaults
 import Foundation
 
@@ -88,23 +89,19 @@ struct DailyCommitScheduleTests {
         let temporaryRepo = FileManager.default.temporaryDirectory.appendingPathComponent("anchor-commit-test-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: temporaryRepo, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: temporaryRepo) }
+        for key in ProcessInfo.processInfo.environment.keys where key.hasPrefix("GIT_") {
+            unsetenv(key)
+        }
         setenv("GIT_CONFIG_GLOBAL", "/dev/null", 1)
         setenv("GIT_CONFIG_SYSTEM", "/dev/null", 1)
         func git(_ args: [String], in directory: URL? = nil) throws -> String {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-            process.arguments = args
-            process.currentDirectoryURL = directory ?? temporaryRepo
-            let output = Pipe()
-            process.standardOutput = output
-            process.standardError = Pipe()
-            try process.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0 else { throw NSError(domain: "DailyCommitTest", code: Int(process.terminationStatus)) }
-            return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            let result = BoundedProcessRunner.runSeparatedInNewSession(
+                "/usr/bin/git", ["-C", (directory ?? temporaryRepo).path] + args,
+                timeout: 3, maxOutputBytes: 4096)
+            guard result.status == 0 else { throw NSError(domain: "DailyCommitTest", code: Int(result.status)) }
+            return String(decoding: result.standardOutput, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        _ = try git(["init", "-q"])
+        _ = try git(["init", "-q", "--template="])
         _ = try git(["config", "user.name", "Anchor Test"])
         _ = try git(["config", "user.email", "anchor-test@example.invalid"])
         _ = try git(["config", "commit.gpgsign", "false"])
@@ -130,13 +127,18 @@ struct DailyCommitScheduleTests {
 
         let other = temporaryRepo.appendingPathComponent("another")
         try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
-        _ = try git(["init", "-q"], in: other)
+        _ = try git(["init", "-q", "--template="], in: other)
         _ = try git(["config", "user.name", "Anchor Test"], in: other)
         _ = try git(["config", "user.email", "anchor-test@example.invalid"], in: other)
         _ = try git(["config", "commit.gpgsign", "false"], in: other)
         let hook = temporaryRepo.appendingPathComponent(".git/hooks/pre-commit")
+        try FileManager.default.createDirectory(at: hook.deletingLastPathComponent(), withIntermediateDirectories: true)
         let entered = temporaryRepo.appendingPathComponent(".git/anchor-entered")
         let release = temporaryRepo.appendingPathComponent(".git/anchor-release")
+        try Data("existing staged work".utf8).write(to: temporaryRepo.appendingPathComponent("staged.txt"))
+        _ = try git(["add", "--", "staged.txt"])
+        let stagedTree = try git(["write-tree"])
+        let initialTree = try git(["rev-parse", "HEAD^{tree}"])
         try """
         #!/bin/sh
         touch .git/anchor-entered
@@ -161,6 +163,10 @@ struct DailyCommitScheduleTests {
             try await Task.sleep(for: .milliseconds(25))
         }
         check(FileManager.default.fileExists(atPath: entered.path), "the first repository reached the transaction hook")
+        if case .ready(let releaseTermination) = GitCommitManager.reserveTermination() {
+            releaseTermination()
+            check(false, "an accepted Git transaction refuses termination")
+        }
         Defaults[.gitDailyCommitEnabled] = false
         Defaults[.gitDailyCommitEnabled] = true
         try Data().write(to: release)
@@ -170,6 +176,26 @@ struct DailyCommitScheduleTests {
         check(acceptedCount == "2", "the accepted repository finishes after disablement")
         check(untouchedCount == "0", "rapid re-enable cannot launch a second repository from the old run")
         check(Defaults[.gitDailyCommitDoneToday] == 1, "the accepted run retains its quota bookkeeping")
+        let checkpointTree = try git(["rev-parse", "HEAD^{tree}"])
+        let pendingTree = try git(["write-tree"])
+        check(checkpointTree == initialTree && pendingTree == stagedTree, "an empty checkpoint preserves the staged index")
+
+        if case .ready(let releaseTermination) = GitCommitManager.reserveTermination() {
+            await manager.performRun(trigger: "reserved-exit", force: true)
+            let reservedCount = try git(["rev-list", "--count", "HEAD"])
+            check(reservedCount == acceptedCount, "an approved exit blocks a new manual run")
+            releaseTermination()
+        } else {
+            check(false, "an idle app can reserve termination after the Git transaction")
+        }
+
+        Defaults[.gitDailyCommitEnabled] = false
+        Defaults[.gitDailyCommitRepos] = [temporaryRepo.path]
+        Defaults[.gitDailyCommitStageChanges] = true
+        try FileManager.default.removeItem(at: other)
+        await manager.performRun(trigger: "explicit-staging", force: true)
+        let included = try git(["show", "HEAD:staged.txt"])
+        check(included == "existing staged work", "the explicit staging option can commit user files")
         print("Daily Commit scheduling: \(failures == 0 ? "passed" : "failed")")
         if failures != 0 { exit(1) }
     }
