@@ -390,6 +390,51 @@ final class FeatureResourceTests: XCTestCase {
         wait(for: [legacyRemoved], timeout: 5)
         XCTAssertNil(ScreenshotLastCaptureStore.load())
     }
+
+    func testLastCaptureDiskReadRejectsACompletedDiscardAndFindsAReplacement() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        ScreenshotLastCaptureStore.useTestingDirectory(root)
+        defer {
+            ScreenshotLastCaptureStore.useTestingDirectory(nil)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let context = try XCTUnwrap(CGContext(data: nil, width: 4, height: 4,
+                                              bitsPerComponent: 8, bytesPerRow: 0,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try XCTUnwrap(context.makeImage())
+        let old = UUID()
+        let identity = ScreenshotLastCaptureStore.Identity.tagged(old)
+        let url = root.appendingPathComponent("LatestScreenshot.png")
+        let png = try XCTUnwrap(ScreenshotRenderer.pngData(from: image, scale: 1, historyID: old))
+
+        for discardAlreadyStarted in [false, true] {
+            try png.write(to: url)
+            if discardAlreadyStarted { ScreenshotLastCaptureStore.beginDiscard(identity) }
+            var discardedDuringRead = false
+            let result = ScreenshotLastCaptureStore.load {
+                if !discardAlreadyStarted { ScreenshotLastCaptureStore.beginDiscard(identity) }
+                XCTAssertTrue(ScreenshotLastCaptureStore.removeMatching(identity, at: url))
+                ScreenshotLastCaptureStore.endDiscard(identity)
+                discardedDuringRead = true
+            }
+            XCTAssertTrue(discardedDuringRead)
+            XCTAssertNil(result, "Decoded bytes must not reopen a discarded screenshot")
+        }
+
+        try png.write(to: url)
+        let replacement = UUID()
+        let capture = ScreenshotSelectionController.Capture(image: image, scale: 1, anchorRect: .zero)
+        var replacedDuringRead = false
+        let result = ScreenshotLastCaptureStore.load {
+            guard !replacedDuringRead else { return }
+            replacedDuringRead = true
+            ScreenshotLastCaptureStore.save(capture, historyID: replacement)
+        }
+        XCTAssertTrue(replacedDuringRead)
+        XCTAssertEqual(result?.historyID, replacement)
+    }
     #endif
 
     func testLastCaptureDiscardPreservesNewerAndLegacyFiles() throws {
@@ -427,7 +472,7 @@ final class FeatureResourceTests: XCTestCase {
     }
 
     func testLastCaptureDiscardGateKeepsNewerCaptureAvailable() {
-        let gate = ScreenshotLastCaptureDiscardGate()
+        var gate = ScreenshotLastCaptureDiscardGate()
         let old = ScreenshotLastCaptureStore.Identity.tagged(UUID())
         let newer = ScreenshotLastCaptureStore.Identity.tagged(UUID())
         gate.begin(old)

@@ -1448,7 +1448,7 @@ enum ScreenshotLastCaptureStore {
     private static let stateLock = NSLock()
     private static var generation = 0
     private static var pendingCapture: Record?
-    private static let discardGate = ScreenshotLastCaptureDiscardGate()
+    private static var discardGate = ScreenshotLastCaptureDiscardGate()
     #if ANCHOR_UTILITIES_DEVELOPMENT
     private static var testingDirectory: URL?
     static func useTestingDirectory(_ directory: URL?) {
@@ -1531,21 +1531,37 @@ enum ScreenshotLastCaptureStore {
         stateLock.unlock()
     }
 
-    static func load() -> Record? {
-        stateLock.lock()
-        let pending = pendingCapture
-        stateLock.unlock()
-        if let pending {
-            return isDiscarding(pending.cacheIdentity) ? nil : pending
-        }
+    static func load(beforeAcceptingDiskRecord: () -> Void = {}) -> Record? {
+        // Retry once when the record changed during a disk read, so an
+        // unrelated discard or a replacement save can still return the latest.
+        for _ in 0..<2 {
+            stateLock.lock()
+            if let pendingCapture {
+                let result = discardGate.blocks(pendingCapture.cacheIdentity) ? nil : pendingCapture
+                stateLock.unlock()
+                return result
+            }
+            let saveGeneration = generation
+            let discardRevision = discardGate.revision
+            stateLock.unlock()
 
-        guard let fileURL else { return nil }
-        guard let data = try? Data(contentsOf: fileURL, options: .mappedIfSafe),
-              let source = CGImageSourceCreateWithData(data as CFData, nil),
-              var record = decode(source) else { return nil }
-        record.cacheIdentity = record.historyID.map { .tagged($0) }
-            ?? .legacyDigest(Data(SHA256.hash(data: data)))
-        return isDiscarding(record.cacheIdentity) ? nil : record
+            guard let fileURL,
+                  let data = try? Data(contentsOf: fileURL, options: .mappedIfSafe),
+                  let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  var record = decode(source) else { return nil }
+            record.cacheIdentity = record.historyID.map { .tagged($0) }
+                ?? .legacyDigest(Data(SHA256.hash(data: data)))
+            beforeAcceptingDiskRecord()
+
+            stateLock.lock()
+            // Mapped PNG bytes can outlive a successful removal. Checking
+            // only the current set of discards could return a removed image.
+            let unchanged = generation == saveGeneration && discardGate.revision == discardRevision
+            let blocked = discardGate.blocks(record.cacheIdentity)
+            stateLock.unlock()
+            if unchanged { return blocked ? nil : record }
+        }
+        return nil
     }
 
     static func decode(_ source: CGImageSource) -> Record? {
@@ -1566,21 +1582,26 @@ enum ScreenshotLastCaptureStore {
         return Record(capture: capture, historyID: historyID, cacheIdentity: historyID.map { .tagged($0) })
     }
 
-    private static func isDiscarding(_ identity: Identity?) -> Bool {
-        discardGate.blocks(identity)
+    static func beginDiscard(_ identity: Identity) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        discardGate.begin(identity)
     }
 
-    static func beginDiscard(_ identity: Identity) { discardGate.begin(identity) }
-    static func endDiscard(_ identity: Identity) { discardGate.end(identity) }
+    static func endDiscard(_ identity: Identity) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        discardGate.end(identity)
+    }
 
     /// Serializing with saves means an older discard cannot remove a newer
     /// queued write. Block the matching shortcut while removal is pending.
     static func discard(_ identity: Identity, completion: @escaping (Bool) -> Void) {
-        discardGate.begin(identity)
         stateLock.lock()
+        discardGate.begin(identity)
         writeQueue.async {
             let success = fileURL.map { removeMatching(identity, at: $0) } ?? false
-            discardGate.end(identity)
+            endDiscard(identity)
             DispatchQueue.main.async { completion(success) }
         }
         stateLock.unlock()
@@ -1653,21 +1674,24 @@ enum ScreenshotLastCaptureStore {
 
 /// Multiple editors may discard the same capture while another capture is
 /// already pending; block only matching shortcut loads until all finish.
-final class ScreenshotLastCaptureDiscardGate {
-    private let lock = NSLock()
+struct ScreenshotLastCaptureDiscardGate {
+    private(set) var revision = 0
     private var counts: [ScreenshotLastCaptureStore.Identity: Int] = [:]
-    func begin(_ identity: ScreenshotLastCaptureStore.Identity) {
-        lock.lock(); defer { lock.unlock() }
+
+    mutating func begin(_ identity: ScreenshotLastCaptureStore.Identity) {
+        revision &+= 1
         counts[identity, default: 0] += 1
     }
-    func end(_ identity: ScreenshotLastCaptureStore.Identity) {
-        lock.lock(); defer { lock.unlock() }
-        if let count = counts[identity], count > 1 { counts[identity] = count - 1 }
+
+    mutating func end(_ identity: ScreenshotLastCaptureStore.Identity) {
+        guard let count = counts[identity] else { return }
+        revision &+= 1
+        if count > 1 { counts[identity] = count - 1 }
         else { counts.removeValue(forKey: identity) }
     }
+
     func blocks(_ identity: ScreenshotLastCaptureStore.Identity?) -> Bool {
         guard let identity else { return false }
-        lock.lock(); defer { lock.unlock() }
         return (counts[identity] ?? 0) > 0
     }
 }
