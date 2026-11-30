@@ -38,6 +38,34 @@ struct MediaAdapterPipeLifecycleTests {
         await closedHandler.readJSONLines(as: Int.self) { _ in
             preconditionFailure("Closed media adapter emitted a value")
         }
+        let retired = MediaAdapterLifetime()
+        retired.stop()
+        let forbidden = Process()
+        forbidden.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        let launchedRetired = try retired.start(process: forbidden, pipe: JSONLinesPipeHandler()) {
+            preconditionFailure("Retired adapter started a reader")
+        }
+        precondition(!launchedRetired && !retired.isRunning && !retired.acceptsUpdates)
+
+        let replacement = MediaAdapterLifetime()
+        let liveChild = Process()
+        liveChild.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        liveChild.arguments = ["30"]
+        let livePipe = JSONLinesPipeHandler()
+        liveChild.standardOutput = await livePipe.getPipe()
+        let (ended, readerEnded) = AsyncStream<Void>.makeStream()
+        let launchedReplacement = try replacement.start(process: liveChild, pipe: livePipe) {
+            await livePipe.readJSONLines(as: Int.self) { _ in }
+            readerEnded.finish()
+        }
+        precondition(launchedReplacement && replacement.isRunning)
+        replacement.stop()
+        replacement.stop()
+        var endIterator = ended.makeAsyncIterator()
+        let closed: Void? = await endIterator.next()
+        precondition(closed == nil && !replacement.acceptsUpdates)
+        liveChild.waitUntilExit()
+        precondition(!liveChild.isRunning)
         print("Media adapter pipe delivered input and retired a pending read on close")
     }
 }

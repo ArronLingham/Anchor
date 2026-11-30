@@ -39,7 +39,7 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
     }
     
     var isWorking: Bool {
-        return process != nil && process?.isRunning == true
+        adapter.isRunning
     }
     private var lastMusicItem:
         (title: String, artist: String, album: String, duration: TimeInterval, artworkData: Data?)?
@@ -51,9 +51,7 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
     private let MRMediaRemoteSetShuffleModeFunction: @convention(c) (Int) -> Void
     private let MRMediaRemoteSetRepeatModeFunction: @convention(c) (Int) -> Void
 
-    private var process: Process?
-    private var pipeHandler: JSONLinesPipeHandler?
-    private var streamTask: Task<Void, Never>?
+    private let adapter = MediaAdapterLifetime()
 
     // MARK: - Initialization
     init?() {
@@ -82,27 +80,12 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
         MRMediaRemoteSetRepeatModeFunction = unsafeBitCast(
             MRMediaRemoteSetRepeatModePointer, to: (@convention(c) (Int) -> Void).self)
 
-        Task { await setupNowPlayingObserver() }
+        Task { [weak self] in await self?.setupNowPlayingObserver() }
     }
 
-    deinit {
-        streamTask?.cancel()
-        
-        if let pipeHandler = self.pipeHandler {
-            Task { await pipeHandler.close()
-            }
-        }
-        
-        if let process = self.process {
-            if process.isRunning {
-                process.terminate()
-                process.waitUntilExit()
-            }
-        }
+    deinit { stopMonitoring() }
 
-        self.process = nil
-        self.pipeHandler = nil
-    }
+    func stopMonitoring() { adapter.stop() }
 
     // MARK: - Protocol Implementation
     func play() async {
@@ -181,14 +164,11 @@ final class NowPlayingController: ObservableObject, MediaControllerProtocol {
             print("NowPlayingController [stderr]: \(message)")
         }
         
-        self.process = process
-        self.pipeHandler = pipeHandler
-
         do {
-            try process.run()
-            streamTask = Task { [weak self] in
+            try adapter.start(process: process, pipe: pipeHandler) { [weak self] in
                 await pipeHandler.readJSONLines(as: NowPlayingUpdate.self) { [weak self] update in
-                    await self?.handleAdapterUpdate(update)
+                    guard let self, self.adapter.acceptsUpdates else { return }
+                    await self.handleAdapterUpdate(update)
                 }
             }
         } catch {
@@ -278,6 +258,45 @@ struct NowPlayingPayload: Codable {
     let playing: Bool?
     let parentApplicationBundleIdentifier: String?
     let bundleIdentifier: String?
+}
+
+final class MediaAdapterLifetime {
+    private let lock = NSLock()
+    private var retired = false
+    private var process: Process?
+    private var pipe: JSONLinesPipeHandler?
+    private var reader: Task<Void, Never>?
+
+    var isRunning: Bool { lock.withLock { process?.isRunning == true } }
+    var acceptsUpdates: Bool { lock.withLock { !retired } }
+
+    @discardableResult
+    func start(process: Process, pipe: JSONLinesPipeHandler,
+               read: @escaping @Sendable () async -> Void) throws -> Bool {
+        try lock.withLock {
+            guard !retired, self.process == nil else { return false }
+            try process.run()
+            self.process = process
+            self.pipe = pipe
+            reader = Task { await read() }
+            return true
+        }
+    }
+
+    func stop() {
+        let resources = lock.withLock {
+            retired = true
+            let resources = (self.process, self.pipe, self.reader)
+            self.process = nil
+            self.pipe = nil
+            self.reader = nil
+            return resources
+        }
+        let (process, pipe, reader) = resources
+        reader?.cancel()
+        if let process, process.isRunning { process.terminate() }
+        if let pipe { Task { await pipe.close() } }
+    }
 }
 
 actor JSONLinesPipeHandler {

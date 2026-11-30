@@ -38,7 +38,7 @@ class FilteredNowPlayingController: ObservableObject, MediaControllerProtocol {
     }
 
     var isWorking: Bool {
-        process != nil && process?.isRunning == true
+        adapter.isRunning
     }
 
     private let mediaRemoteBundle: CFBundle
@@ -47,9 +47,7 @@ class FilteredNowPlayingController: ObservableObject, MediaControllerProtocol {
     private let MRMediaRemoteSetShuffleModeFunction: @convention(c) (Int) -> Void
     private let MRMediaRemoteSetRepeatModeFunction: @convention(c) (Int) -> Void
 
-    private var process: Process?
-    private var pipeHandler: JSONLinesPipeHandler?
-    private var streamTask: Task<Void, Never>?
+    private let adapter = MediaAdapterLifetime()
     private let targetBundleIdentifier: String
     private let controllerName: String
 
@@ -85,26 +83,12 @@ class FilteredNowPlayingController: ObservableObject, MediaControllerProtocol {
         MRMediaRemoteSetRepeatModeFunction = unsafeBitCast(
             MRMediaRemoteSetRepeatModePointer, to: (@convention(c) (Int) -> Void).self)
 
-        Task { await setupNowPlayingObserver() }
+        Task { [weak self] in await self?.setupNowPlayingObserver() }
     }
 
-    deinit {
-        streamTask?.cancel()
+    deinit { stopMonitoring() }
 
-        if let pipeHandler = self.pipeHandler {
-            Task { await pipeHandler.close() }
-        }
-
-        if let process = self.process {
-            if process.isRunning {
-                process.terminate()
-                process.waitUntilExit()
-            }
-        }
-
-        self.process = nil
-        self.pipeHandler = nil
-    }
+    func stopMonitoring() { adapter.stop() }
 
     func play() async {
         MRMediaRemoteSendCommandFunction(0, nil)
@@ -179,14 +163,11 @@ class FilteredNowPlayingController: ObservableObject, MediaControllerProtocol {
             print("\(logName) [stderr]: \(message)")
         }
 
-        self.process = process
-        self.pipeHandler = pipeHandler
-
         do {
-            try process.run()
-            streamTask = Task { [weak self] in
+            try adapter.start(process: process, pipe: pipeHandler) { [weak self] in
                 await pipeHandler.readJSONLines(as: NowPlayingUpdate.self) { [weak self] update in
-                    await self?.handleAdapterUpdate(update)
+                    guard let self, self.adapter.acceptsUpdates else { return }
+                    await self.handleAdapterUpdate(update)
                 }
             }
         } catch {
