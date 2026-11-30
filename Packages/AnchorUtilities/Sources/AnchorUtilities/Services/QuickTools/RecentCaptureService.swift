@@ -7,11 +7,29 @@ import Carbon.HIToolbox
 import ImageIO
 import SwiftUI
 
+enum RecentCaptureRecordingOpen {
+    /// The scheduler is injectable so a queued open can be held in a test
+    /// while feature ownership changes.
+    static func schedule(whileAllowed: @escaping () -> Bool,
+                         schedule: (@escaping () -> Void) -> Void,
+                         open: @escaping () -> Void) {
+        guard whileAllowed() else { return }
+        schedule {
+            guard whileAllowed() else { return }
+            open()
+        }
+    }
+}
+
 /// A bounded, on-demand list of captures. Screenshots live in this cache so
 /// copy-only captures can return after their preview closes. Recordings keep
 /// only their file path and a small thumbnail, never a second video copy.
 final class RecentCaptureService: ObservableObject {
     private static let serviceSlot = FeatureServiceSlot<RecentCaptureService>([.screenRecorder, .screenshot], make: { RecentCaptureService() }, onDisable: { $0.releaseResources() })
+    private static let openGate = ClipboardPresentationGate()
+    private static var isAvailable: Bool {
+        AppFeature.screenshot.isAvailable || AppFeature.screenRecorder.isAvailable
+    }
     static var shared: RecentCaptureService { serviceSlot.value }
     static var existing: RecentCaptureService? { serviceSlot.existing }
 
@@ -61,7 +79,8 @@ final class RecentCaptureService: ObservableObject {
 
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
-        let available = AppFeature.screenshot.isAvailable || AppFeature.screenRecorder.isAvailable
+        let available = Self.isAvailable
+        Self.openGate.update(available: available)
         let enabled = available
             && UtilityPreferences.standard.bool(forKey: DefaultsKey.recentCapturesShortcutEnabled)
         let shortcut = GlobalShortcut.saved(for: DefaultsKey.recentCapturesShortcut,
@@ -72,6 +91,7 @@ final class RecentCaptureService: ObservableObject {
     }
 
     func suspend() {
+        Self.openGate.update(available: false)
         hotkey.unregister()
         hideHistoryWindow()
     }
@@ -335,9 +355,13 @@ final class RecentCaptureService: ObservableObject {
     }
 
     func remove(_ entry: RecentCaptureEntry) {
+        remove(entry, whileAllowed: { true })
+    }
+
+    private func remove(_ entry: RecentCaptureEntry, whileAllowed: @escaping () -> Bool) {
         queue.async { [weak self] in
-            guard let self else { return }
-            guard self.store.loadIfNeeded() else { return }
+            guard let self, whileAllowed() else { return }
+            guard self.store.loadIfNeeded(), whileAllowed() else { return }
             guard self.store.entries.contains(where: { $0.id == entry.id }) else { return }
             self.store.entries.removeAll { $0.id == entry.id }
             self.store.persist()
@@ -388,21 +412,30 @@ final class RecentCaptureService: ObservableObject {
     }
 
     func open(_ entry: RecentCaptureEntry) {
-        hideHistoryWindow()
         switch entry.kind {
         case .screenshot:
             guard let ticket = ScreenshotService.restorationTicket() else { return }
+            hideHistoryWindow()
             restoreScreenshot(entry, ticket: ticket)
         case .recording:
+            guard let ticket = Self.openGate.capture(currentlyAvailable: Self.isAvailable) else { return }
+            let whileAllowed = { Self.openGate.accepts(ticket, currentlyAvailable: Self.isAvailable) }
+            guard whileAllowed() else { return }
+            hideHistoryWindow()
             guard let url = entry.recordingURL, RecentCaptureStore.isRegularFile(url) else {
-                remove(entry)
+                guard whileAllowed() else { return }
+                remove(entry, whileAllowed: whileAllowed)
                 NSSound.beep()
                 return
             }
+            guard whileAllowed() else { return }
             appDelegate()?.closePopover()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                NSWorkspace.shared.open(url)
-            }
+            RecentCaptureRecordingOpen.schedule(
+                whileAllowed: whileAllowed,
+                schedule: { action in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: action)
+                },
+                open: { NSWorkspace.shared.open(url) })
         }
     }
 
