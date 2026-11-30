@@ -87,6 +87,8 @@ __pycache__/
 /tests/*
 !/tests/NativeShelfTests.swift
 !/tests/run_native_shelf_tests.sh
+!/tests/NativeClipboardHistoryLifecycleTests.swift
+!/tests/run_native_clipboard_history_lifecycle_tests.sh
 !/tests/run_native_clipboard_panel_lifecycle_tests.sh
 !/tests/PointerButtonPressesTests.swift
 !/tests/run_pointer_button_presses_tests.sh

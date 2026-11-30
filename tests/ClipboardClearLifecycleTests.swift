@@ -34,7 +34,14 @@ final class ClipboardManager {
     private init() { Self.created += 1 }
 
     var isMonitoring = false
-    func startMonitoring() { isMonitoring = true }
+    private(set) var historyEnabled = false
+    private(set) var watchesWhileHistoryPaused = false
+    static func noteHistoryPreferenceChange() {}
+    func syncHistoryDemand(enabled: Bool) { historyEnabled = enabled }
+    func startMonitoring(whileHistoryPaused: Bool) {
+        watchesWhileHistoryPaused = whileHistoryPaused
+        isMonitoring = true
+    }
     func stopMonitoring() { isMonitoring = false }
     func ignoreChangeCount(_ count: Int) {}
 }
@@ -141,7 +148,8 @@ enum ClipboardClearLifecycleTests {
         Defaults[.autoCleanCopiedURLs] = true
         Defaults[.autoClearClipboardEnabled] = true
         await settle()
-        precondition(ClipboardManager.shared.isMonitoring)
+        precondition(ClipboardManager.shared.isMonitoring && !ClipboardManager.shared.historyEnabled)
+        precondition(ClipboardManager.shared.watchesWhileHistoryPaused)
         tools.noteClipboardChanged()
         let staleDelay = tools.timerForTest!
         Defaults[.autoClearClipboardEnabled] = false
@@ -166,10 +174,11 @@ enum ClipboardClearLifecycleTests {
         Defaults[.enableClipboardManager] = true
         Defaults[.autoCleanCopiedURLs] = false
         await settle()
-        precondition(ClipboardManager.shared.isMonitoring)
+        precondition(ClipboardManager.shared.isMonitoring && ClipboardManager.shared.historyEnabled)
+        precondition(!ClipboardManager.shared.watchesWhileHistoryPaused)
         Defaults[.enableClipboardManager] = false
         await settle()
-        precondition(!ClipboardManager.shared.isMonitoring)
+        precondition(!ClipboardManager.shared.isMonitoring && !ClipboardManager.shared.historyEnabled)
         print("Clipboard clear ownership, retired callbacks, and watcher demand passed")
     }
 

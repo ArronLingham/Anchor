@@ -23,6 +23,7 @@ import Combine
 import Foundation
 import UniformTypeIdentifiers
 import Defaults
+import os
 
 // Clipboard item data structure
 struct ClipboardItem: Identifiable, Codable {
@@ -178,6 +179,13 @@ enum ClipboardItemType: String, CaseIterable, Codable {
 
 class ClipboardManager: ObservableObject {
     static let shared = ClipboardManager()
+    // Retire scheduled callbacks at the preference edge, before main-queue
+    // reconciliation can coalesce a quick off/on into an enabled state.
+    private static let historyGeneration = OSAllocatedUnfairLock(initialState: UUID())
+
+    static func noteHistoryPreferenceChange() {
+        historyGeneration.withLock { $0 = UUID() }
+    }
     
     @Published var clipboardHistory: [ClipboardItem] = []
     @Published var pinnedItems: [ClipboardItem] = []
@@ -185,6 +193,10 @@ class ClipboardManager: ObservableObject {
     @Published private(set) var isCapturePaused = false
     @Published var workflowMessage: String?
     private var expiryWorkItem: DispatchWorkItem?
+    private var activeHistoryGeneration: UUID?
+    private var historyLoaded = false
+    private var historyBaseline = 0
+    private var watchesWhileHistoryPaused = false
     @Published private(set) var lastCopiedItemDate: Date?
     
     private var timer: Timer?
@@ -220,15 +232,41 @@ class ClipboardManager: ObservableObject {
         return clipboardDir
     }()
     
-    private init() {
-        lastChangeCount = NSPasteboard.general.changeCount
-        loadHistoryFromDefaults()
-        refreshRetention()
-        cleanupOldFiles()
-    }
+    private init() {}
     
     deinit {
+        expiryWorkItem?.cancel()
         stopMonitoring()
+    }
+
+    func syncHistoryDemand(enabled: Bool) {
+        let generation = enabled ? Self.historyGeneration.withLock { $0 } : nil
+        guard generation != activeHistoryGeneration else { return }
+        expiryWorkItem?.cancel()
+        expiryWorkItem = nil
+        activeHistoryGeneration = generation
+        if generation != nil {
+            historyBaseline = NSPasteboard.general.changeCount
+            if !historyLoaded { historyLoaded = loadHistoryFromDefaults() }
+            refreshRetention()
+        } else {
+            historyLoaded = false
+            clipboardHistory = []
+            pinnedItems = []
+            lastCopiedItemDate = nil
+            workflowMessage = nil
+        }
+    }
+
+    func historyTicket() -> UUID? {
+        guard historyLoaded, Defaults[.enableClipboardManager],
+              let activeHistoryGeneration,
+              activeHistoryGeneration == Self.historyGeneration.withLock({ $0 }) else { return nil }
+        return activeHistoryGeneration
+    }
+
+    func acceptsHistoryTicket(_ ticket: UUID) -> Bool {
+        historyTicket() == ticket
     }
     
     // MARK: - Public Methods
@@ -244,15 +282,19 @@ class ClipboardManager: ObservableObject {
     private var activitySuspended = false
 
     private var pollingAllowed: Bool {
-        ClipboardCapturePolicy.shouldPoll(isMonitoring: isMonitoring, isPaused: isCapturePaused,
+        ClipboardCapturePolicy.shouldPoll(isMonitoring: isMonitoring,
+                                          isPaused: isCapturePaused && !watchesWhileHistoryPaused,
                                           isSuspended: activitySuspended)
     }
 
-    func startMonitoring() {
-        guard !isMonitoring else { return }
-
-        isMonitoring = true
-        observeActivityGate()
+    func startMonitoring(whileHistoryPaused: Bool) {
+        watchesWhileHistoryPaused = whileHistoryPaused
+        if !isMonitoring {
+            lastChangeCount = NSPasteboard.general.changeCount
+            isMonitoring = true
+            observeActivityGate()
+        }
+        guard pollingAllowed else { timer?.invalidate(); timer = nil; return }
         if timer == nil { scheduleClipboardTimer(interval: Self.activePollInterval) }
     }
 
@@ -270,7 +312,7 @@ class ClipboardManager: ObservableObject {
                 if suspend {
                     self.timer?.invalidate()
                     self.timer = nil
-                } else if self.timer == nil && !self.isCapturePaused {
+                } else if self.timer == nil && self.pollingAllowed {
                     self.lastChangeCount = NSPasteboard.general.changeCount
                     self.scheduleClipboardTimer(interval: Self.activePollInterval)
                 }
@@ -306,26 +348,35 @@ class ClipboardManager: ObservableObject {
     }
     
     func setCapturePaused(_ paused: Bool) {
+        guard historyTicket() != nil else { return }
         isCapturePaused = paused
-        timer?.invalidate(); timer = nil
-        // Copies made while capture was paused must never be picked up on resume.
-        lastChangeCount = NSPasteboard.general.changeCount
-        if !paused && isMonitoring { scheduleClipboardTimer(interval: Self.activePollInterval) }
+        // Resume history from here without consuming a pending copy for tools
+        // that were still watching the pasteboard.
+        historyBaseline = NSPasteboard.general.changeCount
+        guard pollingAllowed else { timer?.invalidate(); timer = nil; return }
+        if timer == nil { scheduleClipboardTimer(interval: Self.activePollInterval) }
     }
 
     func refreshRetention() {
+        guard historyTicket() != nil else { return }
         let now = Date(), days = Defaults[.clipboardRetentionDays]
+        let previousCount = clipboardHistory.count
         clipboardHistory.removeAll { ClipboardCapturePolicy.isExpired(timestamp: $0.timestamp, retentionDays: days, now: now) }
-        saveHistoryToDefaults()
+        if clipboardHistory.count == previousCount { scheduleExpiry() }
+        else { saveHistoryToDefaults() }
         cleanupOldFiles()
     }
 
     private func scheduleExpiry() {
         expiryWorkItem?.cancel(); expiryWorkItem = nil
         let days = Defaults[.clipboardRetentionDays]
-        guard days > 0, let oldest = clipboardHistory.map(\.timestamp).min() else { return }
+        guard let ticket = historyTicket(), days > 0,
+              let oldest = clipboardHistory.map(\.timestamp).min() else { return }
         let delay = max(0.1, oldest.addingTimeInterval(Double(days) * 86_400).timeIntervalSinceNow)
-        let work = DispatchWorkItem { [weak self] in self?.refreshRetention() }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.acceptsHistoryTicket(ticket) else { return }
+            self.refreshRetention()
+        }
         expiryWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
@@ -368,6 +419,7 @@ class ClipboardManager: ObservableObject {
     }
     
     func copyToClipboard(_ item: ClipboardItem) {
+        guard historyTicket() != nil else { return }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         
@@ -402,6 +454,7 @@ class ClipboardManager: ObservableObject {
     }
     
     func deleteItem(_ item: ClipboardItem) {
+        guard historyTicket() != nil else { return }
         // Clean up associated files
         if let fileName = item.imageFileName, ClipboardCapturePolicy.safeImageName(fileName) {
             let fileURL = ClipboardManager.clipboardDataDirectory.appendingPathComponent(fileName)
@@ -414,11 +467,13 @@ class ClipboardManager: ObservableObject {
     }
     
     func clearPinnedItems() {
+        guard historyTicket() != nil else { return }
         pinnedItems.removeAll()
         savePinnedItemsToDefaults(); cleanupOldFiles()
     }
 
     func clearHistory() {
+        guard historyTicket() != nil else { return }
         // Clean up all associated files
         for item in clipboardHistory {
             if let fileName = item.imageFileName, ClipboardCapturePolicy.safeImageName(fileName) {
@@ -432,6 +487,7 @@ class ClipboardManager: ObservableObject {
     }
     
     func pinItem(_ item: ClipboardItem) {
+        guard historyTicket() != nil else { return }
         // Update the item to be pinned
         var pinnedItem = item
         pinnedItem.isPinned = true
@@ -449,6 +505,7 @@ class ClipboardManager: ObservableObject {
     }
     
     func unpinItem(_ item: ClipboardItem) {
+        guard historyTicket() != nil else { return }
         // Remove from pinned items
         pinnedItems.removeAll { $0.id == item.id }
         
@@ -495,8 +552,7 @@ class ClipboardManager: ObservableObject {
         if selfGeneratedChangeCounts.remove(currentChangeCount) != nil { return }
 
         let source = NSWorkspace.shared.frontmostApplication
-        guard !isCapturePaused,
-              ClipboardCapturePolicy.permits(
+        guard ClipboardCapturePolicy.permits(
                 types: Set((NSPasteboard.general.types ?? []).map(\.rawValue)),
                 source: source?.bundleIdentifier,
                 ignoredApps: Defaults[.clipboardIgnoredApps],
@@ -525,8 +581,15 @@ class ClipboardManager: ObservableObject {
 
         // URL cleaning and auto-clear can need the watcher independently of
         // history, including while the utility clipboard owns history.
-        guard Defaults[.enableClipboardManager],
+        guard !isCapturePaused, currentChangeCount != historyBaseline,
+              let ticket = historyTicket(),
               var clipboardItem = getCurrentClipboardItem() else { return }
+        guard acceptsHistoryTicket(ticket) else {
+            if let name = clipboardItem.imageFileName {
+                try? FileManager.default.removeItem(at: Self.clipboardDataDirectory.appendingPathComponent(name))
+            }
+            return
+        }
         clipboardItem.sourceAppName = source?.localizedName
         clipboardItem.sourceBundleIdentifier = source?.bundleIdentifier
         if !(clipboardHistory + pinnedItems).contains(where: { isSameContent($0, clipboardItem) }) {
@@ -622,45 +685,21 @@ class ClipboardManager: ObservableObject {
     }
     
     private func addToHistory(_ item: ClipboardItem) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            
-            // Remove any existing items with the same data
-            let itemsToRemove = self.clipboardHistory.filter { existingItem in
-                return self.isSameContent(existingItem, item)
+        // The poll already runs on main. Commit within this poll so a queued
+        // insertion cannot outlive the history session that read the item.
+        clipboardHistory.insert(item, at: 0)
+        lastCopiedItemDate = item.timestamp
+        let limit = maxHistoryItems
+        for oldItem in clipboardHistory.dropFirst(limit) {
+            if let fileName = oldItem.imageFileName, ClipboardCapturePolicy.safeImageName(fileName) {
+                let fileURL = Self.clipboardDataDirectory.appendingPathComponent(fileName)
+                try? FileManager.default.removeItem(at: fileURL)
             }
-            
-            // Clean up files for items being removed
-            for oldItem in itemsToRemove {
-                if let fileName = oldItem.imageFileName, ClipboardCapturePolicy.safeImageName(fileName) {
-                    let fileURL = ClipboardManager.clipboardDataDirectory.appendingPathComponent(fileName)
-                    try? FileManager.default.removeItem(at: fileURL)
-                }
-            }
-            
-            self.clipboardHistory.removeAll { existingItem in
-                return self.isSameContent(existingItem, item)
-            }
-            
-            // Add to beginning of array
-            self.clipboardHistory.insert(item, at: 0)
-            self.lastCopiedItemDate = item.timestamp
-            
-            // Keep only the most recent items and clean up old files
-            let itemsToDelete = Array(self.clipboardHistory.dropFirst(self.maxHistoryItems))
-            for oldItem in itemsToDelete {
-                if let fileName = oldItem.imageFileName, ClipboardCapturePolicy.safeImageName(fileName) {
-                    let fileURL = ClipboardManager.clipboardDataDirectory.appendingPathComponent(fileName)
-                    try? FileManager.default.removeItem(at: fileURL)
-                }
-            }
-            
-            if self.clipboardHistory.count > self.maxHistoryItems {
-                self.clipboardHistory = Array(self.clipboardHistory.prefix(self.maxHistoryItems))
-            }
-            
-            self.saveHistoryToDefaults()
         }
+        if clipboardHistory.count > limit {
+            clipboardHistory = Array(clipboardHistory.prefix(limit))
+        }
+        saveHistoryToDefaults()
     }
     
     // Helper to compare clipboard items for duplicates
@@ -684,21 +723,21 @@ class ClipboardManager: ObservableObject {
     
     // Clean up old image files that are no longer referenced
     func cleanupOldFiles() {
+        guard historyTicket() != nil else { return }
         guard let files = try? FileManager.default.contentsOfDirectory(at: ClipboardManager.clipboardDataDirectory, includingPropertiesForKeys: nil) else { return }
         
         let referencedFiles = Set((clipboardHistory + pinnedItems).compactMap { $0.imageFileName })
         
-        for file in files {
-            let fileName = file.lastPathComponent
-            if !referencedFiles.contains(fileName) {
-                try? FileManager.default.removeItem(at: file)
-            }
+        for file in files where file.lastPathComponent.hasPrefix("clipboard_image_")
+            && file.pathExtension == "png" && !referencedFiles.contains(file.lastPathComponent) {
+            try? FileManager.default.removeItem(at: file)
         }
     }
     
     // MARK: - Persistence
     
     func saveHistoryToDefaults() {
+        guard historyTicket() != nil else { return }
         if let encoded = try? JSONEncoder().encode(clipboardHistory) {
             UserDefaults.standard.set(encoded, forKey: "ClipboardHistory")
         }
@@ -706,20 +745,28 @@ class ClipboardManager: ObservableObject {
     }
     
     func savePinnedItemsToDefaults() {
+        guard historyTicket() != nil else { return }
         if let encoded = try? JSONEncoder().encode(pinnedItems) {
             UserDefaults.standard.set(encoded, forKey: "ClipboardPinnedItems")
         }
     }
     
-    private func loadHistoryFromDefaults() {
-        if let data = UserDefaults.standard.data(forKey: "ClipboardHistory"),
-           let history = try? JSONDecoder().decode([ClipboardItem].self, from: data) {
-            clipboardHistory = history
+    private func loadHistoryFromDefaults() -> Bool {
+        func read(_ key: String) throws -> [ClipboardItem] {
+            guard let stored = UserDefaults.standard.object(forKey: key) else { return [] }
+            guard let data = stored as? Data else { throw CocoaError(.fileReadCorruptFile) }
+            return try JSONDecoder().decode([ClipboardItem].self, from: data)
         }
-        
-        if let data = UserDefaults.standard.data(forKey: "ClipboardPinnedItems"),
-           let pinned = try? JSONDecoder().decode([ClipboardItem].self, from: data) {
-            pinnedItems = pinned
+        do {
+            let history = try read("ClipboardHistory")
+            let pins = try read("ClipboardPinnedItems")
+            clipboardHistory = history
+            pinnedItems = pins
+            workflowMessage = nil
+            return true
+        } catch {
+            workflowMessage = "Saved clipboard history could not be loaded. Its files were kept."
+            return false
         }
     }
 }

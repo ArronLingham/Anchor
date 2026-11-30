@@ -50,6 +50,7 @@ struct ClipboardItemContextMenu: View {
             Menu("Copy transformed text") {
                 ForEach(ClipboardTextTransform.allCases) { transform in
                     Button(transform.rawValue) {
+                        guard manager.historyTicket() != nil else { return }
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(transform.apply(text), forType: .string)
                         manager.ignoreChangeCount(NSPasteboard.general.changeCount)
@@ -68,6 +69,7 @@ struct ClipboardItemContextMenu: View {
 @MainActor
 extension ClipboardManager {
     func previewText(_ text: String) {
+        guard historyTicket() != nil else { return }
         let alert = NSAlert(); alert.messageText = "Clipboard text"
         let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 480, height: 240))
         view.string = text; view.isEditable = false; view.isSelectable = true
@@ -77,19 +79,21 @@ extension ClipboardManager {
     }
 
     func chooseCollection(for item: ClipboardItem) {
+        guard let ticket = historyTicket() else { return }
         let alert = NSAlert(); alert.messageText = "Save to collection"
         alert.informativeText = "This pins the item so it survives history cleanup."
         let field = NSTextField(string: item.collectionName ?? "")
         field.placeholderString = "Collection name"; field.frame = NSRect(x: 0, y: 0, width: 280, height: 24)
         alert.accessoryView = field; alert.addButton(withTitle: "Save"); alert.addButton(withTitle: "Cancel")
         alert.window.initialFirstResponder = field
-        if alert.runModal() == .alertFirstButtonReturn {
+        if alert.runModal() == .alertFirstButtonReturn, acceptsHistoryTicket(ticket) {
             let name = String(field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))
             if !name.isEmpty { assignCollection(name, to: item) }
         }
     }
 
     func assignCollection(_ name: String?, to item: ClipboardItem) {
+        guard historyTicket() != nil else { return }
         if name != nil && !pinnedItems.contains(where: { $0.id == item.id }) { pinItem(item) }
         if let index = pinnedItems.firstIndex(where: { $0.id == item.id }) {
             pinnedItems[index].collectionName = name
@@ -108,8 +112,9 @@ extension ClipboardManager {
     }
 
     func exportBackup() {
+        guard let ticket = historyTicket() else { return }
         let panel = NSSavePanel(); panel.allowedContentTypes = [.json]; panel.nameFieldStringValue = "Anchor Clipboard.json"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runModal() == .OK, let url = panel.url, acceptsHistoryTicket(ticket) else { return }
         do {
             let entries = (pinnedItems + clipboardHistory).map { Backup.Entry(item: $0, image: $0.getImageData()) }
             guard !entries.contains(where: { $0.item.type == .image && $0.image == nil }) else {
@@ -123,8 +128,9 @@ extension ClipboardManager {
     }
 
     func importBackup() {
+        guard let ticket = historyTicket() else { return }
         let panel = NSOpenPanel(); panel.allowedContentTypes = [.json]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runModal() == .OK, let url = panel.url, acceptsHistoryTicket(ticket) else { return }
         do {
             let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard size <= 50_000_000 else { throw CocoaError(.fileReadTooLarge) }

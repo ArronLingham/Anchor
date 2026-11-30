@@ -78,24 +78,23 @@ final class ClipboardToolsManager: ObservableObject {
             .store(in: &cancellables)
 
         // Both URL cleaning and auto-clear observe copies, and the only thing
-        // that watches the pasteboard is `ClipboardManager`'s poll — which
-        // starts lazily, when the clipboard panel or a clipboard view is first
-        // opened. Without this, enabling either tool appeared to do nothing
-        // until the user happened to open the clipboard.
-        //
-        // Deliberately reusing that poll rather than adding a second one: it is
-        // already parked on sleep/lock by `SystemActivityGate`, and a second
-        // pasteboard watcher would double the cost for no benefit.
-        for publisher in [
-            Defaults.publisher(.enableClipboardManager).map { _ in () }.eraseToAnyPublisher(),
-            Defaults.publisher(.autoCleanCopiedURLs).map { _ in () }.eraseToAnyPublisher(),
-        ] {
-            publisher
-                .sink { [weak self] in
-                    Task { @MainActor in self?.syncPasteboardWatch() }
-                }
-                .store(in: &cancellables)
-        }
+        // that watches the pasteboard is ClipboardManager's poll. Reuse it
+        // for all three consumers and retire History before reconciling them.
+        Defaults.publisher(.enableClipboardManager, options: [])
+            .map(\.newValue)
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                ClipboardManager.noteHistoryPreferenceChange()
+                DispatchQueue.main.async { self?.syncPasteboardWatch() }
+            }
+            .store(in: &cancellables)
+        Defaults.publisher(.autoCleanCopiedURLs, options: [])
+            .map(\.newValue)
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                DispatchQueue.main.async { self?.syncPasteboardWatch() }
+            }
+            .store(in: &cancellables)
 
         syncSystemTriggers()
         syncPasteboardWatch()
@@ -109,14 +108,17 @@ final class ClipboardToolsManager: ObservableObject {
             clearTimer = nil
             timerEpoch = nil
         }
-        let needsWatch = ClipboardCapturePolicy.needsWatcher(
-            history: Defaults[.enableClipboardManager], cleanURLs: Defaults[.autoCleanCopiedURLs],
-            autoClear: usesNativeDelay)
+        let history = Defaults[.enableClipboardManager]
+        let cleanURLs = Defaults[.autoCleanCopiedURLs]
+        let autoClear = usesNativeDelay
+        let needsWatch = ClipboardCapturePolicy.needsWatcher(history: history, cleanURLs: cleanURLs, autoClear: autoClear)
         if needsWatch {
             let clipboard = ClipboardManager.shared
             watchedClipboard = clipboard
-            clipboard.startMonitoring()
+            clipboard.syncHistoryDemand(enabled: history)
+            clipboard.startMonitoring(whileHistoryPaused: cleanURLs || autoClear)
         } else {
+            watchedClipboard?.syncHistoryDemand(enabled: false)
             watchedClipboard?.stopMonitoring()
             watchedClipboard = nil
         }
