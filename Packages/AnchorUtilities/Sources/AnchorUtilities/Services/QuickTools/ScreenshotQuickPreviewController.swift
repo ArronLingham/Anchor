@@ -214,7 +214,7 @@ final class ScreenshotQuickPreviewController {
     private func showQRResult() {
         guard let reading = model.qr else { return }
         close()
-        QRResultController.shared.show(reading: reading)
+        QRResultController.shared.show(reading: reading, ownedBy: .screenshot)
     }
 
     private static func thumbnail(for image: CGImage) -> CGImage {

@@ -17,22 +17,23 @@ final class ScreenTextService: ObservableObject {
     static let shared = ScreenTextService()
 
     private var recognitionGeneration = 0
+    private var recognitionWork: DispatchWorkItem?
 
     private init() {}
 
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
-        guard AppFeature.screenOCR.isAvailable else {
-            cancelSession()
-            return
-        }
+        if !AppFeature.screenOCR.isAvailable { suspend() }
     }
 
     func suspend() {
-        cancelSession()
+        cancelRecognition()
+        QRResultController.shared.close(ownedBy: .screenOCR)
     }
 
-    private func cancelSession() {
+    private func cancelRecognition() {
+        recognitionWork?.cancel()
+        recognitionWork = nil
         recognitionGeneration += 1
     }
 
@@ -41,7 +42,8 @@ final class ScreenTextService: ObservableObject {
     }
 
     func receiveUnifiedCapture(_ capture: ScreenshotSelectionController.Capture) {
-        recognitionGeneration += 1
+        guard AppFeature.screenOCR.isAvailable else { return }
+        cancelRecognition()
         recognize(capture.image)
     }
 
@@ -57,19 +59,21 @@ final class ScreenTextService: ObservableObject {
         let detectQRCodes = UtilityPreferences.standard.bool(forKey: DefaultsKey.screenOCRDetectQRCodes)
         let removeLineBreaks = UtilityPreferences.standard.bool(forKey: DefaultsKey.screenOCRRemoveLineBreaks)
         let fallbackLanguages = MediaSupport.recognitionLanguages(for: L10n.shared.language.rawValue)
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+        let work = DispatchWorkItem { [weak self] in
             let outcome = ScreenTextService.outcome(for: image,
                                                     detectQRCodes: detectQRCodes,
                                                     removeLineBreaks: removeLineBreaks,
                                                     fallbackLanguages: fallbackLanguages)
             DispatchQueue.main.async { [weak self] in
-                guard self?.recognitionGeneration == generation else { return }
+                guard let self, self.recognitionGeneration == generation else { return }
+                self.recognitionWork = nil
+                guard AppFeature.screenOCR.isAvailable else { return }
                 let strings = L10n.shared.s
                 switch outcome {
                 case .qr(let reading):
                     // Show what the code holds instead of copying it blindly;
                     // the panel offers copy and, for a link, open.
-                    QRResultController.shared.show(reading: reading)
+                    QRResultController.shared.show(reading: reading, ownedBy: .screenOCR)
                 case .text(let text):
                     Self.copyToPasteboard(text)
                     QuickToolHUD.show(icon: "text.viewfinder", message: strings.ocrCopied)
@@ -78,6 +82,8 @@ final class ScreenTextService: ObservableObject {
                 }
             }
         }
+        recognitionWork = work
+        DispatchQueue.global(qos: .userInitiated).async(execute: work)
     }
 
     /// Decides what a captured region holds. A QR code wins over the text:

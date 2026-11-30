@@ -6,6 +6,26 @@ import XCTest
 @testable import AnchorUtilities
 
 final class FeatureResourceTests: XCTestCase {
+    func testQRResultRetiresOnlyItsOwnerAndRejectsObsoletePresentations() {
+        var session = QRResultSession()
+        let ocr = session.begin(ownedBy: .screenOCR)
+        XCTAssertFalse(session.retire(ownedBy: .screenshot))
+        XCTAssertEqual(session.owner(of: ocr), .screenOCR)
+        XCTAssertTrue(session.retire(ownedBy: .screenOCR))
+        XCTAssertNil(session.owner(of: ocr))
+
+        let nextOCR = session.begin(ownedBy: .screenOCR)
+        XCTAssertNil(session.owner(of: ocr))
+        XCTAssertEqual(session.owner(of: nextOCR), .screenOCR)
+
+        let screenshot = session.begin(ownedBy: .screenshot)
+        XCTAssertNil(session.owner(of: nextOCR))
+        XCTAssertFalse(session.retire(ownedBy: .screenOCR))
+        XCTAssertEqual(session.owner(of: screenshot), .screenshot)
+        XCTAssertTrue(session.retire(ownedBy: .screenshot))
+        XCTAssertNil(session.owner(of: screenshot))
+    }
+
     func testHoverFocusChecksCurrentPreferenceBeforeRaise() throws {
         let domain = "Anchor.hover-focus-test." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))

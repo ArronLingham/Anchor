@@ -5,6 +5,27 @@ import AppKit
 import Carbon.HIToolbox
 import SwiftUI
 
+struct QRResultSession {
+    private var current: (owner: AppFeature, id: UUID)?
+
+    mutating func begin(ownedBy owner: AppFeature) -> UUID {
+        let id = UUID()
+        current = (owner, id)
+        return id
+    }
+
+    func owner(of id: UUID) -> AppFeature? {
+        guard current?.id == id else { return nil }
+        return current?.owner
+    }
+
+    mutating func retire(ownedBy owner: AppFeature? = nil) -> Bool {
+        guard let current, owner == nil || owner == current.owner else { return false }
+        self.current = nil
+        return true
+    }
+}
+
 /// Shows what a scanned QR code actually holds before anything is copied: the
 /// decoded content is spelled out, with a copy action and, for a plain web
 /// link, an open action. Shared by the screen text tool and the screenshot
@@ -12,6 +33,7 @@ import SwiftUI
 final class QRResultController {
     static let shared = QRResultController()
 
+    private var session = QRResultSession()
     private var panel: QRResultPanel?
     private var keyMonitor: Any?
     private var localMonitor: Any?
@@ -19,20 +41,21 @@ final class QRResultController {
 
     private init() {}
 
-    func show(reading: BarcodeDetector.Reading) {
-        guard Thread.isMainThread else {
-            DispatchQueue.main.async { self.show(reading: reading) }
-            return
-        }
+    // The capture completion and the screenshot buttons call this on main.
+    func show(reading: BarcodeDetector.Reading, ownedBy owner: AppFeature) {
+        guard owner.isAvailable else { return }
         close()
+        let presentation = session.begin(ownedBy: owner)
 
         let strings = L10n.shared.s
         let content = QRResultView(
             payload: reading.payload,
             url: reading.url,
             strings: strings,
-            copy: { [weak self] in self?.copy(reading.payload) },
-            open: { [weak self] in reading.url.map { self?.open($0) } })
+            copy: { [weak self] in self?.copy(reading.payload, presentation: presentation) },
+            open: { [weak self] in
+                if let url = reading.url { self?.open(url, presentation: presentation) }
+            })
         let host = NSHostingController(rootView: content)
         host.view.layoutSubtreeIfNeeded()
         let size = host.view.fittingSize
@@ -61,7 +84,7 @@ final class QRResultController {
         panel.setFrame(CGRect(origin: origin, size: size), display: false)
         self.panel = panel
 
-        installMonitors(for: panel)
+        installMonitors(for: panel, presentation: presentation)
         panel.alphaValue = 0
         panel.orderFrontRegardless()
         panel.makeKey()
@@ -71,7 +94,8 @@ final class QRResultController {
         }
     }
 
-    func close() {
+    func close(ownedBy owner: AppFeature? = nil) {
+        guard session.retire(ownedBy: owner) else { return }
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil
@@ -88,7 +112,8 @@ final class QRResultController {
         panel = nil
     }
 
-    private func copy(_ payload: String) {
+    private func copy(_ payload: String, presentation: UUID) {
+        guard session.owner(of: presentation)?.isAvailable == true else { return }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.declareAnchorSource()
@@ -97,14 +122,15 @@ final class QRResultController {
         QuickToolHUD.show(icon: "qrcode", message: L10n.shared.s.ocrQRCopied)
     }
 
-    private func open(_ url: URL) {
+    private func open(_ url: URL, presentation: UUID) {
+        guard session.owner(of: presentation)?.isAvailable == true else { return }
         close()
         NSWorkspace.shared.open(url)
     }
 
-    private func installMonitors(for panel: NSPanel) {
+    private func installMonitors(for panel: NSPanel, presentation: UUID) {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.window === panel else { return event }
+            guard self?.session.owner(of: presentation) != nil, event.window === panel else { return event }
             if Int(event.keyCode) == kVK_Escape {
                 self?.close()
                 return nil
@@ -116,12 +142,12 @@ final class QRResultController {
         // screenshot editor under this panel) only reach the local one.
         localMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
-            if event.window !== self?.panel { self?.close() }
+            if self?.session.owner(of: presentation) != nil, event.window !== panel { self?.close() }
             return event
         }
         globalMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            self?.close()
+            if self?.session.owner(of: presentation) != nil { self?.close() }
         }
     }
 }

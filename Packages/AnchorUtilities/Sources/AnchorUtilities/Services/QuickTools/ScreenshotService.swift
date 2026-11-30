@@ -315,6 +315,7 @@ final class ScreenshotService: ObservableObject {
     }
 
     func suspend() {
+        QRResultController.shared.close(ownedBy: .screenshot)
         Self.restorationGate.update(available: false)
         fullScreenHotkey.unregister()
         lastCaptureHotkey.unregister()
@@ -325,6 +326,7 @@ final class ScreenshotService: ObservableObject {
     /// Hub-off means gone: open editors, pins and a selection in progress
     /// all leave the screen.
     private func teardownSurfaces() {
+        QRResultController.shared.close(ownedBy: .screenshot)
         countdown?.cancel()
         countdown = nil
         directCaptureTask?.cancel()

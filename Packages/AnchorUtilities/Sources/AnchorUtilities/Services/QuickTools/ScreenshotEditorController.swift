@@ -1695,7 +1695,7 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
     /// editor stays open behind it so the capture can still be worked on.
     func showQRResult() {
         guard let reading = model.qrReading else { return }
-        QRResultController.shared.show(reading: reading)
+        QRResultController.shared.show(reading: reading, ownedBy: .screenshot)
     }
 
     // MARK: NSWindowDelegate
