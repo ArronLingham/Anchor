@@ -6,6 +6,24 @@ import XCTest
 @testable import AnchorUtilities
 
 final class FeatureResourceTests: XCTestCase {
+    func testQuickToolHotkeyRetiresQueuedPressWithoutInterruptingAnotherRegistration() throws {
+        let old = QuickToolHotkey.PressRegistration(id: 1)
+        let other = QuickToolHotkey.PressRegistration(id: 2)
+        var presses: [String] = []
+        let stalePress = try XCTUnwrap(old.deferred({ presses.append("retired") }))
+        let otherPress = try XCTUnwrap(other.deferred({ presses.append("other") }))
+
+        old.retire()
+        XCTAssertNil(old.deferred({ presses.append("late") }))
+        let replacement = QuickToolHotkey.PressRegistration(id: 3)
+        let newPress = try XCTUnwrap(replacement.deferred({ presses.append("replacement") }))
+        stalePress()
+        otherPress()
+        newPress()
+
+        XCTAssertEqual(presses, ["other", "replacement"])
+    }
+
     func testQRResultRetiresOnlyItsOwnerAndRejectsObsoletePresentations() {
         var session = QRResultSession()
         let ocr = session.begin(ownedBy: .screenOCR)

@@ -48,17 +48,9 @@ final class ScreenCaptureService: ObservableObject {
     @Published private(set) var toolShortcutRegistrationFailures: Set<ScreenCaptureTool> = []
 
     /// One hotkey per tool, built from the tool list so a new mode cannot be
-    /// added without one. Ids continue past the hand-assigned quick tool
-    /// range, which ends at 24.
-    private let toolHotkeys: [ScreenCaptureTool: QuickToolHotkey] = {
-        var next: UInt32 = 25
-        var hotkeys: [ScreenCaptureTool: QuickToolHotkey] = [:]
-        for tool in ScreenCaptureTool.allCases {
-            hotkeys[tool] = QuickToolHotkey(id: next)
-            next += 1
-        }
-        return hotkeys
-    }()
+    /// added without one.
+    private let toolHotkeys = Dictionary(uniqueKeysWithValues:
+        ScreenCaptureTool.allCases.map { ($0, QuickToolHotkey()) })
     private var selection: ScreenshotSelectionController?
     private var options: ScreenCaptureSelectionOptions?
     private var countdown: DispatchWorkItem?

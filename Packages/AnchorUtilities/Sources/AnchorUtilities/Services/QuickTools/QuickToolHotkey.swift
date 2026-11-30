@@ -10,8 +10,9 @@ import Foundation
 final class QuickToolHotkey {
     private static var instances: [UInt32: QuickToolHotkey] = [:]
     private static var sharedHandler: EventHandlerRef?
+    private static var lastRegistrationID: UInt32 = 0
 
-    private let hotKeyID: UInt32
+    private var registration: PressRegistration?
     private var hotKeyRef: EventHotKeyRef?
     private var registeredShortcut: GlobalShortcut?
     /// The key the registered combination is stored under, so the take-over
@@ -21,8 +22,22 @@ final class QuickToolHotkey {
     /// Captures feature-specific state before a Carbon callback is queued.
     var capturePress: (() -> (() -> Void)?)?
 
-    init(id: UInt32) {
-        hotKeyID = id
+    /// Carbon events and deferred callbacks both belong to one registration.
+    final class PressRegistration {
+        let id: UInt32
+        private var active = true
+
+        init(id: UInt32) { self.id = id }
+
+        func retire() { active = false }
+
+        func deferred(_ action: (() -> Void)?) -> (() -> Void)? {
+            guard active, let action else { return nil }
+            return { [weak self] in
+                guard self?.active == true else { return }
+                action()
+            }
+        }
     }
 
     /// Applies the wanted state; returns false when macOS refused the
@@ -37,17 +52,21 @@ final class QuickToolHotkey {
             return true
         }
         unregister()
-        Self.installSharedHandlerIfNeeded()
-        Self.instances[hotKeyID] = self
-        let id = EventHotKeyID(signature: 0x5655_5154, id: hotKeyID) // 'VUQT'
+        repeat { Self.lastRegistrationID &+= 1 } while Self.instances[Self.lastRegistrationID] != nil
+        let registration = PressRegistration(id: Self.lastRegistrationID)
+        let id = EventHotKeyID(signature: 0x5655_5154, id: registration.id) // 'VUQT'
         var ref: EventHotKeyRef?
         let status = RegisterEventHotKey(shortcut.carbonKeyCode,
                                          shortcut.carbonModifiers,
                                          id, GetEventDispatcherTarget(), 0, &ref)
-        guard status == noErr, let ref else {
-            registeredShortcut = nil
+        guard status == noErr, let ref else { return false }
+        Self.installSharedHandlerIfNeeded()
+        guard Self.sharedHandler != nil else {
+            UnregisterEventHotKey(ref)
             return false
         }
+        self.registration = registration
+        Self.instances[registration.id] = self
         hotKeyRef = ref
         registeredShortcut = shortcut
         claimedKey = storageKey
@@ -56,6 +75,11 @@ final class QuickToolHotkey {
     }
 
     func unregister() {
+        if let registration {
+            registration.retire()
+            Self.instances.removeValue(forKey: registration.id)
+            self.registration = nil
+        }
         if let hotKeyRef {
             UnregisterEventHotKey(hotKeyRef)
         }
@@ -65,14 +89,17 @@ final class QuickToolHotkey {
         claimedKey = nil
         hotKeyRef = nil
         registeredShortcut = nil
-        Self.instances.removeValue(forKey: hotKeyID)
+        if Self.instances.isEmpty, let handler = Self.sharedHandler,
+           RemoveEventHandler(handler) == noErr {
+            Self.sharedHandler = nil
+        }
     }
 
     /// Releases every quick tool key at once, for the moment a shortcut field
     /// is listening and the combination being typed must reach it instead of
     /// firing a tool. Each owner registers again on its next `sync`.
     static func unregisterAll() {
-        for instance in instances.values { instance.unregister() }
+        for instance in Array(instances.values) { instance.unregister() }
     }
 
     private static func installSharedHandlerIfNeeded() {
@@ -87,12 +114,14 @@ final class QuickToolHotkey {
                                   MemoryLayout<EventHotKeyID>.size, nil, &id)
             }
             guard id.signature == 0x5655_5154,
-                  let instance = QuickToolHotkey.instances[id.id]
+                  let instance = QuickToolHotkey.instances[id.id],
+                  let registration = instance.registration
             else { return OSStatus(eventNotHandledErr) }
-            if let capturePress = instance.capturePress {
-                if let action = capturePress() { DispatchQueue.main.async(execute: action) }
-            } else {
-                DispatchQueue.main.async { instance.onPress?() }
+            let action: (() -> Void)?
+            if let capturePress = instance.capturePress { action = capturePress() }
+            else { action = instance.onPress }
+            if let deferred = registration.deferred(action) {
+                DispatchQueue.main.async(execute: deferred)
             }
             return noErr
         }, 1, &spec, nil, &sharedHandler)

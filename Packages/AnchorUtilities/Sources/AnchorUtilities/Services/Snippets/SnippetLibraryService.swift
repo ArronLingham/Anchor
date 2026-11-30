@@ -22,7 +22,7 @@ final class SnippetLibraryService: ObservableObject {
     @Published private(set) var presentationID = UUID()
     @Published private(set) var snippets: [TextSnippet] = []
 
-    private let hotkey = QuickToolHotkey(id: 19)
+    private let hotkey = QuickToolHotkey()
     private var panel: NSPanel?
     private var keyMonitor: Any?
     private var localClickMonitor: Any?

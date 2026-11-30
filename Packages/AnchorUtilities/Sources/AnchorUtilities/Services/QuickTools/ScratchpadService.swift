@@ -68,7 +68,7 @@ final class ScratchpadService: NSObject, ObservableObject, NSWindowDelegate {
         }
     }
 
-    private let hotkey = QuickToolHotkey(id: 18)
+    private let hotkey = QuickToolHotkey()
     private var panel: NSPanel?
     private var keyMonitor: Any?
     private var localClickMonitor: Any?

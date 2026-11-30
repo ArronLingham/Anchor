@@ -131,10 +131,10 @@ final class RadialMenuService: ObservableObject {
         hotkeys.removeAll()
 
         var anyFailed = false
-        for (index, profile) in profiles.enumerated() {
+        for profile in profiles {
             guard !profile.shortcut.isEmpty,
                   let shortcut = GlobalShortcut(storageValue: profile.shortcut) else { continue }
-            let hotkey = QuickToolHotkey(id: 1700 + UInt32(index))
+            let hotkey = QuickToolHotkey()
             hotkey.capturePress = { [weak self] in
                 guard let self, SessionActivity.shared.isActive,
                       let ticket = self.actionGate.capture(preview: false, state: self.radialState) else { return nil }

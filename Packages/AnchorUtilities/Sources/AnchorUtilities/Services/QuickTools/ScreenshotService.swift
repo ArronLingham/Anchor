@@ -137,7 +137,7 @@ final class ScreenshotService: ObservableObject {
     @Published private(set) var clipboardShortcutRegistrationFailed = false
 
     @Published private(set) var uploadShortcutRegistrationFailed = false
-    private let uploadHotkey = QuickToolHotkey(id: 61)
+    private let uploadHotkey = QuickToolHotkey()
     private var uploadingCaptureID: UUID?
     private var latestCaptureID = UUID()
     /// Names the latest capture itself. Turning the shortcut off renews
@@ -149,9 +149,9 @@ final class ScreenshotService: ObservableObject {
     private var latestCaptureWithheld = false
     private var linkCopyRetry = ScreenshotLinkCopyRetry()
 
-    private let lastCaptureHotkey = QuickToolHotkey(id: 22)
-    private let fullScreenHotkey = QuickToolHotkey(id: 23)
-    private let clipboardHotkey = QuickToolHotkey(id: 24)
+    private let lastCaptureHotkey = QuickToolHotkey()
+    private let fullScreenHotkey = QuickToolHotkey()
+    private let clipboardHotkey = QuickToolHotkey()
     private var session: ScreenshotSelectionController?
     private var preview: ScreenshotQuickPreviewController?
     private var previewCaptureToken: UUID?

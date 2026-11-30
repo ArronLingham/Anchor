@@ -72,7 +72,7 @@ final class MicMuteService: ObservableObject {
         shared.syncWithPreferences()
     }
 
-    private let hotkey = QuickToolHotkey(id: 12)
+    private let hotkey = QuickToolHotkey()
     private var installedListeners: [AudioObjectPropertySelector] = []
     /// Reading or writing a device property can block for as long as the audio
     /// daemon holds the device (a headset connecting, an interface waking),

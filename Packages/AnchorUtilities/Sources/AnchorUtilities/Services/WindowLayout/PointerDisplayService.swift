@@ -11,7 +11,7 @@ final class PointerDisplayService: ObservableObject {
 
     @Published private(set) var shortcutRegistrationFailed = false
 
-    private let hotkey = QuickToolHotkey(id: 80)
+    private let hotkey = QuickToolHotkey()
 
     private init() {
         hotkey.onPress = { [weak self] in self?.moveToNextDisplay() }

@@ -37,7 +37,7 @@ final class RecentCaptureService: ObservableObject {
     private let manager = FileManager.default
     private let directoryOverride: URL?
     private let persistOverride: ((RecentCaptureStore) -> Bool)?
-    private let hotkey = QuickToolHotkey(id: 21)
+    private let hotkey = QuickToolHotkey()
     private let queue = DispatchQueue(label: "com.vorssaint.utils.recent-captures",
                                       qos: .utility)
     private let generationLock = NSLock()

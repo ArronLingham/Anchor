@@ -41,7 +41,7 @@ final class CameraPreviewService: ObservableObject {
     /// its preview layer from it while the panel is up.
     private(set) var session: AVCaptureSession?
 
-    private let hotkey = QuickToolHotkey(id: 16)
+    private let hotkey = QuickToolHotkey()
     /// startRunning blocks for a moment, so every session mutation happens
     /// here and only state lands back on the main thread.
     private let sessionQueue = DispatchQueue(label: "com.vorssaint.utils.camera-preview")

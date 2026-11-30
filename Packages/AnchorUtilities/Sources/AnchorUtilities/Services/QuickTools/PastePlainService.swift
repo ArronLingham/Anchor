@@ -32,7 +32,7 @@ final class PastePlainService: ObservableObject {
 
     @Published private(set) var shortcutRegistrationFailed = false
 
-    private let hotkey = QuickToolHotkey(id: 10)
+    private let hotkey = QuickToolHotkey()
 
     /// The permission prompt fires at most once per launch, so a shortcut
     /// mashed without Accessibility nags once instead of five times.

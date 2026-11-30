@@ -97,7 +97,7 @@ final class QuickLauncherService: ObservableObject {
     @Published private(set) var hiddenItemsRaw: String = UtilityPreferences.standard.string(
         forKey: DefaultsKey.quickLauncherHiddenItems) ?? ""
 
-    private let hotkey = QuickToolHotkey(id: 14)
+    private let hotkey = QuickToolHotkey()
     private let shortcutGate = ClipboardPresentationGate()
     private var panel: NSPanel?
     private var keyMonitor: Any?

@@ -143,7 +143,7 @@ final class CommandBarService: ObservableObject {
     /// goodbye, or determined once something ran.
     var farewell = NotchMascotMood.wink
 
-    private let hotkey = QuickToolHotkey(id: 20)
+    private let hotkey = QuickToolHotkey()
     private var rowHotkeys: [QuickToolHotkey] = []
     private var panel: NSPanel?
     private var keyMonitor: Any?
@@ -842,17 +842,15 @@ final class CommandBarService: ObservableObject {
         return nil
     }
 
-    /// One Carbon key per binding, and not one more. Ids start well past the
-    /// quick tools so the two can never collide.
+    /// One Carbon key per saved binding.
     private func syncRowHotkeys() {
         let wanted = AppFeature.commandBar.isAvailable ? rowShortcuts : [:]
         for hotkey in rowHotkeys { hotkey.unregister() }
         rowHotkeys = []
-        var index: UInt32 = 0
         var refused: Set<String> = []
         for (key, shortcut) in wanted.sorted(by: { $0.key < $1.key })
         where CommandBarRowShortcuts.isUsable(shortcut) {
-            let hotkey = QuickToolHotkey(id: 200 + index)
+            let hotkey = QuickToolHotkey()
             hotkey.onPress = { [weak self] in self?.runRow(withStableKey: key) }
             // A combination another app already holds is refused by the system.
             // Saying so beats a row that shows a key it will never answer to.
@@ -861,7 +859,6 @@ final class CommandBarService: ObservableObject {
                 refused.insert(key)
             }
             rowHotkeys.append(hotkey)
-            index += 1
         }
         if refused != refusedRowShortcutKeys { refusedRowShortcutKeys = refused }
     }

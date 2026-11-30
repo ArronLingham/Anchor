@@ -280,10 +280,10 @@ final class BrightnessService: ObservableObject {
     private var keyboardDragStart: Float??
     private var lastKeyboardLightLevel: Float = BrightnessSupport.defaultKeyboardLightLevel
     private var keyboardLightBridge: KeyboardLightBridge? { Self.sharedKeyboardLightBridge }
-    private let displayBrightnessDecreaseHotkey = QuickToolHotkey(id: 59)
-    private let displayBrightnessIncreaseHotkey = QuickToolHotkey(id: 60)
-    private let keyboardBrightnessDecreaseHotkey = QuickToolHotkey(id: 57)
-    private let keyboardBrightnessIncreaseHotkey = QuickToolHotkey(id: 58)
+    private let displayBrightnessDecreaseHotkey = QuickToolHotkey()
+    private let displayBrightnessIncreaseHotkey = QuickToolHotkey()
+    private let keyboardBrightnessDecreaseHotkey = QuickToolHotkey()
+    private let keyboardBrightnessIncreaseHotkey = QuickToolHotkey()
     /// Stale rebuilds (an unplug mid-scan) must not overwrite fresh state.
     private var rebuildGeneration = 0
     /// The topology a queued or running rebuild already covers. Opening the
