@@ -134,6 +134,7 @@ final class ScreenCaptureService: ObservableObject {
             cancelSelection()
             return
         }
+        guard FeatureRuntime.shared.canStartProtectedOperation else { return }
         guard selection == nil, !ScreenshotSelectionController.isSessionOnScreen else { return }
 
         // The digit keys switch tools even with the menu hidden, so a
@@ -174,6 +175,7 @@ final class ScreenCaptureService: ObservableObject {
         guard countdownRemaining > 0 else {
             countdown = nil
             countdownTools = nil
+            guard FeatureRuntime.shared.canStartProtectedOperation else { return }
             beginSelection(tools: tools, selected: selected, showsCaptureMenu: showsCaptureMenu)
             return
         }
@@ -189,7 +191,8 @@ final class ScreenCaptureService: ObservableObject {
 
     private func beginSelection(tools: [ScreenCaptureTool], selected: ScreenCaptureTool,
                                showsCaptureMenu: Bool) {
-        guard selection == nil, !ScreenshotSelectionController.isSessionOnScreen else { return }
+        guard FeatureRuntime.shared.canStartProtectedOperation,
+              selection == nil, !ScreenshotSelectionController.isSessionOnScreen else { return }
         let options = ScreenCaptureSelectionOptions(availableTools: tools,
                                                     selectedTool: selected,
                                                     showsCaptureMenu: showsCaptureMenu,
@@ -199,7 +202,8 @@ final class ScreenCaptureService: ObservableObject {
     }
 
     private func startSelection(options: ScreenCaptureSelectionOptions) {
-        guard selection == nil, !ScreenshotSelectionController.isSessionOnScreen,
+        guard FeatureRuntime.shared.canStartProtectedOperation,
+              selection == nil, !ScreenshotSelectionController.isSessionOnScreen,
               self.options === options else { return }
         let defaults = UtilityPreferences.standard
         let policy = ScreenshotSupport.unifiedCapturePolicy(
@@ -268,6 +272,8 @@ final class ScreenCaptureService: ObservableObject {
     private func route(_ outcome: ScreenshotSelectionController.Outcome,
                        selected: ScreenCaptureTool,
                        recorderAudio: RecorderSelectionAudioOptions) {
+        // A completed selection is already admitted capture work. It must
+        // reach its owner; that owner gates any new operation it may start.
         guard ScreenshotSupport.captureRouteIsAuthorized(selected: selected) else { return }
         switch outcome {
         case .captured(let capture):

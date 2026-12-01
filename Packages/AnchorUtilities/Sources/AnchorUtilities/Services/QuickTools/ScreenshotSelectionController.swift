@@ -72,7 +72,7 @@ final class ScreenshotSelectionController {
     /// Old pixels and window choices remain visible during refresh, but cannot
     /// be used by either pointer actions or keyboard confirmations.
     fileprivate var acceptsCaptureInput: Bool {
-        !finished && !sourceRefreshPending
+        !finished && !sourceRefreshPending && FeatureRuntime.shared.canStartProtectedOperation
     }
     fileprivate let requiresDraggedRegion: Bool
     private var finished = false
@@ -733,6 +733,7 @@ final class ScreenshotSelectionController {
     }
 
     private func captureFullDisplay(on panel: ScreenshotOverlayPanel) {
+        guard acceptsCaptureInput else { return }
         markCapturePending()
         if activeMode == .geometry {
             let whole = CGRect(origin: .zero, size: panel.screenFrame.size)
@@ -831,7 +832,7 @@ final class ScreenshotSelectionController {
     private func finish(_ outcome: Outcome) {
         guard !finished else { return }
         finished = true
-        captureInProgress = false
+        defer { captureInProgress = false }
         Self.isSessionOnScreen = false
         if Self.activeSession === self { Self.activeSession = nil }
         screenCaptureOptions?.onSelectionChange = nil

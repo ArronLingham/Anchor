@@ -1789,6 +1789,10 @@ final class NotchService: ObservableObject {
     @discardableResult
     func showScratchpad(toggle: Bool = false) -> Bool {
         guard NotchSupport.routesScratchpad(), acceptsUserInteraction else { return false }
+        let isClosing = toggle && expanded && selected == .scratchpad
+            && !showingAppPanel && !showingSections && !showingCommandBar
+            && selectedMetric == nil && panel?.isKeyWindow == true
+        guard isClosing || FeatureRuntime.shared.canStartProtectedOperation else { return false }
         if toggle, expanded, selected == .scratchpad, !showingAppPanel, !showingSections, !showingCommandBar,
            selectedMetric == nil, panel?.isKeyWindow == true { collapse() }
         else { open(.scratchpad) }

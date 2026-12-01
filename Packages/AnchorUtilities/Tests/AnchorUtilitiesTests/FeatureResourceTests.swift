@@ -112,6 +112,26 @@ final class FeatureResourceTests: XCTestCase {
         }
     }
 
+    func testQueuedScreenshotEditorIsRefusedWhileExitIsReserved() {
+        let runtime = FeatureRuntime.shared
+        let request = ScreenshotImageImport(isCurrent: { true })
+        var presentations = 0
+        let pending = request.whileCurrent { presentations += 1 }
+
+        if let reason = runtime.reserveTermination(for: .restart) {
+            XCTFail("The isolated fixture must be idle: \(reason)")
+            return
+        }
+        defer { runtime.cancelTerminationReservation() }
+        pending()
+        XCTAssertEqual(presentations, 0)
+
+        runtime.cancelTerminationReservation()
+        let freshRequest = request.whileCurrent { presentations += 1 }
+        freshRequest()
+        XCTAssertEqual(presentations, 1)
+    }
+
     func testScreenshotImportDiscardsAResultRetiredDuringDecode() throws {
         let screenshot = ClipboardPresentationGate()
         let ticket = try XCTUnwrap(screenshot.capture(currentlyAvailable: true))

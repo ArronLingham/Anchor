@@ -106,6 +106,7 @@ final class RecentCaptureService: ObservableObject {
         guard AppFeature.screenshot.isAvailable || AppFeature.screenRecorder.isAvailable else {
             return
         }
+        guard FeatureRuntime.shared.canStartProtectedOperation else { return }
         let anchor = NSApp.keyWindow?.isVisible == true ? NSApp.keyWindow : nil
         let panel = ensurePanel()
         reload()
@@ -419,7 +420,10 @@ final class RecentCaptureService: ObservableObject {
             restoreScreenshot(entry, ticket: ticket)
         case .recording:
             guard let ticket = Self.openGate.capture(currentlyAvailable: Self.isAvailable) else { return }
-            let whileAllowed = { Self.openGate.accepts(ticket, currentlyAvailable: Self.isAvailable) }
+            let whileAllowed = {
+                FeatureRuntime.shared.canStartProtectedOperation
+                    && Self.openGate.accepts(ticket, currentlyAvailable: Self.isAvailable)
+            }
             guard whileAllowed() else { return }
             hideHistoryWindow()
             guard let url = entry.recordingURL, RecentCaptureStore.isRegularFile(url) else {

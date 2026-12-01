@@ -122,6 +122,7 @@ final class ScratchpadService: NSObject, ObservableObject, NSWindowDelegate {
         if isVisible, panel?.isKeyWindow == true {
             hide()
         } else {
+            guard FeatureRuntime.shared.canStartProtectedOperation else { return }
             show()
         }
     }
@@ -129,7 +130,8 @@ final class ScratchpadService: NSObject, ObservableObject, NSWindowDelegate {
     /// The island's own open action passes false: it moves the document out
     /// to the floating pad instead of routing it back into the island.
     func show(allowsIsland: Bool = true) {
-        guard AppFeature.scratchpad.isAvailable, !modalInteractionActive else { return }
+        guard FeatureRuntime.shared.canStartProtectedOperation,
+              AppFeature.scratchpad.isAvailable, !modalInteractionActive else { return }
         if allowsIsland, NotchService.shared.showScratchpad() {
             if isVisible { hide() }
             return

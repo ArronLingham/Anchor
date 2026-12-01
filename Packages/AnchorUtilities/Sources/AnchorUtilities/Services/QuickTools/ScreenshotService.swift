@@ -133,7 +133,7 @@ struct ScreenshotImageImport {
 
     func whileCurrent(_ action: @escaping () -> Void) -> () -> Void {
         {
-            guard isCurrent() else { return }
+            guard isCurrent(), FeatureRuntime.shared.canStartProtectedOperation else { return }
             action()
         }
     }
@@ -148,14 +148,17 @@ final class ScreenshotService: ObservableObject {
     private static let restorationGate = ClipboardPresentationGate()
     private static let clipboardImageGate = ClipboardPresentationGate()
     static func restorationTicket() -> UUID? {
-        restorationGate.capture(currentlyAvailable: AppFeature.screenshot.isAvailable)
+        guard FeatureRuntime.shared.canStartProtectedOperation else { return nil }
+        return restorationGate.capture(currentlyAvailable: AppFeature.screenshot.isAvailable)
     }
     static func acceptsRestoration(_ ticket: UUID) -> Bool {
-        restorationGate.accepts(ticket, currentlyAvailable: AppFeature.screenshot.isAvailable)
+        (!Thread.isMainThread || FeatureRuntime.shared.canStartProtectedOperation)
+            && restorationGate.accepts(ticket, currentlyAvailable: AppFeature.screenshot.isAvailable)
     }
 
     static func imageImport(whileSourceIsCurrent: @escaping () -> Bool) -> ScreenshotImageImport? {
-        guard let ticket = restorationTicket(), whileSourceIsCurrent() else { return nil }
+        guard let ticket = restorationTicket(), whileSourceIsCurrent(),
+              FeatureRuntime.shared.canStartProtectedOperation else { return nil }
         return ScreenshotImageImport {
             acceptsRestoration(ticket) && whileSourceIsCurrent()
         }
@@ -422,6 +425,7 @@ final class ScreenshotService: ObservableObject {
             countdown = nil
             return
         }
+        guard FeatureRuntime.shared.canStartProtectedOperation else { return }
         guard Permissions.shared.screenRecording else {
             Permissions.shared.requestScreenRecording()
             return
@@ -441,6 +445,7 @@ final class ScreenshotService: ObservableObject {
         guard countdownRemaining > 0 else {
             let mode = countdownMode
             countdown = nil
+            guard FeatureRuntime.shared.canStartProtectedOperation else { return }
             beginCapture(mode)
             return
         }
@@ -455,6 +460,7 @@ final class ScreenshotService: ObservableObject {
     }
 
     private func beginCapture(_ mode: CaptureMode) {
+        guard FeatureRuntime.shared.canStartProtectedOperation else { return }
         if mode == .fullScreen {
             beginFullScreenCapture()
         } else {
@@ -463,7 +469,8 @@ final class ScreenshotService: ObservableObject {
     }
 
     private func beginSelection(_ mode: CaptureMode) {
-        guard session == nil, !ScreenshotSelectionController.isSessionOnScreen else { return }
+        guard FeatureRuntime.shared.canStartProtectedOperation,
+              session == nil, !ScreenshotSelectionController.isSessionOnScreen else { return }
         preview?.close()
         preview = nil
         let defaults = UtilityPreferences.standard
@@ -632,6 +639,8 @@ final class ScreenshotService: ObservableObject {
     /// the captures that open straight in the editor, where no preview button
     /// exists to reach for.
     private func route(_ capture: ScreenshotSelectionController.Capture) {
+        // Committed screenshot work blocks exit preflight until this accepted
+        // result has been processed and any required UI is accounted for.
         beginLatestCapture(capture)
         // The island's companion blinks hard, as a flash, if it is there to see.
         NotchService.shared.reactMascot(.flash, patience: 1)
@@ -1039,6 +1048,7 @@ final class ScreenshotService: ObservableObject {
     }
 
     private func openLastCapture() {
+        guard FeatureRuntime.shared.canStartProtectedOperation else { return }
         guard let record = ScreenshotLastCaptureStore.load() else {
             QuickToolHUD.show(icon: "camera.viewfinder", message: strings.lastCaptureMissing)
             return

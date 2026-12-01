@@ -310,6 +310,7 @@ final class ScreenRecorderService: ObservableObject {
     func openEditor(with take: RecorderTakeStore.Take,
                     owner: AppFeature = .screenRecorder) -> Bool {
         guard owner.isAvailable else { return false }
+        guard FeatureRuntime.shared.canStartProtectedOperation else { return false }
         WindowActivationPolicy.retain()
         let editor = RecorderEditorController(take: take)
         editors.append(editor)
@@ -368,7 +369,8 @@ final class ScreenRecorderService: ObservableObject {
     }
 
     func prepareForSelection() -> Bool {
-        guard AppFeature.screenRecorder.isAvailable, !isFinishing,
+        guard FeatureRuntime.shared.canStartProtectedOperation,
+              AppFeature.screenRecorder.isAvailable, !isFinishing,
               session == nil, countdown == nil, !isAwaitingMicrophone else { return false }
         guard Permissions.shared.screenRecording else {
             Permissions.shared.requestScreenRecording()
@@ -387,7 +389,8 @@ final class ScreenRecorderService: ObservableObject {
 
     func record(_ region: RecorderSupport.Region,
                 audioOptions: RecorderSelectionAudioOptions) {
-        guard prepareForSelection() else { return }
+        guard FeatureRuntime.shared.canStartProtectedOperation,
+              prepareForSelection() else { return }
         let indicator = RecorderIndicator(
             onPause: { [weak self] in self?.togglePause() },
             onStop: { [weak self] in self?.stop() })
