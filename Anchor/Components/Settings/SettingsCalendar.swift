@@ -35,6 +35,7 @@ import UniformTypeIdentifiers
 
 struct CalendarSettings: View {
     @ObservedObject private var calendarManager = CalendarManager.shared
+    @Default(.enableCalendarEvents) private var calendarEventsEnabled
     @Default(.showCalendar) var showCalendar: Bool
     @Default(.enableReminderLiveActivity) var enableReminderLiveActivity
     @Default(.reminderPresentationStyle) var reminderPresentationStyle
@@ -54,7 +55,15 @@ struct CalendarSettings: View {
 
     var body: some View {
         Form {
-            if !calendarManager.hasCalendarAccess || !calendarManager.hasReminderAccess {
+            Section("Calendar events") {
+                Defaults.Toggle(key: .enableCalendarEvents) {
+                    Text("Enable Calendar events")
+                }
+                .settingsHighlight(id: highlightID("Enable Calendar events"))
+                .settingsInfo("Shows Calendar events in the notch, Dashboard, Launcher, and on the lock screen. Reminders keep their own settings.")
+            }
+
+            if (calendarEventsEnabled && !calendarManager.hasCalendarAccess) || !calendarManager.hasReminderAccess {
                 Text("Calendar or Reminder access is denied. Please enable it in System Settings.")
                     .foregroundColor(.red)
                     .multilineTextAlignment(.center)
@@ -97,9 +106,10 @@ struct CalendarSettings: View {
                         Text("Show calendar")
                     }
                     .settingsHighlight(id: highlightID("Show calendar"))
+                    .disabled(!calendarEventsEnabled)
                 }
 
-                if showCalendar {
+                if calendarEventsEnabled && showCalendar {
                     Section(header: Text("Event List")) {
                         Toggle("Hide completed reminders", isOn: $hideCompletedReminders)
                             .settingsHighlight(id: highlightID("Hide completed reminders"))
@@ -219,7 +229,7 @@ struct CalendarSettings: View {
                     Text("When enabled, clicking on calendar events will open the selected third-party calendar app instead of Apple Calendar.")
                 }
 
-                if showCalendar {
+                if calendarEventsEnabled && showCalendar {
                     Section(header: Text("Select Calendars")) {
                         let grouped = Dictionary(grouping: calendarManager.allCalendars, by: \.accountName)
                         let sortedAccounts = grouped.keys.sorted()

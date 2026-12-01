@@ -85,6 +85,17 @@ final class ReminderLiveActivityManager: ObservableObject {
     }
 
     private func setupObservers() {
+        Defaults.publisher(.enableCalendarEvents, options: [])
+            .sink { [weak self] change in
+                guard !change.newValue else { return }
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated { self?.retireCalendarEvents() }
+                } else {
+                    DispatchQueue.main.async { self?.retireCalendarEvents() }
+                }
+            }
+            .store(in: &cancellables)
+
         Defaults.publisher(.enableReminderLiveActivity, options: [])
             .sink { [weak self] change in
                 let enabled = change.newValue
@@ -162,6 +173,20 @@ final class ReminderLiveActivityManager: ObservableObject {
         }
     }
 
+    private func retireCalendarEvents() {
+        guard !activityObservers.isEmpty else { return }
+        eventsUpdateDebounceTask = nil
+        upcomingComputationTask = nil
+        pendingEventsSnapshot = pendingEventsSnapshot?.filter { $0.type.isReminder }
+        pendingEventsSignature = pendingEventsSnapshot.map { makeEventsSignature(for: $0) }
+        latestEvents = latestEvents.filter { $0.type.isReminder }
+        lastEventsSignature = makeEventsSignature(for: latestEvents)
+        let reminders = upcomingEntries.filter { $0.event.type.isReminder }
+        if activeReminder?.event.type.isReminder == false { activeReminder = nil }
+        publishUpcomingEntries(reminders, referenceDate: Date(), reason: "calendar-disabled", generation: activityGeneration)
+        if !suppressUpdatesForLock, pendingEventsSnapshot != nil { schedulePendingEventsSnapshotApplication() }
+    }
+
     private func startActivity() {
         guard activityObservers.isEmpty else { return }
         let generation = activityGeneration
@@ -172,7 +197,6 @@ final class ReminderLiveActivityManager: ObservableObject {
         calendarManager.$events
             .dropFirst()
             .removeDuplicates()
-            .receive(on: RunLoop.main)
             .sink { [weak self] events in
                 guard let self, self.activityGeneration == generation,
                       Defaults[.enableReminderLiveActivity] else { return }
@@ -384,10 +408,11 @@ final class ReminderLiveActivityManager: ObservableObject {
             return
         }
 
-        upcomingEntries = upcoming
+        let visible = Defaults[.enableCalendarEvents] ? upcoming : upcoming.filter { $0.event.type.isReminder }
+        upcomingEntries = visible
         updateActiveWindowReminders(for: referenceDate)
 
-        guard let first = upcoming.first else {
+        guard let first = visible.first else {
             clearActiveReminderState()
             logger.debug("[Reminder] No upcoming reminders found (reason=\(reason, privacy: .public))")
             return

@@ -700,6 +700,7 @@ struct MusicControlsView: View {
 // MARK: - Main View
 
 struct NotchHomeView: View {
+    @Default(.enableCalendarEvents) private var calendarEventsEnabled
     @EnvironmentObject var vm: AnchorViewModel
     @ObservedObject var batteryModel = BatteryStatusViewModel.shared
     @ObservedObject var coordinator = AnchorViewCoordinator.shared
@@ -733,7 +734,7 @@ struct NotchHomeView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 
-                if Defaults[.showCalendar] {
+                if calendarEventsEnabled && Defaults[.showCalendar] {
                     Group {
                         if shouldShowMusicPlayer {
                             CalendarView()

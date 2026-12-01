@@ -1162,6 +1162,7 @@ struct SettingsView: View {
             SettingsSearchEntry(tab: .lockScreen, title: "Use animated fullscreen artwork", keywords: ["animated", "fullscreen", "artwork", "lock screen"], highlightID: SettingsTab.lockScreen.highlightID(for: "Use animated fullscreen artwork")),
             SettingsSearchEntry(tab: .media, title: "Monitor media playback", keywords: ["monitor", "media", "playback"], highlightID: SettingsTab.media.highlightID(for: "Monitor media playback")),
             SettingsSearchEntry(tab: .general, title: "Show Shelf in notch", keywords: ["shelf", "notch", "general"], highlightID: SettingsTab.general.highlightID(for: "Show Shelf in notch")),
+            SettingsSearchEntry(tab: .calendar, title: "Enable Calendar events", keywords: ["calendar", "events"], highlightID: SettingsTab.calendar.highlightID(for: "Enable Calendar events")),
         ]
 
     private func isTabVisible(_ tab: SettingsTab) -> Bool {

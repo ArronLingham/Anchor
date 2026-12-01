@@ -23,12 +23,13 @@
 
 import Foundation
 import EventKit
+import Defaults
 
 protocol CalendarServiceProviding {
     func requestAccess() async -> Bool
     func requestAccess(to type: EKEntityType) async -> Bool
-    func calendars(includeReminders: Bool) async -> [CalendarModel]
-    func events(from start: Date, to end: Date, calendars: Set<String>?, includeReminders: Bool) async -> [EventModel]
+    func calendars(includeEvents: Bool, includeReminders: Bool) async -> [CalendarModel]
+    func events(from start: Date, to end: Date, calendars: Set<String>?, includeEvents: Bool, includeReminders: Bool) async -> [EventModel]
     func reminders(from start: Date, to end: Date) async -> [EventModel]
     func setReminderCompleted(reminderID: String, completed: Bool) async
 }
@@ -45,6 +46,7 @@ class CalendarService: CalendarServiceProviding {
 
     @MainActor
     func requestAccess(to type: EKEntityType) async -> Bool {
+        if type == .event, !Defaults[.enableCalendarEvents] { return false }
         do {
             return try await performAccessRequest(for: type)
         } catch {
@@ -69,10 +71,11 @@ class CalendarService: CalendarServiceProviding {
         return status == .fullAccess
     }
     
-    func calendars(includeReminders: Bool) async -> [CalendarModel] {
+    func calendars(includeEvents: Bool, includeReminders: Bool) async -> [CalendarModel] {
         var calendars: [EKCalendar] = []
         
-        let types: [EKEntityType] = includeReminders ? [.event, .reminder] : [.event]
+        var types: [EKEntityType] = includeEvents && Defaults[.enableCalendarEvents] ? [.event] : []
+        if includeReminders { types.append(.reminder) }
         for type in types where hasAccess(to: type) {
             calendars.append(contentsOf: store.calendars(for: type))
         }
@@ -80,13 +83,13 @@ class CalendarService: CalendarServiceProviding {
         return calendars.map { CalendarModel(from: $0) }
     }
     
-    func events(from start: Date, to end: Date, calendars ids: Set<String>?, includeReminders: Bool) async -> [EventModel] {
+    func events(from start: Date, to end: Date, calendars ids: Set<String>?, includeEvents: Bool, includeReminders: Bool) async -> [EventModel] {
         func includedCalendars(for type: EKEntityType) -> [EKCalendar] {
             store.calendars(for: type).filter { ids?.contains($0.calendarIdentifier) ?? true }
         }
 
         var events: [EventModel] = []
-        if !Task.isCancelled, hasAccess(to: .event) {
+        if includeEvents, Defaults[.enableCalendarEvents], !Task.isCancelled, hasAccess(to: .event) {
             let calendars = includedCalendars(for: .event)
             if !calendars.isEmpty {
                 let predicate = store.predicateForEvents(withStart: start, end: end, calendars: calendars)

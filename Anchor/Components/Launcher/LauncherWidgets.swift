@@ -36,6 +36,7 @@ struct LauncherWidgetShelf: View {
     @State private var dropTarget: Kind?
     @Default(.launcherShowClockWidget) private var showClock
     @Default(.launcherShowWeatherWidget) private var showWeather
+    @Default(.enableCalendarEvents) private var calendarEventsEnabled
     @Default(.launcherShowCalendarWidget) private var showCalendar
     @Default(.launcherShowRemindersWidget) private var showReminders
     @Default(.launcherShowVinylWidget) private var showMusic
@@ -49,7 +50,7 @@ struct LauncherWidgetShelf: View {
         switch kind {
         case .clock: return showClock
         case .weather: return showWeather
-        case .calendar: return showCalendar
+        case .calendar: return calendarEventsEnabled && showCalendar
         case .reminders: return showReminders
         case .music: return showMusic
         }

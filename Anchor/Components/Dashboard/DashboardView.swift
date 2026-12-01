@@ -15,6 +15,7 @@ struct DashboardView: View {
     @Default(.enableClipboardManager) private var clipboardEnabled
     @Default(.enableShelfFeature) private var shelfEnabled
     @Default(.enableSystemStats) private var statsEnabled
+    @Default(.enableCalendarEvents) private var calendarEventsEnabled
     @Environment(\.dashboardIsActive) private var isActive
     var onSectionChange: (DashboardSection) -> Void = { _ in }
 
@@ -125,6 +126,7 @@ struct DashboardView: View {
                 && ($0 != .clipboard || clipboardEnabled)
                 && ($0 != .shelf || shelfEnabled)
                 && ($0 != .systemStatus || statsEnabled)
+                && ($0 != .upcoming || calendarEventsEnabled)
         }
         if rows.isEmpty {
             VStack(spacing: 12) {
@@ -656,6 +658,7 @@ private struct DashboardQuicklinksCard: View {
 
 struct DashboardCustomizationView: View {
     @Default(.enableSystemStats) private var statsEnabled
+    @Default(.enableCalendarEvents) private var calendarEventsEnabled
     let section: DashboardSection
     @Binding var savedLayout: Data
     let shelfEnabled: Bool
@@ -673,6 +676,7 @@ struct DashboardCustomizationView: View {
             ForEach(DashboardCard.allCases.filter {
                 ($0 != .shelf || shelfEnabled)
                     && ($0 != .systemStatus || statsEnabled)
+                    && ($0 != .upcoming || calendarEventsEnabled)
             }) { card in
                 Toggle(isOn: Binding(
                     get: { layout.cards(in: section).contains(card) },

@@ -26,6 +26,7 @@ enum Defaults {
 
 enum CalendarSelection { case all, selected(Set<String>) }
 extension Defaults.Key where Value == Bool {
+    static var enableCalendarEvents: Self { .init(name: "calendarMaster", initialValue: true) }
     static var showCalendar: Self { .init(name: "glance", initialValue: true) }
     static var enableReminderLiveActivity: Self { .init(name: "activity", initialValue: false) }
     static var enableLauncher: Self { .init(name: "launcher", initialValue: true) }
@@ -41,23 +42,27 @@ extension Defaults.Key where Value == String {
 }
 
 struct CalendarModel { let id: String; let isReminder: Bool }
-struct EventModel: Equatable { let id: String }
+struct EventModel: Equatable {
+    struct Kind: Equatable { let isReminder: Bool }
+    let id: String
+    var type = Kind(isReminder: false)
+}
 enum Logger {
     enum Category { case lifecycle }
     static func log(_ message: String, category: Category) {}
 }
 
 protocol CalendarServiceProviding {
-    func calendars(includeReminders: Bool) async -> [CalendarModel]
-    func events(from start: Date, to end: Date, calendars: Set<String>?, includeReminders: Bool) async -> [EventModel]
+    func calendars(includeEvents: Bool, includeReminders: Bool) async -> [CalendarModel]
+    func events(from start: Date, to end: Date, calendars: Set<String>?, includeEvents: Bool, includeReminders: Bool) async -> [EventModel]
     func reminders(from start: Date, to end: Date) async -> [EventModel]
     func requestAccess(to entity: EKEntityType) async -> Bool
     func setReminderCompleted(reminderID: String, completed: Bool) async
 }
 
 final class CalendarService: CalendarServiceProviding {
-    func calendars(includeReminders: Bool) async -> [CalendarModel] { [] }
-    func events(from start: Date, to end: Date, calendars: Set<String>?, includeReminders: Bool) async -> [EventModel] { [] }
+    func calendars(includeEvents: Bool, includeReminders: Bool) async -> [CalendarModel] { [] }
+    func events(from start: Date, to end: Date, calendars: Set<String>?, includeEvents: Bool, includeReminders: Bool) async -> [EventModel] { [] }
     func reminders(from start: Date, to end: Date) async -> [EventModel] { [] }
     func requestAccess(to entity: EKEntityType) async -> Bool { false }
     func setReminderCompleted(reminderID: String, completed: Bool) async {}
@@ -69,6 +74,7 @@ actor CalendarFixture: CalendarServiceProviding {
         let continuation: CheckedContinuation<[EventModel], Never>
     }
     private(set) var reads = [Bool]()
+    private(set) var eventListReads = [Bool]()
     private(set) var prompts = 0
     private(set) var requested: [String] = []
     private var pending: [Query] = []
@@ -78,22 +84,26 @@ actor CalendarFixture: CalendarServiceProviding {
         return await withCheckedContinuation { pending.append(Query(scope: "lockReminder", continuation: $0)) }
     }
 
-    func calendars(includeReminders: Bool) async -> [CalendarModel] {
+    func calendars(includeEvents: Bool, includeReminders: Bool) async -> [CalendarModel] {
         reads.append(includeReminders)
-        return [.init(id: "event-calendar", isReminder: false)]
+        eventListReads.append(includeEvents)
+        var lists: [CalendarModel] = []
+        if includeEvents { lists.append(.init(id: "event-calendar", isReminder: false)) }
+        if includeReminders { lists.append(.init(id: "reminder-list", isReminder: true)) }
+        return lists
     }
 
-    func events(from start: Date, to end: Date, calendars: Set<String>?, includeReminders: Bool) async -> [EventModel] {
-        let scope = includeReminders ? (end.timeIntervalSince(start) <= 90_000 ? "day" : "lock") : "upcoming"
+    func events(from start: Date, to end: Date, calendars: Set<String>?, includeEvents: Bool, includeReminders: Bool) async -> [EventModel] {
+        let scope = !includeEvents ? "dayReminders" : includeReminders ? (end.timeIntervalSince(start) <= 90_000 ? "day" : "lock") : "upcoming"
         requested.append(scope)
         return await withCheckedContinuation { pending.append(Query(scope: scope, continuation: $0)) }
     }
 
-    func complete(_ scope: String, event: String) {
+    func complete(_ scope: String, event: String, isReminder: Bool = false) {
         guard let index = pending.firstIndex(where: { $0.scope == scope }) else {
             preconditionFailure("No pending \(scope) read")
         }
-        pending.remove(at: index).continuation.resume(returning: [EventModel(id: event)])
+        pending.remove(at: index).continuation.resume(returning: [EventModel(id: event, type: .init(isReminder: isReminder))])
     }
 
     func requestAccess(to entity: EKEntityType) async -> Bool {
@@ -184,6 +194,7 @@ enum CalendarDemandTests {
         manager.setConsumer(.settings, id: settings, mounted: false)
         let prompts = await service.prompts
         precondition(prompts == 0)
+        await verifyCalendarMaster()
         let store = ReminderStoreFixture()
         let fetch = Task { await store.anchorFetchReminders(matching: NSPredicate(value: true)) }
         await wait { store.completion != nil }
@@ -194,6 +205,46 @@ enum CalendarDemandTests {
         try? await Task.sleep(for: .milliseconds(20))
         precondition(store.cancelCount == 1)
         print("Calendar demand, independent consumers and EventKit cancellation checks passed")
+    }
+
+    @MainActor
+    private static func verifyCalendarMaster() async {
+        let service = CalendarFixture()
+        let manager = CalendarManager(calendarService: service, authorizationStatus: { _ in .notDetermined })
+        Defaults[.showCalendar] = true
+        Defaults[.enableReminderLiveActivity] = true
+        await wait { await service.requested == ["day"] }
+        await service.complete("day", event: "calendar event")
+        await wait { manager.events.map(\.id) == ["calendar event"] }
+
+        manager.setConsumer(.glance, id: UUID(), mounted: true)
+        let refresh = Task { await manager.updateCurrentDate(Date()) }
+        await wait { await service.requested == ["day", "day"] }
+        Defaults[.enableCalendarEvents] = false
+        precondition(manager.events.isEmpty, "Turning Calendar off clears a displayed event immediately")
+        await manager.checkCalendarAuthorization()
+        let prompts = await service.prompts
+        precondition(prompts == 0, "Calendar Off suppresses authorization prompts")
+        await service.complete("day", event: "retired calendar event")
+        await refresh.value
+        await wait { await service.requested == ["day", "day", "dayReminders"] }
+        await service.complete("dayReminders", event: "independent reminder", isReminder: true)
+        await wait { manager.events.map(\.id) == ["independent reminder"] }
+
+        let settings = UUID()
+        manager.setConsumer(.settings, id: settings, mounted: true)
+        await wait { await service.eventListReads == [false] }
+        await wait { manager.reminderLists.map(\.id) == ["reminder-list"] }
+        precondition(manager.eventCalendars.isEmpty)
+        await wait { await service.requested.last == "dayReminders" }
+        await service.complete("dayReminders", event: "independent reminder", isReminder: true)
+
+        Defaults[.enableCalendarEvents] = true
+        precondition(Defaults[.showCalendar], "Calendar retains its saved child switch")
+        await wait { await service.eventListReads == [false, true] }
+        await wait { await service.requested.last == "day" }
+        await service.complete("day", event: "new calendar event")
+        await wait { manager.events.map(\.id) == ["new calendar event"] }
     }
 
     @MainActor

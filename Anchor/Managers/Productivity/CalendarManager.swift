@@ -37,10 +37,11 @@ class CalendarManager: ObservableObject {
     }
 
     private enum Scope: Hashable {
-        case day, upcoming, lockScreen, lockScreenReminder, calendarLists, reminderLists
+        case day, calendarDay, upcoming, lockScreen, lockScreenReminder, calendarLists, reminderLists
     }
 
     private var consumers: [UUID: Consumer] = [:]
+    private var calendarEventsEnabled = Defaults[.enableCalendarEvents]
     private var scopes = Set<Scope>()
     private var generation = UUID()
     private var preferences = Set<AnyCancellable>()
@@ -92,14 +93,16 @@ class CalendarManager: ObservableObject {
         self.authorizationStatus = authorizationStatus
         currentWeekStartDate = CalendarManager.startOfDay(Date())
         refreshAuthorizationStatus()
-        for key in [Defaults.Key<Bool>.showCalendar, .enableReminderLiveActivity,
+        let calendarEventsKey = Defaults.Key<Bool>.enableCalendarEvents
+        for key in [calendarEventsKey, .showCalendar, .enableReminderLiveActivity,
                     .enableLauncher, .launcherShowCalendarWidget, .lockScreenShowCalendarEvent, .enableLockScreenReminderWidget] {
             Defaults.publisher(key, options: [])
-                .sink { [weak self] _ in
+                .sink { [weak self] change in
+                    let retiredCalendar = key.name == calendarEventsKey.name && !change.newValue
                     if Thread.isMainThread {
-                        MainActor.assumeIsolated { self?.reconcileDemand() }
+                        MainActor.assumeIsolated { self?.reconcileDemand(retiringCalendar: retiredCalendar) }
                     } else {
-                        DispatchQueue.main.async { self?.reconcileDemand() }
+                        DispatchQueue.main.async { self?.reconcileDemand(retiringCalendar: retiredCalendar) }
                     }
                 }
                 .store(in: &preferences)
@@ -130,17 +133,29 @@ class CalendarManager: ObservableObject {
         }
     }
 
-    private func reconcileDemand() {
+    private func reconcileDemand(retiringCalendar: Bool = false) {
         let owners = consumers.values.filter(isWanted)
         var wanted = Set<Scope>()
-        if owners.contains(.glance) || Defaults[.enableReminderLiveActivity] { wanted.insert(.day) }
-        if owners.contains(.launcher) || owners.contains(.dashboard) { wanted.insert(.upcoming) }
-        if owners.contains(.lockScreen) { wanted.insert(.lockScreen) }
+        // Preserve a delivered Off edge even when an off-thread writer has
+        // already enabled Calendar by the time this queue handles it.
+        let calendarEnabled = !retiringCalendar && Defaults[.enableCalendarEvents]
+        if Defaults[.enableReminderLiveActivity] || (calendarEnabled && owners.contains(.glance)) {
+            wanted.insert(.day)
+            if calendarEnabled { wanted.insert(.calendarDay) }
+        }
+        if calendarEnabled {
+            if owners.contains(.launcher) || owners.contains(.dashboard) { wanted.insert(.upcoming) }
+            if owners.contains(.lockScreen) { wanted.insert(.lockScreen) }
+            if owners.contains(.settings) || owners.contains(.lockScreenSettings) { wanted.insert(.calendarLists) }
+        }
         if owners.contains(.lockScreenReminder) { wanted.insert(.lockScreenReminder) }
-        if owners.contains(.settings) || owners.contains(.lockScreenSettings) { wanted.insert(.calendarLists) }
         if owners.contains(.settings) { wanted.insert(.reminderLists) }
-        guard wanted != scopes else { return }
+        guard wanted != scopes || calendarEnabled != calendarEventsEnabled else { return }
+        calendarEventsEnabled = calendarEnabled
 
+        if wanted.contains(.calendarDay) != scopes.contains(.calendarDay) {
+            lastEventsFetchDate = nil
+        }
         generation = UUID()
         scopes = wanted
         pendingEventStoreRefreshTask?.cancel()
@@ -149,6 +164,9 @@ class CalendarManager: ObservableObject {
         if !wanted.contains(.day) {
             if !events.isEmpty { events = [] }
             lastEventsFetchDate = nil
+        } else if !wanted.contains(.calendarDay) {
+            let reminders = events.filter { $0.type.isReminder }
+            if reminders != events { events = reminders }
         }
         if !wanted.contains(.upcoming) {
             if !launcherEvents.isEmpty { launcherEvents = [] }
@@ -246,9 +264,12 @@ class CalendarManager: ObservableObject {
 
     @MainActor
     private func reloadCalendarAndReminderLists() async {
-        guard scopes.contains(.calendarLists), !Task.isCancelled else { return }
+        let includeEvents = scopes.contains(.calendarLists) && Defaults[.enableCalendarEvents]
+        let includeReminders = scopes.contains(.reminderLists)
+        guard includeEvents || includeReminders, !Task.isCancelled else { return }
         let generation = generation
-        let allCalendars = await calendarService.calendars(includeReminders: scopes.contains(.reminderLists))
+        let allCalendars = await calendarService.calendars(
+            includeEvents: includeEvents, includeReminders: includeReminders)
         guard !Task.isCancelled, self.generation == generation else { return }
         eventCalendars = allCalendars.filter { !$0.isReminder }
         reminderLists = allCalendars.filter { $0.isReminder }
@@ -266,12 +287,15 @@ class CalendarManager: ObservableObject {
     }
 
     func checkCalendarAuthorization() async {
+        guard Defaults[.enableCalendarEvents] else { return }
         let status = authorizationStatus(.event)
         calendarAuthorizationStatus = status
 
         switch status {
         case .notDetermined:
+            let generation = generation
             let granted = await calendarService.requestAccess(to: .event)
+            guard Defaults[.enableCalendarEvents], self.generation == generation else { return }
             calendarAuthorizationStatus = granted ? .fullAccess : .denied
             if granted {
                 scheduleEventStoreRefresh(after: 0, force: true)
@@ -357,7 +381,7 @@ class CalendarManager: ObservableObject {
     }
 
     func updateCurrentDate(_ date: Date) async {
-        guard Defaults[.showCalendar], consumers.values.contains(.glance) else { return }
+        guard Defaults[.enableCalendarEvents], Defaults[.showCalendar], consumers.values.contains(.glance) else { return }
         currentWeekStartDate = Calendar.current.startOfDay(for: date)
         await updateEvents(force: true)
     }
@@ -365,7 +389,7 @@ class CalendarManager: ObservableObject {
     /// The launcher shows the next few events across the coming week, rather
     /// than inheriting the lock screen's short notification lookahead.
     func updateLauncherEvents(force: Bool = false) async {
-        guard scopes.contains(.upcoming), !Task.isCancelled else { return }
+        guard Defaults[.enableCalendarEvents], scopes.contains(.upcoming), !Task.isCancelled else { return }
         let generation = generation
         if !force, let last = lastLauncherEventsFetchDate,
            Date().timeIntervalSince(last) < 30 { return }
@@ -377,7 +401,7 @@ class CalendarManager: ObservableObject {
         }
         let calendarIDs = selectedCalendarFilter
         let fetched = await calendarService.events(
-            from: Date(), to: end, calendars: calendarIDs, includeReminders: false)
+            from: Date(), to: end, calendars: calendarIDs, includeEvents: true, includeReminders: false)
         guard !Task.isCancelled, self.generation == generation,
               calendarIDs == selectedCalendarFilter else { return }
         if launcherEvents != fetched { launcherEvents = fetched }
@@ -391,7 +415,7 @@ class CalendarManager: ObservableObject {
 
     func updateLockScreenEvents(force: Bool = false) async {
         guard !Task.isCancelled else { return }
-        guard scopes.contains(.lockScreen), hasCalendarAccess else { return }
+        guard Defaults[.enableCalendarEvents], scopes.contains(.lockScreen), hasCalendarAccess else { return }
         let generation = generation
         let now = Date()
 
@@ -444,8 +468,8 @@ class CalendarManager: ObservableObject {
 
         let service = calendarService
         let fetched: [EventModel] = await eventFetchLimiter.run {
-            guard !Task.isCancelled else { return [] }
-            return await service.events(from: startDate, to: endDate, calendars: nil, includeReminders: true)
+            guard !Task.isCancelled, await self.acceptsEventRead(generation) else { return [] }
+            return await service.events(from: startDate, to: endDate, calendars: nil, includeEvents: true, includeReminders: true)
         }
         guard !Task.isCancelled, self.generation == generation else { return }
 
@@ -475,6 +499,10 @@ class CalendarManager: ObservableObject {
         if lockScreenReminders != reminders { lockScreenReminders = reminders }
     }
 
+    private func acceptsEventRead(_ generation: UUID) -> Bool {
+        Defaults[.enableCalendarEvents] && self.generation == generation
+    }
+
     private func updateEvents(force: Bool = false) async {
         guard scopes.contains(.day), !Task.isCancelled else { return }
         let generation = generation
@@ -489,13 +517,18 @@ class CalendarManager: ObservableObject {
         let startDate = currentWeekStartDate
         guard let endDate = Calendar.current.date(byAdding: .day, value: 1, to: currentWeekStartDate) else { return }
         let service = calendarService
+        let includeEvents = scopes.contains(.calendarDay) && Defaults[.enableCalendarEvents]
 
         let events: [EventModel] = await eventFetchLimiter.run {
             guard !Task.isCancelled else { return [] }
+            if includeEvents {
+                guard await self.acceptsEventRead(generation) else { return [] }
+            }
             return await service.events(
                 from: startDate,
                 to: endDate,
                 calendars: calendarIDs,
+                includeEvents: includeEvents,
                 includeReminders: true
             )
         }
@@ -536,7 +569,7 @@ class CalendarManager: ObservableObject {
     }
 
     func setReminderCompleted(reminderID: String, completed: Bool) async {
-        guard Defaults[.showCalendar], consumers.values.contains(.glance) else { return }
+        guard Defaults[.enableCalendarEvents], Defaults[.showCalendar], consumers.values.contains(.glance) else { return }
         await calendarService.setReminderCompleted(reminderID: reminderID, completed: completed)
         await updateEvents(force: true)
     }

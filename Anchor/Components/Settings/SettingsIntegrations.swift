@@ -7,6 +7,7 @@ struct SettingsIntegrations: View {
     @ObservedObject private var lunar = LunarManager.shared
     @ObservedObject private var spotify = SpotifyAuthManager.shared
     @ObservedObject private var calendar = CalendarManager.shared
+    @Default(.enableCalendarEvents) private var calendarEventsEnabled
     @Default(.enableThirdPartyDDCIntegration) private var ddcEnabled
     @Default(.thirdPartyDDCProvider) private var provider
     @State private var showingSpotify = false
@@ -46,7 +47,7 @@ struct SettingsIntegrations: View {
                         }
                         refreshStatuses()
                     }
-                }.disabled(repairing.contains("calendar"))
+                }.disabled(!calendarEventsEnabled || repairing.contains("calendar"))
             }
             Section("Reminders") {
                 status(reminderStatus == .fullAccess, accessText(reminderStatus))

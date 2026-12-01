@@ -44,6 +44,7 @@ private struct LiveLockScreenWeatherWidget: View {
 	let snapshot: LockScreenWeatherSnapshot
 	@ObservedObject private var focusManager = DoNotDisturbManager.shared
 	@ObservedObject private var calendarManager = CalendarManager.shared
+	@Default(.enableCalendarEvents) private var calendarEventsEnabled
 	@Default(.lockScreenShowCalendarEvent) private var showsCalendar
 
 	var body: some View {
@@ -54,7 +55,7 @@ private struct LiveLockScreenWeatherWidget: View {
 			focusIdentifier: focusManager.currentFocusModeIdentifier,
 			refreshCalendar: { await calendarManager.updateLockScreenEvents(force: true) }
 		)
-		.calendarConsumer(.lockScreen, enabled: showsCalendar)
+		.calendarConsumer(.lockScreen, enabled: calendarEventsEnabled && showsCalendar)
 	}
 }
 
@@ -70,7 +71,9 @@ private struct LockScreenWeatherWidgetContent: View {
 	@Default(.showDoNotDisturbIndicator) private var focusIndicatorEnabled
 	@Default(.enableLockScreenFocusWidget) private var lockScreenFocusWidgetEnabled
 	@Default(.lockScreenShowCalendarCountdown) private var lockScreenShowCalendarCountdown
-	@Default(.lockScreenShowCalendarEvent) private var lockScreenShowCalendarEvent
+	@Default(.enableCalendarEvents) private var calendarEventsEnabled
+	@Default(.lockScreenShowCalendarEvent) private var showsCalendar
+	private var lockScreenShowCalendarEvent: Bool { calendarEventsEnabled && showsCalendar }
 	@Default(.lockScreenShowCalendarEventEntireDuration) private var lockScreenShowCalendarEventEntireDuration
 	@Default(.lockScreenShowCalendarEventAfterStartWindow) private var lockScreenShowCalendarEventAfterStartWindow
 	@Default(.lockScreenShowCalendarTimeRemaining) private var lockScreenShowCalendarTimeRemaining
