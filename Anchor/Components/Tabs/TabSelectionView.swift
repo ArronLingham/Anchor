@@ -48,6 +48,8 @@ struct TabSelectionView: View {
     @Default(.showCalendar) private var showCalendar
     @Default(.showStandardMediaControls) private var showStandardMediaControls
     @Default(.enableMinimalisticUI) private var enableMinimalisticUI
+    @Default(.enableShelfFeature) private var shelfFeatureEnabled
+    @Default(.enableShelf) private var showShelfInNotch
     @Namespace var animation
     
     private var tabs: [TabModel] {
@@ -72,7 +74,7 @@ struct TabSelectionView: View {
         if Defaults[.enableLyrics] {
             tabsArray.append(TabModel(label: "Lyrics", icon: "quote.bubble", view: .lyrics))
         }
-        if Defaults[.enableShelf] {
+        if shelfFeatureEnabled && showShelfInNotch {
             tabsArray.append(TabModel(label: "Shelf", icon: "tray.full", view: .shelf))
         }
         if Defaults[.enableSystemStats] {

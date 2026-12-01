@@ -7,7 +7,18 @@ import PDFKit
 import Quartz
 import UniformTypeIdentifiers
 
-@MainActor final class ShelfManager { static let shared = ShelfManager(); func add(urls: [URL]) {} }
+@MainActor final class ShelfManager {
+    static let shared = ShelfManager()
+    private(set) var isEnabled = true
+    private(set) var generation = UUID()
+    var onDisable: (() -> Void)?
+    func add(urls: [URL]) {}
+    func disable() {
+        isEnabled = false
+        generation = UUID()
+        onDisable?()
+    }
+}
 final class ClipboardManager { static let shared = ClipboardManager(); func ignoreChangeCount(_ count: Int) {} }
 
 @main
@@ -19,7 +30,12 @@ struct ShelfFileActionTests {
     }
 
     @MainActor
-    static func main() throws {
+    static func waitForPreview() {
+        RunLoop.main.run(until: Date().addingTimeInterval(1))
+    }
+
+    @MainActor
+    static func main() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("AnchorFileActionTests-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -63,6 +79,30 @@ struct ShelfFileActionTests {
         let ocr = try ShelfFileActions.run(.ocr, urls: [imageURL], destination: nil)
         try check(ocr.text?.contains("ANCHOR") == true, "local OCR recognizes actual image text")
 
+        let cancelledPDFURL = outputs.appendingPathComponent("Cancelled.pdf")
+        let cancelled = Task {
+            try ShelfFileActions.run(.pdf, urls: [imageURL], destination: cancelledPDFURL)
+        }
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            try check(false, "a cancelled file action must stop before writing")
+        } catch is CancellationError {
+            try check(!FileManager.default.fileExists(atPath: cancelledPDFURL.path),
+                      "a cancelled file action leaves no output")
+        }
+
+        let cancelledArchive = ShelfFileActions.ArchiveProcess()
+        cancelledArchive.cancel()
+        let zipProcess = Process()
+        zipProcess.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+        do {
+            try cancelledArchive.run(zipProcess)
+            try check(false, "a retired archive must not launch its child")
+        } catch is CancellationError {
+            try check(zipProcess.processIdentifier == 0, "a retired archive launches no child")
+        }
+
         var inputs: [URL] = []
         for (name, contents) in [("A", "first"), ("B", "second")] {
             let directory = root.appendingPathComponent(name)
@@ -89,10 +129,16 @@ struct ShelfFileActionTests {
             ShelfFileActions.shared.preview([imageURL])
             let preview = QLPreviewPanel.shared()!
             preview.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
-            RunLoop.main.run(until: Date().addingTimeInterval(1))
+            waitForPreview()
             try check(preview.isVisible, "native Quick Look opens")
             try check(preview.currentPreviewItem?.previewItemURL == imageURL, "native Quick Look displays the selected file")
-            preview.close()
+            ShelfManager.shared.disable()
+            waitForPreview()
+            try check(!preview.isVisible, "disabling Shelf closes its Quick Look panel")
+            try check(ShelfFileActions.shared.numberOfPreviewItems(in: preview) == 0,
+                      "disabling Shelf clears its preview items")
+            ShelfFileActions.shared.preview([imageURL])
+            try check(!preview.isVisible, "disabled Shelf cannot reopen Quick Look")
         }
         print("Native shelf actions: \(checks)/\(checks) passed")
     }

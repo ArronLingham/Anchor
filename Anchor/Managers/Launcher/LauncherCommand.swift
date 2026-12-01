@@ -57,6 +57,7 @@ struct LauncherCommand: Identifiable {
             ClipboardPanelManager.shared.showClipboardPanel()
         },
         LauncherCommand(id: "anchor.shelf", title: "Add Files to Shelf", subtitle: "Collect files for preview, sharing and conversion", symbolName: "tray", keywords: ["shelf", "files", "collect"]) {
+            guard Defaults[.enableShelfFeature] else { return }
             ShelfManager.shared.chooseFiles()
         },
         LauncherCommand(
@@ -275,6 +276,9 @@ struct LauncherCommand: Identifiable {
         }
         if !Defaults[.enableClipboardManager] {
             candidates.removeAll { $0.id == "anchor.clipboard" }
+        }
+        if !Defaults[.enableShelfFeature] {
+            candidates.removeAll { $0.id == "anchor.shelf" }
         }
         candidates += UtilityWorkspace.shared.features.map { feature in
             LauncherCommand(id: "utility.\(feature.id)", title: feature.title,

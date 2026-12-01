@@ -1,5 +1,11 @@
 import AppKit
+import Combine
 import Foundation
+
+enum NativeShelfPreference {
+    static let isEnabled = true
+    static var changes: AnyPublisher<Bool, Never> { Empty().eraseToAnyPublisher() }
+}
 
 enum AppSupportDirectory {
     static func subdirectory(_ name: String) -> URL {
@@ -33,7 +39,8 @@ struct NativeShelfTests {
             name: original.lastPathComponent, isPinned: true, addedAt: .now)
         try JSONEncoder().encode([pinned]).write(to: store)
 
-        let shelf = ShelfManager(storeURL: store)
+        let preferences = PassthroughSubject<Bool, Never>()
+        let shelf = ShelfManager(storeURL: store, changes: preferences.eraseToAnyPublisher())
         shelf.add(urls: [added])
         let saved = try JSONDecoder().decode([ShelfManager.Item].self, from: Data(contentsOf: store))
         precondition(saved.map(\.name) == ["Pinned.txt", "Added.txt"] && saved.first?.isPinned == true)
@@ -57,6 +64,27 @@ struct NativeShelfTests {
         shelf.shelfDidDisappear(notch)
         try await Task.sleep(for: .milliseconds(100))
         precondition(shelf.thumbnails.isEmpty, "Late thumbnail replies must stay retired")
+
+        shelf.shelfDidAppear(notch)
+        let previousGeneration = shelf.generation
+        let savedBytes = try Data(contentsOf: store)
+        preferences.send(false)
+        precondition(shelf.thumbnails.isEmpty, "Disabling Shelf immediately clears all thumbnail demand")
+        precondition(!shelf.acceptDrop([NSItemProvider(object: added as NSURL)]))
+        shelf.clear()
+        shelf.add(urls: [root.appendingPathComponent("Disabled.txt")])
+        let disabledBytes = try Data(contentsOf: store)
+        precondition(disabledBytes == savedBytes, "Disable must preserve stored bookmarks")
+        preferences.send(true)
+        precondition(shelf.generation != previousGeneration, "Disabled work cannot publish in a later enable cycle")
+        precondition(shelf.items == saved, "Re-enabling restores the recorded shelf")
+        let lateDrop = root.appendingPathComponent("Late.txt")
+        try Data().write(to: lateDrop)
+        precondition(shelf.acceptDrop([NSItemProvider(object: lateDrop as NSURL)]))
+        preferences.send(false)
+        preferences.send(true)
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(shelf.items == saved, "A queued drop from a disabled cycle cannot change the shelf")
 
         let damaged = Data("unreadable".utf8)
         try damaged.write(to: store)

@@ -82,7 +82,8 @@ struct ContentView: View {
     @Default(.alwaysShowOnExternalDisplays) var alwaysShowOnExternalDisplays
     @Default(.terminalStickyMode) var terminalStickyMode
     @Default(.enableTerminalFeature) private var terminalFeatureEnabled
-    @Default(.enableShelf) private var shelfFeatureEnabled
+    @Default(.enableShelfFeature) private var shelfFeatureEnabled
+    @Default(.enableShelf) private var showShelfInNotch
     @Default(.enableSystemStats) private var systemStatsFeatureEnabled
     
     // Battery settings reactivity
@@ -1051,7 +1052,7 @@ struct ContentView: View {
                             case .lyrics:
                                 NotchLyricsView()
                             case .shelf:
-                                if shelfFeatureEnabled { NotchShelfView() }
+                                if shelfFeatureEnabled && showShelfInNotch { NotchShelfView() }
                             case .stats:
                                 if systemStatsFeatureEnabled { NotchStatsView() }
                             case .notifications:

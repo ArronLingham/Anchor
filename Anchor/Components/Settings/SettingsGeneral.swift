@@ -46,7 +46,7 @@ struct GeneralSettings: View {
     @Default(.diskAlertPercent) private var diskAlertPercent
     @Default(.focusFollowsMouseDelayMs) private var focusFollowsMouseDelayMs
     @Default(.keyDebounceMilliseconds) private var keyDebounceMilliseconds
-    @Default(.enableShelf) var enableShelf
+    @Default(.enableShelfFeature) private var enableShelfFeature
     @Default(.eyeBreakEnabled) var eyeBreakEnabled
     @Default(.eyeBreakWorkMinutes) var eyeBreakWorkMinutes
     @Default(.eyeBreakRestSeconds) var eyeBreakRestSeconds
@@ -345,11 +345,16 @@ struct GeneralSettings: View {
             }
 
             Section {
-                Defaults.Toggle(key: .enableShelf) {
+                Defaults.Toggle(key: .enableShelfFeature) {
                     Text("File shelf")
                 }
                 .settingsHighlight(id: highlightID("File shelf"))
-                .settingsInfo("Adds a Shelf tab to the notch. Drop files onto it to park them, drag them back out to move them on. Files are referenced, not copied, so a large file costs a bookmark rather than a second copy.")
+                .settingsInfo("Collect files from the Dashboard, Launcher, and optional notch tab. Turning File shelf off keeps your saved items.")
+                Defaults.Toggle(key: .enableShelf) {
+                    Text("Show Shelf in notch")
+                }
+                .disabled(!enableShelfFeature)
+                .settingsHighlight(id: highlightID("Show Shelf in notch"))
             } header: {
                 Text("Shelf")
             }

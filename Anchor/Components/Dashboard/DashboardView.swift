@@ -13,6 +13,7 @@ struct DashboardView: View {
     @State private var section: DashboardSection = .overview
     @Default(.enableTodoFeature) private var tasksEnabled
     @Default(.enableClipboardManager) private var clipboardEnabled
+    @Default(.enableShelfFeature) private var shelfEnabled
     @Default(.enableSystemStats) private var statsEnabled
     @Environment(\.dashboardIsActive) private var isActive
     var onSectionChange: (DashboardSection) -> Void = { _ in }
@@ -115,12 +116,14 @@ struct DashboardView: View {
     }
 
     private var customization: some View {
-        DashboardCustomizationView(section: section, savedLayout: $savedLayout) { isCustomizing = false }
+        DashboardCustomizationView(section: section, savedLayout: $savedLayout, shelfEnabled: shelfEnabled) { isCustomizing = false }
     }
 
     @ViewBuilder private func sectionContent(isWide: Bool) -> some View {
         let rows = layout.rows(in: section) {
-            ($0 != .tasks || tasksEnabled) && ($0 != .clipboard || clipboardEnabled)
+            ($0 != .tasks || tasksEnabled)
+                && ($0 != .clipboard || clipboardEnabled)
+                && ($0 != .shelf || shelfEnabled)
                 && ($0 != .systemStatus || statsEnabled)
         }
         if rows.isEmpty {
@@ -655,6 +658,7 @@ struct DashboardCustomizationView: View {
     @Default(.enableSystemStats) private var statsEnabled
     let section: DashboardSection
     @Binding var savedLayout: Data
+    let shelfEnabled: Bool
     let onDone: () -> Void
     private var layout: DashboardLayout { DashboardLayout.load(savedLayout) }
 
@@ -666,7 +670,10 @@ struct DashboardCustomizationView: View {
                 Button("Done") { onDone() }.buttonStyle(.borderless)
             }
             Text("Choose the cards shown in this tab.").font(.caption).foregroundStyle(.secondary)
-            ForEach(DashboardCard.allCases.filter { $0 != .systemStatus || statsEnabled }) { card in
+            ForEach(DashboardCard.allCases.filter {
+                ($0 != .shelf || shelfEnabled)
+                    && ($0 != .systemStatus || statsEnabled)
+            }) { card in
                 Toggle(isOn: Binding(
                     get: { layout.cards(in: section).contains(card) },
                     set: { visible in

@@ -162,7 +162,7 @@ enum UISnapshotHarness {
                               to: directory.appendingPathComponent("dashboard.png"))
                 await capture(DashboardView(hardware: hardware), size: CGSize(width: 620, height: 800), scheme: .dark,
                               to: directory.appendingPathComponent("dashboard-narrow.png"))
-                await capture(DashboardCustomizationView(section: .overview, savedLayout: .constant(Data()), onDone: {}),
+                await capture(DashboardCustomizationView(section: .overview, savedLayout: .constant(Data()), shelfEnabled: true, onDone: {}),
                               size: CGSize(width: 340, height: 470), scheme: .dark,
                               to: directory.appendingPathComponent("dashboard-customize.png"))
                 var layout = DashboardLayout()

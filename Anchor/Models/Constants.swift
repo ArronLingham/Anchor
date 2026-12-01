@@ -22,6 +22,7 @@
  */
 
 import SwiftUI
+import Combine
 import Defaults
 import Lottie
 import Foundation
@@ -1233,7 +1234,9 @@ extension Defaults.Keys {
     /// Seconds between samples while a stats view is on screen.
     static let statsRefreshSeconds = Key<Double>("statsRefreshSeconds", default: 2.0)
 
-    /// Drag-and-drop file shelf.
+    /// Master switch for the native file shelf.
+    static let enableShelfFeature = Key<Bool>("enableShelfFeature", default: true)
+    /// Show the file shelf among the notch tabs.
     static let enableShelf = Key<Bool>("enableShelf", default: false)
     static let eyeBreakEnabled = Key<Bool>("eyeBreakEnabled", default: false)
     /// Minutes of screen time between breaks.
@@ -1593,4 +1596,16 @@ extension Defaults.Keys {
     /// Volume, mute and EQ per bundle identifier. Keyed that way rather than by
     /// PID so it survives the app being relaunched.
     static let perAppAudioStates = Key<[String: PerAppAudioState]>("perAppAudioStates", default: [:])
+}
+
+/// Adapts the persisted preference to the native Shelf's lazy runtime.
+enum NativeShelfPreference {
+    static var isEnabled: Bool { Defaults[.enableShelfFeature] }
+
+    static var changes: AnyPublisher<Bool, Never> {
+        Defaults.publisher(.enableShelfFeature, options: [])
+            .map(\.newValue)
+            .removeDuplicates()
+            .eraseToAnyPublisher()
+    }
 }

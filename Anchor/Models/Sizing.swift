@@ -89,7 +89,7 @@ func enabledStandardTabCount() -> Int {
     }
 
     // Shelf tab
-    if Defaults[.enableShelf] {
+    if Defaults[.enableShelfFeature] && Defaults[.enableShelf] {
         count += 1
     }
 

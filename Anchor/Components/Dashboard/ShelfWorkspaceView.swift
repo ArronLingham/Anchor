@@ -59,9 +59,10 @@ struct ShelfWorkspaceView: View {
         .padding(seamless ? 0 : 8)
         .background(AnchorCorners.rectangle(cornerRadius: 12).fill(isTargeted ? Color.accentColor.opacity(0.15) : .clear))
         .overlay(AnchorCorners.rectangle(cornerRadius: 12).anchorStrokeBorder(isTargeted ? Color.accentColor : Color.primary.opacity(seamless ? 0 : 0.08)))
-        .onDrop(of: [.fileURL], isTargeted: $isTargeted, perform: load)
+        .onDrop(of: [.fileURL], isTargeted: $isTargeted, perform: shelf.acceptDrop)
         .onAppear { updateShelfVisibility(isActive) }
         .onChange(of: isActive) { _, active in updateShelfVisibility(active) }
+        .onChange(of: shelf.generation) { _, _ in updateShelfVisibility(isActive) }
         .onDisappear { shelf.shelfDidDisappear(shelfID) }
         .focusable()
         .onKeyPress(.space) {
@@ -153,15 +154,5 @@ struct ShelfWorkspaceView: View {
             Button("Remove from shelf", role: .destructive) { shelf.remove(item) }
         }
         .help(available ? "\(item.name) · Click to select, ⌘-click for multiple, Space to preview" : "\(item.name) · File unavailable. Reconnect its volume or add it again.")
-    }
-
-    private func load(_ providers: [NSItemProvider]) -> Bool {
-        for provider in providers {
-            _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                guard let url else { return }
-                Task { @MainActor in ShelfManager.shared.add(urls: [url]) }
-            }
-        }
-        return !providers.isEmpty
     }
 }

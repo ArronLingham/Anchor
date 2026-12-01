@@ -66,6 +66,7 @@ struct LauncherView: View {
     @State private var copiedFlash = false
     @FocusState private var queryFocused: Bool
     @Default(.enableShortcutsLauncher) private var showAppleShortcuts
+    @Default(.enableShelfFeature) private var shelfEnabled
     @Default(.launcherShowGridWhenEmpty) private var showGridWhenEmpty
     @Default(.launcherLayoutMode) private var layoutMode
     @Default(.launcherPresentationMode) private var presentationMode
@@ -258,6 +259,7 @@ struct LauncherView: View {
             }
             if showingGrid { showPage(currentPage) }
         }
+        .onChange(of: shelfEnabled) { _, _ in recompute(resetSelection: false) }
         .onChange(of: showGridWhenEmpty) { _, _ in recompute() }
         .onChange(of: layoutMode) { _, _ in recompute() }
         .onChange(of: folders) { _, _ in recompute(resetSelection: false) }

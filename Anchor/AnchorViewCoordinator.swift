@@ -184,10 +184,13 @@ class AnchorViewCoordinator: ObservableObject {
             }
             .store(in: &cancellables)
 
-        Defaults.publisher(.enableShelf)
+        Publishers.CombineLatest(
+            Defaults.publisher(.enableShelfFeature).map(\.newValue),
+            Defaults.publisher(.enableShelf).map(\.newValue)
+        )
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] change in
-                guard !change.newValue, self?.currentView == .shelf else { return }
+            .sink { [weak self] featureEnabled, showInNotch in
+                guard !(featureEnabled && showInNotch), self?.currentView == .shelf else { return }
                 self?.currentView = .home
             }
             .store(in: &cancellables)
@@ -220,6 +223,7 @@ class AnchorViewCoordinator: ObservableObject {
             Defaults.publisher(.enableClipboardManager).map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.clipboardDisplayMode).map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.enableTerminalFeature).map { _ in () }.eraseToAnyPublisher(),
+            Defaults.publisher(.enableShelfFeature).map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.enableShelf).map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.enableSystemStats).map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.enableMinimalisticUI).map { _ in () }.eraseToAnyPublisher()

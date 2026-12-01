@@ -34,8 +34,11 @@ import QuickLookThumbnailing
 /// a bookmark rather than 4 GB of duplication.
 @MainActor
 final class ShelfManager: ObservableObject {
-    static let shared = ShelfManager(storeURL: AppSupportDirectory.subdirectory("Shelf")
-        .appendingPathComponent("items.json"))
+    static let shared = ShelfManager(
+        storeURL: AppSupportDirectory.subdirectory("Shelf").appendingPathComponent("items.json"),
+        isEnabled: NativeShelfPreference.isEnabled,
+        changes: NativeShelfPreference.changes
+    )
 
     struct Item: Identifiable, Codable, Equatable {
         let id: UUID
@@ -56,15 +59,45 @@ final class ShelfManager: ObservableObject {
 
     private let storeURL: URL
     private var loaded = false
+    private(set) var isEnabled: Bool
+    private var changes: AnyCancellable?
+    private var pendingDrops: [UUID: Progress] = [:]
+    private var openPanel: NSOpenPanel?
+    var onDisable: (() -> Void)?
+    @Published private(set) var generation = UUID()
     private var visibleShelves: Set<UUID> = []
     private var thumbnailRequests: [UUID: (id: UUID, request: QLThumbnailGenerator.Request)] = [:]
 
-    init(storeURL: URL) {
+    init(storeURL: URL, isEnabled: Bool = true, changes: AnyPublisher<Bool, Never>? = nil) {
         self.storeURL = storeURL
+        self.isEnabled = isEnabled
+        self.changes = changes?.sink { [weak self] enabled in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { self?.setEnabled(enabled) }
+            } else {
+                DispatchQueue.main.async { [weak self] in self?.setEnabled(enabled) }
+            }
+        }
+    }
+
+    private func setEnabled(_ enabled: Bool) {
+        guard isEnabled != enabled else { return }
+        isEnabled = enabled
+        guard !enabled else { return }
+        generation = UUID()
+        visibleShelves.removeAll()
+        cancelThumbnails()
+        let drops = pendingDrops.values
+        pendingDrops.removeAll()
+        drops.forEach { $0.cancel() }
+        if let openPanel, NSApp.modalWindow === openPanel {
+            NSApp.abortModal()
+        }
+        onDisable?()
     }
 
     func shelfDidAppear(_ id: UUID) {
-        guard visibleShelves.insert(id).inserted, visibleShelves.count == 1 else { return }
+        guard isEnabled, visibleShelves.insert(id).inserted, visibleShelves.count == 1 else { return }
         if loaded {
             items.forEach(generateThumbnail)
         } else {
@@ -80,7 +113,7 @@ final class ShelfManager: ObservableObject {
     // MARK: - Contents
 
     func add(urls: [URL]) {
-        guard urls.contains(where: \.isFileURL), loadIfNeeded() else { return }
+        guard isEnabled, urls.contains(where: \.isFileURL), loadIfNeeded() else { return }
         var added = false
         for url in urls where url.isFileURL {
             guard let bookmark = try? url.bookmarkData(
@@ -106,7 +139,7 @@ final class ShelfManager: ObservableObject {
     }
 
     func remove(_ selection: [Item]) {
-        guard loadIfNeeded() else { return }
+        guard isEnabled, loadIfNeeded() else { return }
         let removedIDs = Set(selection.map(\.id))
         guard items.contains(where: { removedIDs.contains($0.id) }) else { return }
         for id in removedIDs {
@@ -120,17 +153,32 @@ final class ShelfManager: ObservableObject {
     }
 
     func togglePin(_ item: Item) {
-        guard loadIfNeeded(), let index = items.firstIndex(where: { $0.id == item.id }) else { return }
+        guard isEnabled, loadIfNeeded(), let index = items.firstIndex(where: { $0.id == item.id }) else { return }
         items[index].isPinned = !(items[index].isPinned ?? false)
         save()
     }
 
     func clearUnpinned() {
-        guard loadIfNeeded() else { return }
+        guard isEnabled, loadIfNeeded() else { return }
         remove(items.filter { $0.isPinned != true })
     }
 
+    func acceptDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard isEnabled else { return false }
+        for provider in providers {
+            let requestID = UUID()
+            pendingDrops[requestID] = provider.loadObject(ofClass: URL.self) { [weak self] url, _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.pendingDrops.removeValue(forKey: requestID) != nil, let url else { return }
+                    self.add(urls: [url])
+                }
+            }
+        }
+        return !providers.isEmpty
+    }
+
     func pasteFiles() {
+        guard isEnabled else { return }
         let urls = NSPasteboard.general.readObjects(forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         if urls.isEmpty { storageError = "Copy files in Finder, then paste them here." }
@@ -138,10 +186,17 @@ final class ShelfManager: ObservableObject {
     }
 
     func chooseFiles() {
-        let panel = NSOpenPanel(); panel.allowsMultipleSelection = true
-        panel.canChooseFiles = true; panel.canChooseDirectories = true
+        guard isEnabled, openPanel == nil else { return }
+        let acceptedGeneration = generation
+        let panel = NSOpenPanel()
+        openPanel = panel
+        defer { openPanel = nil }
+        panel.allowsMultipleSelection = true
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
         panel.prompt = "Add to shelf"
-        if panel.runModal() == .OK { add(urls: panel.urls) }
+        guard panel.runModal() == .OK, acceptedGeneration == generation else { return }
+        add(urls: panel.urls)
     }
 
     func copyFiles(_ selected: [Item]) {
@@ -153,7 +208,7 @@ final class ShelfManager: ObservableObject {
     }
 
     func clear() {
-        guard loadIfNeeded() else { return }
+        guard isEnabled, loadIfNeeded() else { return }
         cancelThumbnails()
         items.removeAll()
         save()
@@ -161,6 +216,7 @@ final class ShelfManager: ObservableObject {
 
     /// Resolves the bookmark back to a URL, or nil if the file is gone.
     func resolve(_ item: Item) -> URL? {
+        guard isEnabled else { return nil }
         var stale = false
         guard let url = try? URL(
             resolvingBookmarkData: item.bookmark,
