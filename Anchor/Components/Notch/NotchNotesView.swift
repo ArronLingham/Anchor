@@ -333,9 +333,9 @@ struct NotchNotesView: View {
     
     private func deleteNote(_ indexSet: IndexSet) {
         var notes = savedNotes
+        appleNotesSync.handleLocalRemoval(of: indexSet.filter { notes.indices.contains($0) }.map { notes[$0] })
         for index in indexSet {
             if index < notes.count {
-                deleteRemoteNoteIfNeeded(notes[index])
                 if let fileName = notes[index].imageFileName {
                     let fileURL = NoteItem.noteImageDataDirectory.appendingPathComponent(fileName)
                     try? FileManager.default.removeItem(at: fileURL)
@@ -349,7 +349,7 @@ struct NotchNotesView: View {
     private func deleteNoteItem(_ note: NoteItem) {
         var notes = savedNotes
         if let index = notes.firstIndex(where: { $0.id == note.id }) {
-            deleteRemoteNoteIfNeeded(notes[index])
+            appleNotesSync.handleLocalRemoval(of: [notes[index]])
             // Clean up image file
             if let fileName = notes[index].imageFileName {
                 let fileURL = NoteItem.noteImageDataDirectory.appendingPathComponent(fileName)
@@ -361,9 +361,9 @@ struct NotchNotesView: View {
     }
     
     private func clearAllNotes() {
+        appleNotesSync.handleLocalRemoval(of: savedNotes)
         // Clean up all image files
         for note in savedNotes {
-            deleteRemoteNoteIfNeeded(note)
             if let fileName = note.imageFileName {
                 let fileURL = NoteItem.noteImageDataDirectory.appendingPathComponent(fileName)
                 try? FileManager.default.removeItem(at: fileURL)
@@ -397,13 +397,6 @@ struct NotchNotesView: View {
                     savedNotes = notes
                 }
             }
-        }
-    }
-
-    private func deleteRemoteNoteIfNeeded(_ note: NoteItem) {
-        guard let session = appleNotesSync.captureSession(), let appleNotesId = note.appleNotesId else { return }
-        Task {
-            await appleNotesSync.deleteRemoteNote(appleNotesId: appleNotesId, session: session)
         }
     }
 

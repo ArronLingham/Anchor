@@ -17,6 +17,9 @@ struct NoteItem: Identifiable, Equatable {
 extension Defaults.Key where Value == [NoteItem] {
     static var savedNotes: Self { .init("savedNotes", default: []) }
 }
+extension Defaults.Key where Value == Set<String> {
+    static var locallyRemovedAppleNoteIDs: Self { .init("locallyRemovedAppleNoteIDs", default: []) }
+}
 extension Defaults.Key where Value == Date? {
     static var appleNotesLastSyncDate: Self { .init("lastSync", default: nil) }
 }
@@ -164,6 +167,55 @@ struct AppleNotesSyncLifecycleTests {
         check(Defaults[.savedNotes] == [linked], "pending local edit and link remain intact")
         check(AppleNotesSyncManager.shared.lastError != nil, "pending local edit reports its protection")
 
+        // Save local-only removals before dropping the corresponding records.
+        let manager = AppleNotesSyncManager.shared
+        Defaults[.enableAppleNotesSync] = false
+        var removed = note
+        removed.appleNotesId = "removed-while-off"
+        var secondRemoved = removed
+        secondRemoved.id = UUID()
+        secondRemoved.appleNotesId = "also-removed-while-off"
+        Defaults[.savedNotes] = [removed, secondRemoved, note]
+        scripts = []
+        manager.handleLocalRemoval(of: [removed, secondRemoved, note])
+        Defaults[.savedNotes] = []
+        await Task.yield()
+        check(scripts.isEmpty, "local removal with sync off runs no Apple Notes script")
+        check(Defaults[.locallyRemovedAppleNoteIDs] == ["removed-while-off", "also-removed-while-off"],
+              "local-only deletion records only linked remote IDs")
+
+        let records = ["removed-while-off", "also-removed-while-off", "still-synced"].map {
+            [$0, "Remote", "1", "2", "Remote text", ""].joined(separator: "\u{241F}")
+        }
+        Defaults[.enableAppleNotesSync] = true
+        AppleScriptHelper.handler = { script in
+            scripts.append(script)
+            return NSAppleEventDescriptor(string: records.joined(separator: "\u{241E}"))
+        }
+        for _ in 0..<2 {
+            let result = await manager.sync(localNotes: [])
+            check(result?.notes.compactMap(\.appleNotesId) == ["still-synced"],
+                  "repeated imports skip locally removed IDs and import unrelated remote notes")
+        }
+        check(scripts.count == 2 && scripts.allSatisfy { $0.contains("plaintext of n") },
+              "reenabling performs reads without deleting suppressed remote records")
+
+        scripts = []
+        var enabledRemoval = note
+        enabledRemoval.appleNotesId = "delete-while-on"
+        AppleScriptHelper.handler = { script in
+            scripts.append(script)
+            return NSAppleEventDescriptor(string: "")
+        }
+        manager.handleLocalRemoval(of: [enabledRemoval])
+        for _ in 0..<100 where scripts.isEmpty {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        check(scripts.count == 1 && scripts[0].contains("delete item 1 of matches"),
+              "deletion while enabled continues to delete remotely")
+        check(!Defaults[.locallyRemovedAppleNoteIDs].contains("delete-while-on"),
+              "deletion while enabled creates no local-only suppression marker")
+
         var creating = note
         creating.id = UUID()
         Defaults[.savedNotes] = [creating]
@@ -181,7 +233,6 @@ struct AppleNotesSyncLifecycleTests {
         check(Defaults[.savedNotes].first?.pendingAppleNotesEdit == true, "edit during creation stays marked as unsent")
         check(Defaults[.savedNotes].first?.content == "edited during creation", "edit during creation survives")
 
-        let manager = AppleNotesSyncManager.shared
         Defaults[.savedNotes] = [note]
         scripts = []
         AppleScriptHelper.handler = { script in

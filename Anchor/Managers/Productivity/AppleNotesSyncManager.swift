@@ -178,6 +178,24 @@ final class AppleNotesSyncManager: ObservableObject {
         }
     }
 
+    /// Record a local-only removal before the caller drops its linked record.
+    func handleLocalRemoval(of notes: [NoteItem]) {
+        let remoteIDs = Set(notes.compactMap(\.appleNotesId))
+        guard !remoteIDs.isEmpty else { return }
+        guard let session = captureSession() else {
+            if !Self.permitsNewWork {
+                Defaults[.locallyRemovedAppleNoteIDs].formUnion(remoteIDs)
+            }
+            return
+        }
+
+        for remoteID in remoteIDs {
+            Task {
+                await deleteRemoteNote(appleNotesId: remoteID, session: session)
+            }
+        }
+    }
+
     func deleteRemoteNote(appleNotesId: String, session: UUID? = nil) async {
         guard let ticket = session ?? captureSession(), acceptsSession(ticket) else { return }
 
@@ -215,7 +233,8 @@ final class AppleNotesSyncManager: ObservableObject {
             }
         }
 
-        for remote in remoteNotes where !linkedRemoteIds.contains(remote.id) {
+        let locallyRemovedIDs = Defaults[.locallyRemovedAppleNoteIDs]
+        for remote in remoteNotes where !linkedRemoteIds.contains(remote.id) && !locallyRemovedIDs.contains(remote.id) {
             try checkSyncAllowed(ticket)
             if let atollId = remote.atollId,
                let index = notes.firstIndex(where: { $0.id == atollId }) {
