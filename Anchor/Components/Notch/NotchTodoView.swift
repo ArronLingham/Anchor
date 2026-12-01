@@ -26,6 +26,7 @@ import SwiftUI
 struct NotchTodoView: View {
     @EnvironmentObject private var vm: AnchorViewModel
     @ObservedObject private var todo = TodoManager.shared
+    @Default(.enableTodoFeature) private var featureEnabled
     @Default(.todoShowCompleted) private var showCompleted
     @Default(.todoSortOrder) private var sortOrder
     @Default(.todoSortInverted) private var sortInverted
@@ -69,6 +70,7 @@ struct NotchTodoView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
+        .disabled(!featureEnabled)
         .animation(.easeInOut(duration: 0.16), value: todo.lastCompletion?.item.id)
         .onChange(of: activeCalendarItemID) { _, id in
             vm.isTodoPopoverActive = (id != nil || isDraftCalendarOpen)
@@ -113,6 +115,7 @@ struct NotchTodoView: View {
     }
 
     private func handleItemToggle(_ item: TodoItem) {
+        guard Defaults[.enableTodoFeature] else { return }
         if completingIDs.contains(item.id) {
             completionTasks[item.id]?.cancel()
             completionTasks.removeValue(forKey: item.id)
@@ -131,15 +134,14 @@ struct NotchTodoView: View {
             completingIDs.insert(item.id)
         }
 
-        let task = Task {
+        let task = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard !Task.isCancelled else { return }
-            await MainActor.run {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    completingIDs.remove(item.id)
-                    todo.complete(item)
-                    triggerUndoBar()
-                }
+            completionTasks.removeValue(forKey: item.id)
+            withAnimation(.easeInOut(duration: 0.2)) {
+                completingIDs.remove(item.id)
+                todo.complete(item)
+                if Defaults[.enableTodoFeature] { triggerUndoBar() }
             }
         }
         completionTasks[item.id] = task
@@ -175,6 +177,7 @@ struct NotchTodoView: View {
             else { return event }
 
             return MainActor.assumeIsolated {
+                guard Defaults[.enableTodoFeature] else { return event }
                 if let lastPendingID = completingIDs.first {
                     completionTasks[lastPendingID]?.cancel()
                     completionTasks.removeValue(forKey: lastPendingID)
@@ -199,9 +202,13 @@ struct NotchTodoView: View {
     private func removeUndoMonitor() {
         if let undoMonitor { NSEvent.removeMonitor(undoMonitor) }
         undoMonitor = nil
+        undoBarDismissTask?.cancel()
+        undoBarDismissTask = nil
+        showUndoBar = false
+        // A completion already accepted by the tab is still saved on close.
         for (id, task) in completionTasks {
             task.cancel()
-            if let item = todo.items.first(where: { $0.id == id }) {
+            if let item = todo.items.first(where: { $0.id == id && !$0.isDone }) {
                 todo.complete(item)
             }
         }

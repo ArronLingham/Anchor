@@ -148,10 +148,12 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
 
     static func openNotch(_ view: NotchViews) {
         switch view {
-        case .todo: Defaults[.enableTodoFeature] = true
-        case .notes: Defaults[.enableNotes] = true
-        case .terminal: Defaults[.enableTerminalFeature] = true
-        default: break
+        case .notes:
+            guard Defaults[.enableNotes] else { return }
+        case .terminal:
+            guard Defaults[.enableTerminalFeature] else { return }
+        default:
+            return
         }
         AnchorViewCoordinator.shared.currentView = view
         AppDelegate.shared?.vm.open()

@@ -82,6 +82,7 @@ struct ContentView: View {
     @Default(.alwaysShowOnExternalDisplays) var alwaysShowOnExternalDisplays
     @Default(.terminalStickyMode) var terminalStickyMode
     @Default(.enableTerminalFeature) private var terminalFeatureEnabled
+    @Default(.enableTodoFeature) private var todoFeatureEnabled
     @Default(.enableShelfFeature) private var shelfFeatureEnabled
     @Default(.enableShelf) private var showShelfInNotch
     @Default(.enableSystemStats) private var systemStatsFeatureEnabled
@@ -1058,7 +1059,7 @@ struct ContentView: View {
                             case .notifications:
                                 NotchNotificationsView()
                             case .todo:
-                                NotchTodoView()
+                                if todoFeatureEnabled { NotchTodoView() }
                             case .cameraMirror:
                                 NotchCameraMirrorView()
                             case .gemini:

@@ -203,6 +203,14 @@ class AnchorViewCoordinator: ObservableObject {
             }
             .store(in: &cancellables)
 
+        Defaults.publisher(.enableTodoFeature, options: [])
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] change in
+                guard !change.newValue, self?.currentView == .todo else { return }
+                self?.currentView = .home
+            }
+            .store(in: &cancellables)
+
         Defaults.publisher(.enableMinimalisticUI)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] change in
@@ -226,6 +234,7 @@ class AnchorViewCoordinator: ObservableObject {
             Defaults.publisher(.enableShelfFeature).map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.enableShelf).map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.enableSystemStats).map { _ in () }.eraseToAnyPublisher(),
+            Defaults.publisher(.enableTodoFeature).map { _ in () }.eraseToAnyPublisher(),
             Defaults.publisher(.enableMinimalisticUI).map { _ in () }.eraseToAnyPublisher()
         )
         .debounce(for: .milliseconds(100), scheduler: DispatchQueue.main)

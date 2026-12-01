@@ -576,12 +576,18 @@ private struct DashboardToolsCard: View {
     @ObservedObject private var awake = KeepAwakeManager.shared
     @Default(.notchPinnedOpen) private var pinned
     @Default(.enableColorPickerFeature) private var colorPickerEnabled
+    @Default(.enableNotes) private var notesEnabled
+    @Default(.enableTerminalFeature) private var terminalEnabled
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 tool("Launcher", "square.grid.2x2") { LauncherPanelManager.shared.show() }
-                tool("Notes", "note.text") { DashboardWindowController.openNotch(.notes) }
-                tool("Terminal", "terminal") { DashboardWindowController.openNotch(.terminal) }
+                if notesEnabled {
+                    tool("Notes", "note.text") { DashboardWindowController.openNotch(.notes) }
+                }
+                if terminalEnabled {
+                    tool("Terminal", "terminal") { DashboardWindowController.openNotch(.terminal) }
+                }
                 if colorPickerEnabled {
                     tool("Color picker", "eyedropper") { ColorPickerManager.shared.pick() }
                 }
