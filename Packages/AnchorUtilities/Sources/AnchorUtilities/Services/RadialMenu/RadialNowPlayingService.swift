@@ -17,31 +17,35 @@ final class RadialNowPlayingService {
         return service
     }()
 
-    private let fetch: (@escaping (RadialNowPlayingSnapshot?) -> Void) -> Void
-    private var generation = 0
+    typealias Fetch = (BoundedProcessCancellation, @escaping (RadialNowPlayingSnapshot?) -> Void) -> Void
+
+    private let fetch: Fetch
+    private var pendingRead: BoundedProcessCancellation?
     private(set) var state = RadialNowPlayingState.nothingPlaying
     private var pendingPresentationAnchor: CGPoint?
     private var panel: NSPanel?
     private var eventMonitors: [Any] = []
     private var activationObserver: NSObjectProtocol?
 
-    init(fetch: ((@escaping (RadialNowPlayingSnapshot?) -> Void) -> Void)? = nil) {
+    init(fetch: Fetch? = nil) {
         if let fetch {
             self.fetch = fetch
         } else {
             let bridge = MediaRemoteNowPlayingBridge()
-            self.fetch = { bridge.fetch(completion: $0) }
+            self.fetch = { bridge.fetch(cancellation: $0, completion: $1) }
         }
     }
 
     func refresh(update: @escaping (RadialNowPlayingState) -> Void) {
-        generation += 1
-        let requestedGeneration = generation
+        cancelRead()
+        let read = BoundedProcessCancellation()
+        pendingRead = read
         state = .loading
         update(.loading)
-        fetch { [weak self] snapshot in
+        fetch(read) { [weak self] snapshot in
             DispatchQueue.main.async {
-                guard let self, self.generation == requestedGeneration else { return }
+                guard let self, self.pendingRead === read else { return }
+                self.pendingRead = nil
                 let nextState = snapshot.map(RadialNowPlayingState.playing) ?? .nothingPlaying
                 self.state = nextState
                 update(nextState)
@@ -71,8 +75,20 @@ final class RadialNowPlayingService {
         panel?.orderOut(nil)
     }
 
+    /// A selected details card can outlive the wheel while its read finishes.
+    func cancelUnclaimedRead() {
+        guard pendingPresentationAnchor == nil, pendingRead != nil else { return }
+        cancelRead()
+        state = .nothingPlaying
+    }
+
+    private func cancelRead() {
+        pendingRead?.cancel()
+        pendingRead = nil
+    }
+
     func suspend() {
-        generation += 1
+        cancelRead()
         dismissDetails()
         panel?.contentViewController = nil
         panel = nil
@@ -353,7 +369,8 @@ private final class MediaRemoteNowPlayingBridge {
     /// second costs nothing on screen.
     private static let replyTimeout: TimeInterval = 2.0
 
-    func fetch(completion: @escaping (RadialNowPlayingSnapshot?) -> Void) {
+    func fetch(cancellation: BoundedProcessCancellation,
+               completion: @escaping (RadialNowPlayingSnapshot?) -> Void) {
         guard let script = Bundle.module.url(forResource: "now-playing", withExtension: "pl"),
               let library = Bundle.main.privateFrameworksURL?
                 .appendingPathComponent("libAnchorUtilitiesNowPlaying.dylib"),
@@ -362,9 +379,12 @@ private final class MediaRemoteNowPlayingBridge {
             return
         }
         queue.async {
+            guard !cancellation.isCancelled else { return }
             let result = BoundedProcessRunner.run("/usr/bin/perl", [script.path, library.path],
                                                   timeout: Self.replyTimeout,
-                                                  maxOutputBytes: RadialNowPlayingSupport.maximumAdapterReplyBytes)
+                                                  maxOutputBytes: RadialNowPlayingSupport.maximumAdapterReplyBytes,
+                                                  cancellation: cancellation)
+            guard !cancellation.isCancelled else { return }
             guard result.status == 0, !result.timedOut,
                   let reply = RadialNowPlayingSupport.adapterReply(from: result.output) else {
                 completion(nil)

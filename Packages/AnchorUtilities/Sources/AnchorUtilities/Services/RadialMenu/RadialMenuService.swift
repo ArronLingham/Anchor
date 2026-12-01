@@ -170,6 +170,7 @@ final class RadialMenuService: ObservableObject {
         tearDownMouseTap()
         endSession()
         RadialNowPlayingService.existing?.suspend()
+        nowPlayingState = .nothingPlaying
         panel = nil
     }
 
@@ -470,9 +471,10 @@ final class RadialMenuService: ObservableObject {
         }
     }
 
-    private func endSession() {
+    private func endSession(keepingNowPlayingRead: Bool = false) {
         // A closing already under way finishes on its own.
         if dismissal.isActive { return }
+        if !keepingNowPlayingRead { RadialNowPlayingService.existing?.cancelUnclaimedRead() }
         removeMonitors()
         stopTrackingSuperKeyHold()
         guard let panel, panel.isVisible, !stack.isEmpty else {
@@ -586,7 +588,7 @@ final class RadialMenuService: ObservableObject {
             return
         }
         guard let ticket = sessionActionTicket, actionAllowed(ticket) else { endSession(); return }
-        endSession()
+        endSession(keepingNowPlayingRead: item.kind == .media && item.mediaKey == .nowPlaying)
         run(item, ticket: ticket)
     }
 

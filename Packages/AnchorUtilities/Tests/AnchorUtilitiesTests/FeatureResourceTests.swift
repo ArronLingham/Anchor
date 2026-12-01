@@ -1106,20 +1106,48 @@ final class FeatureResourceTests: XCTestCase {
         XCTAssertEqual(actions, 1)
     }
 
-    func testRadialMenuDisableRejectsLateNowPlayingResult() {
-        var completion: ((RadialNowPlayingSnapshot?) -> Void)?
-        let service = RadialNowPlayingService(fetch: { completion = $0 })
+    func testRadialMenuDisableCancelsNowPlayingReadsAndRejectsLateResults() {
+        var requests: [(BoundedProcessCancellation, (RadialNowPlayingSnapshot?) -> Void)] = []
+        let service = RadialNowPlayingService(fetch: { requests.append(($0, $1)) })
         var updates: [RadialNowPlayingState] = []
         service.refresh { updates.append($0) }
+        service.refresh { updates.append($0) }
+        XCTAssertTrue(requests[0].0.isCancelled)
+        XCTAssertFalse(requests[1].0.isCancelled)
+
         service.presentDetails(at: .zero)
-        XCTAssertEqual(updates, [.loading])
         service.suspend()
-        completion?(nil)
-        let drained = expectation(description: "late result delivered")
+        XCTAssertTrue(requests[1].0.isCancelled)
+        service.refresh { updates.append($0) }
+        XCTAssertFalse(requests[2].0.isCancelled)
+        requests[0].1(nil)
+        requests[1].1(nil)
+        requests[2].1(nil)
+        let drained = expectation(description: "All results delivered")
         DispatchQueue.main.async { drained.fulfill() }
         wait(for: [drained], timeout: 2)
-        XCTAssertEqual(updates, [.loading])
+        XCTAssertEqual(updates, [.loading, .loading, .loading, .nothingPlaying])
         XCTAssertEqual(service.state, .nothingPlaying)
+    }
+
+    func testRadialMenuClosePreservesSelectedNowPlayingDetailsRead() {
+        var requests: [(BoundedProcessCancellation, (RadialNowPlayingSnapshot?) -> Void)] = []
+        let service = RadialNowPlayingService(fetch: { requests.append(($0, $1)) })
+        var updates: [RadialNowPlayingState] = []
+        service.refresh { updates.append($0) }
+        service.cancelUnclaimedRead()
+        XCTAssertTrue(requests[0].0.isCancelled)
+
+        service.refresh { updates.append($0) }
+        service.presentDetails(at: .zero)
+        service.cancelUnclaimedRead()
+        XCTAssertFalse(requests[1].0.isCancelled)
+        requests[0].1(nil)
+        requests[1].1(nil)
+        let drained = expectation(description: "Selected details read finished")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 2)
+        XCTAssertEqual(updates, [.loading, .loading, .nothingPlaying])
     }
 
     func testMicrophoneQueuedMuteLosesAuthorizationAcrossDisable() throws {
