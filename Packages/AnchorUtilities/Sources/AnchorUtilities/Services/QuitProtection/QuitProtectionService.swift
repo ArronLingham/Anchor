@@ -451,7 +451,7 @@ final class QuitProtectionService: ObservableObject {
     /// switcher can swallow it first. Invalidate old confirmations by the
     /// existing session generation, not by panel visibility or notifications.
     private func deferToSwitcherIfNeeded() -> Bool {
-        let ownership = AppSwitcher.shared.keyboardInputOwnership
+        let ownership = AppSwitcher.keyboardInputOwnership
         let stalePending = pending.map {
             $0.switcherSessionGeneration != ownership.generation
         } ?? false
@@ -475,7 +475,7 @@ final class QuitProtectionService: ObservableObject {
                           event: event,
                           mode: mode,
                           targetProcessIdentifier: frontmostProcessIdentifier,
-                          switcherSessionGeneration: AppSwitcher.shared.keyboardInputOwnership.generation)
+                          switcherSessionGeneration: AppSwitcher.keyboardInputOwnership.generation)
 
         let configuration = configuration(for: shortcut)
         guard let id = pending?.id else { return }
@@ -666,7 +666,7 @@ final class QuitProtectionService: ObservableObject {
                          targetProcessIdentifier: pid_t?,
                          removing modifier: QuitProtectionExtraModifier? = nil,
                          switcherSessionGeneration: UInt64? = nil) {
-        let ownership = AppSwitcher.shared.keyboardInputOwnership
+        let ownership = AppSwitcher.keyboardInputOwnership
         guard !ownership.isOwned,
               switcherSessionGeneration.map({ $0 == ownership.generation }) ?? true else {
             cancelPending()

@@ -178,7 +178,7 @@ enum SelfUninstall {
         MouseButtonShortcutService.shared.suspend()
         WindowMaximizer.shared.stop(finishAcceptedChanges: false)
         WindowLayoutService.shared.suspend()
-        AppSwitcher.shared.suspend()
+        AppSwitcher.existing?.suspend()
         DockPreviewService.shared.stop()
         BrightnessService.shared.suspendInputTaps()
         AutoQuitService.shared.suspend()

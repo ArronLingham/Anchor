@@ -1715,6 +1715,9 @@ final class FeatureResourceTests: XCTestCase {
         XCTAssertNil(ClipboardHistoryService.existing, "Recording a shortcut must not load disabled history")
         XCTAssertNil(ShelfService.existing, "Recording a shortcut must not restore a disabled shelf")
         XCTAssertNil(AppSwitcher.existing, "Recording a shortcut must not load the disabled switcher")
+        XCTAssertFalse(AppSwitcher.keyboardInputOwnership.isOwned)
+        XCTAssertFalse(AppSwitcher.scrollNavigationActive)
+        XCTAssertNil(AppSwitcher.existing, "Input-ownership reads must not load the disabled switcher")
         XCTAssertNil(SoundOutputSwitcher.existing, "Recording a shortcut must not load the output switcher")
         XCTAssertNil(WindowLayoutService.existing, "Recording a shortcut must not load window layout")
     }

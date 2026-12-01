@@ -75,26 +75,26 @@ final class AppSwitcher: ObservableObject {
     @Published private(set) var totalWindowCount = 0
 
     /// Single source of truth for "a session is open": the stored value lives
-    /// under `routeLock` because the tap thread routes every keystroke by it.
+    /// under `routing.lock` because the tap thread routes every keystroke by it.
     /// Written only on the main thread.
     private var sessionActive: Bool {
-        get { routeLock.withLock { routeSessionActive } }
-        set { routeLock.withLock { routeSessionActive = newValue } }
+        get { routing.lock.withLock { routing.active } }
+        set { routing.lock.withLock { routing.active = newValue } }
     }
 
     /// Other keyboard filters must yield during enumeration as well as an
     /// open session. Read the generation with the ownership flag so a pending
     /// confirmation cannot survive a switcher session that has already ended.
-    var keyboardInputOwnership: (isOwned: Bool, generation: UInt64) {
-        routeLock.withLock {
-            (!routeCapturing && (routeSessionActive
-                || (routeCanStartSession && routePendingSessionStart != nil)),
-             sessionStartGeneration)
+    static var keyboardInputOwnership: (isOwned: Bool, generation: UInt64) {
+        inputRouting.lock.withLock {
+            (inputRouting.canStart && !inputRouting.capturing
+                && (inputRouting.active || inputRouting.pending != nil),
+             inputRouting.generation)
         }
     }
 
-    var scrollNavigationActive: Bool {
-        routeLock.withLock { routeSessionActive && !routeCapturing }
+    static var scrollNavigationActive: Bool {
+        inputRouting.lock.withLock { inputRouting.canStart && inputRouting.active && !inputRouting.capturing }
     }
 
     private var panel: NSPanel?
@@ -115,19 +115,27 @@ final class AppSwitcher: ObservableObject {
     private var pendingStartAfterStop = false
     /// Alive only while the Switcher's tap needs layout labels off main.
     private var keyboardLayoutObserver: NSObjectProtocol?
+    private var sessionObservation: UUID?
     private var wakeObserver: NSObjectProtocol?
+    private var wakeObservationID: UUID?
     private var wakeRetry: DispatchWorkItem?
 
-    /// The little state the tap thread needs to route an event without
-    /// touching the main thread; mutated only under `routeLock`.
-    private let routeLock = NSLock()
-    private var routeSessionActive = false
-    private var routeShortcut = GlobalShortcut.switcherDefault
-    private var routeWindowShortcut = GlobalShortcut.switcherWindowDefault
-    private var routeCapturing = false
-    private var routeCanStartSession = false
-    private var routePendingSessionStart: SwitcherPendingSessionStart?
-    private var sessionStartGeneration: UInt64 = 0
+
+    // One lock owns input routing, including reads from other tools that
+    // must not create the Switcher or start its observers.
+    private final class InputRouting {
+        let lock = NSLock()
+        var active = false
+        var shortcut = GlobalShortcut.switcherDefault
+        var windowShortcut = GlobalShortcut.switcherWindowDefault
+        var capturing = false
+        var canStart = false
+        var pending: SwitcherPendingSessionStart?
+        var generation: UInt64 = 0
+    }
+
+    private static let inputRouting = InputRouting()
+    private var routing: InputRouting { Self.inputRouting }
 
     /// Enumeration touches every regular app through Accessibility, so it runs
     /// away from the event tap on one serial queue.
@@ -199,9 +207,7 @@ final class AppSwitcher: ObservableObject {
         static let upArrow: Int64 = 126
     }
 
-    private init() {
-        SessionActivity.shared.onChange { [weak self] _ in self?.syncWithPreferences() }
-    }
+    private init() {}
 
     private var isTapLive: Bool {
         lifecycleLock.withLock {
@@ -210,30 +216,31 @@ final class AppSwitcher: ObservableObject {
         }
     }
 
+    private static var isRequested: Bool {
+        AppFeature.switcher.isAvailable && UtilityPreferences.standard.bool(forKey: DefaultsKey.switcherEnabled)
+    }
+
     private var tapIsWanted: Bool {
-        SessionActivitySupport.tapShouldRun(
-            featureWanted: AppFeature.switcher.isAvailable
-                && UtilityPreferences.standard.bool(forKey: DefaultsKey.switcherEnabled),
-            accessibilityGranted: AXIsProcessTrusted(),
-            sessionIsActive: SessionActivity.shared.isActive)
+        Self.isRequested && AXIsProcessTrusted() && SessionActivity.shared.isActive
     }
 
     /// Applies the persisted preference; safe to call repeatedly.
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
+        observeSession(whileRequested: Self.isRequested)
         // The switcher may be enabled while a shortcut recorder is open.
         setCapturingShortcut(ShortcutCapture.isCapturing)
         let shortcut = GlobalShortcut.saved(for: DefaultsKey.switcherShortcut,
                                             fallback: .switcherDefault)
         let windowShortcut = GlobalShortcut.saved(for: DefaultsKey.switcherWindowShortcut,
                                                   fallback: .switcherWindowDefault)
-        routeLock.withLock {
-            routeShortcut = shortcut
-            routeWindowShortcut = windowShortcut
+        routing.lock.withLock {
+            routing.shortcut = shortcut
+            routing.windowShortcut = windowShortcut
         }
         let canStartSession = tapIsWanted
-        routeLock.withLock { routeCanStartSession = canStartSession }
         if canStartSession {
+            routing.lock.withLock { routing.canStart = true }
             startObservingKeyboardLayout()
             startObservingWake()
             installTap()
@@ -255,11 +262,7 @@ final class AppSwitcher: ObservableObject {
                 WindowPreviewProvider.shared.startWarming()
             }
         } else {
-            restoreNativeHotkeys()
-            stopObservingKeyboardLayout()
-            stopObservingWake()
-            removeTap()
-            WindowPreviewProvider.shared.stopWarming()
+            stopInput()
         }
     }
 
@@ -267,10 +270,31 @@ final class AppSwitcher: ObservableObject {
     /// resets its own permissions, so a revoked Accessibility grant can never
     /// leave a live tap behind.
     func suspend() {
+        observeSession(whileRequested: false)
+        stopInput()
+    }
+
+    private func observeSession(whileRequested requested: Bool) {
+        if requested, sessionObservation == nil {
+            sessionObservation = SessionActivity.shared.onChange { [weak self] _ in
+                self?.syncWithPreferences()
+            }
+        } else if !requested, let sessionObservation {
+            SessionActivity.shared.removeChangeHandler(sessionObservation)
+            self.sessionObservation = nil
+        }
+    }
+
+    private func stopInput() {
+        routing.lock.withLock {
+            routing.canStart = false
+            routing.pending = nil
+        }
         restoreNativeHotkeys()
+        stopObservingKeyboardLayout()
         stopObservingWake()
-        routeLock.withLock { routeCanStartSession = false }
         removeTap()
+        WindowPreviewProvider.shared.stopWarming()
     }
 
     /// While a shortcut field is listening, every key has to reach it, even
@@ -280,15 +304,15 @@ final class AppSwitcher: ObservableObject {
     /// Main thread only, like every other write to the routing state.
     func setCapturingShortcut(_ capturing: Bool) {
         if capturing, sessionActive { cancelSession() }
-        routeLock.withLock {
-            routeCapturing = capturing
+        routing.lock.withLock {
+            routing.capturing = capturing
             if capturing {
-                routePendingSessionStart = nil
+                routing.pending = nil
             }
         }
     }
 
-    var isCapturingShortcut: Bool { routeLock.withLock { routeCapturing } }
+    var isCapturingShortcut: Bool { routing.lock.withLock { routing.capturing } }
 
     // MARK: - Event tap
 
@@ -311,14 +335,17 @@ final class AppSwitcher: ObservableObject {
 
     private func startObservingWake() {
         guard wakeObserver == nil else { return }
+        let id = UUID()
+        wakeObservationID = id
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil,
             queue: .main
-        ) { [weak self] _ in self?.recoverTapAfterWake() }
+        ) { [weak self] _ in self?.recoverTapAfterWake(observation: id) }
     }
 
     private func stopObservingWake() {
+        wakeObservationID = nil
         if let wakeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
         }
@@ -327,12 +354,16 @@ final class AppSwitcher: ObservableObject {
         wakeRetry = nil
     }
 
-    private func recoverTapAfterWake() {
+    private func recoverTapAfterWake(observation id: UUID) {
+        guard wakeObservationID == id else { return }
         reconcileTakeover()
         wakeRetry?.cancel()
         // Input services and Dock hotkeys can settle after the workspace wake
         // itself. Recheck once so neither half of the takeover stays stale.
-        let retry = DispatchWorkItem { [weak self] in self?.reconcileTakeover() }
+        let retry = DispatchWorkItem { [weak self] in
+            guard let self, self.wakeObservationID == id else { return }
+            self.reconcileTakeover()
+        }
         wakeRetry = retry
         DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: retry)
     }
@@ -356,6 +387,7 @@ final class AppSwitcher: ObservableObject {
         // section with the decision, so a concurrent stop can never observe
         // a committed start without its thread.
         let thread = lifecycleLock.withLock { () -> Thread? in
+            guard routing.lock.withLock({ routing.canStart }) else { return nil }
             if tapThread != nil {
                 if shouldStopTapThread { pendingStartAfterStop = true }
                 return nil
@@ -375,7 +407,7 @@ final class AppSwitcher: ObservableObject {
 
     private func removeTap() {
         if sessionActive { cancelSession() }
-        routeLock.withLock { routePendingSessionStart = nil }
+        routing.lock.withLock { routing.pending = nil }
         let snapshot = lifecycleLock.withLock {
             () -> (runLoop: CFRunLoop?, tap: CFMachPort?, threadExists: Bool) in
             shouldStopTapThread = true
@@ -464,7 +496,7 @@ final class AppSwitcher: ObservableObject {
     /// can swallow. Switch those hotkeys off only while this tap is actually
     /// installed, so a missing Accessibility grant never kills both switchers.
     private func applyNativeHotkeySuppression() {
-        let (apps, windows) = routeLock.withLock { (routeShortcut, routeWindowShortcut) }
+        let (apps, windows) = routing.lock.withLock { (routing.shortcut, routing.windowShortcut) }
         let takeOver = UtilityPreferences.standard.bool(
             forKey: DefaultsKey.switcherTakeOverSystemShortcuts)
         SystemShortcutTakeover.setWanted(
@@ -484,11 +516,7 @@ final class AppSwitcher: ObservableObject {
         // The same gate as the tap's: without Accessibility or an active
         // session the switcher hands its keys back moments later, so launch
         // must not hold them either or the keys flip off and on.
-        guard SessionActivitySupport.tapShouldRun(
-                  featureWanted: AppFeature.switcher.isAvailable
-                      && UtilityPreferences.standard.bool(forKey: DefaultsKey.switcherEnabled),
-                  accessibilityGranted: AXIsProcessTrusted(),
-                  sessionIsActive: SessionActivity.shared.isActive),
+        guard isRequested, AXIsProcessTrusted(), SessionActivity.shared.isActive,
               UtilityPreferences.standard.bool(forKey: DefaultsKey.switcherTakeOverSystemShortcuts)
         else { return [] }
         return SwitcherSupport.nativeHotkeyIDs(
@@ -501,7 +529,7 @@ final class AppSwitcher: ObservableObject {
     }
 
     private func applyNativeHotkeySuppressionIfTapLive() {
-        let canStart = routeLock.withLock { routeCanStartSession }
+        let canStart = routing.lock.withLock { routing.canStart }
         guard isTapLive, canStart else { return }
         applyNativeHotkeySuppression()
     }
@@ -532,23 +560,30 @@ final class AppSwitcher: ObservableObject {
     private func route(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             // Never resurrect a tap that removeTap is already tearing down.
-            let currentTap = lifecycleLock.withLock { shouldStopTapThread ? nil : tap }
-            if SessionActivity.shared.isActive, AXIsProcessTrusted(), let currentTap {
-                CGEvent.tapEnable(tap: currentTap, enable: true)
-            } else {
-                DispatchQueue.main.async { [weak self] in self?.syncWithPreferences() }
+            let canRearm = SessionActivity.shared.isActive && AXIsProcessTrusted()
+            let currentTap: CFMachPort? = lifecycleLock.withLock {
+                guard !shouldStopTapThread, let tap else { return nil }
+                if canRearm { CGEvent.tapEnable(tap: tap, enable: true) }
+                return tap
             }
-            routeLock.withLock { routePendingSessionStart = nil }
+            guard let currentTap else { return Unmanaged.passUnretained(event) }
+            let generation = routing.lock.withLock {
+                routing.pending = nil
+                return routing.generation
+            }
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.sessionActive else { return }
-                self.cancelSession()
+                guard let self,
+                      self.lifecycleLock.withLock({ !self.shouldStopTapThread && self.tap === currentTap }),
+                      self.routing.lock.withLock({ self.routing.generation == generation }) else { return }
+                if !canRearm { self.syncWithPreferences() }
+                if self.sessionActive { self.cancelSession() }
             }
             return Unmanaged.passUnretained(event)
         }
 
-        let (active, shortcut, windowShortcut, capturing, canStartSession, hasPendingStart) = routeLock.withLock {
-            (routeSessionActive, routeShortcut, routeWindowShortcut, routeCapturing,
-             routeCanStartSession, routePendingSessionStart != nil)
+        let (active, shortcut, windowShortcut, capturing, canStartSession, hasPendingStart) = routing.lock.withLock {
+            (routing.active, routing.shortcut, routing.windowShortcut, routing.capturing,
+             routing.canStart, routing.pending != nil)
         }
         // A shortcut field in Settings has the keyboard: hand every key
         // straight through so the user can record this feature's own
@@ -557,14 +592,14 @@ final class AppSwitcher: ObservableObject {
         if !active {
             guard canStartSession else { return Unmanaged.passUnretained(event) }
             if type == .flagsChanged {
-                let stillInactive = routeLock.withLock { () -> Bool in
-                    guard !routeSessionActive else { return false }
-                    if var pending = routePendingSessionStart,
+                let stillInactive = routing.lock.withLock { () -> Bool in
+                    guard !routing.active else { return false }
+                    if var pending = routing.pending,
                        !pending.shortcut.requiredModifiersHeld(in: event.flags) {
                         // A quick flick still commits once enumeration finishes,
                         // but can never flash a panel after the key was released.
                         pending.commitWhenReady = true
-                        routePendingSessionStart = pending
+                        routing.pending = pending
                     }
                     return true
                 }
@@ -586,13 +621,13 @@ final class AppSwitcher: ObservableObject {
                 // Only asked when a start is actually pending, so the window
                 // scan stays off the mouse-down path of everyone who is not
                 // mid-open. Without the keyboard, only the process lookup runs.
-                let startPending = routeLock.withLock {
-                    !routeSessionActive && routePendingSessionStart != nil
+                let startPending = routing.lock.withLock {
+                    !routing.active && routing.pending != nil
                 }
                 let clickPressedAKey = startPending && AssistiveKeyboard.ownsPoint(event.location)
-                let stillInactive = routeLock.withLock { () -> Bool in
-                    guard !routeSessionActive else { return false }
-                    if !clickPressedAKey { routePendingSessionStart = nil }
+                let stillInactive = routing.lock.withLock { () -> Bool in
+                    guard !routing.active else { return false }
+                    if !clickPressedAKey { routing.pending = nil }
                     return true
                 }
                 if stillInactive { return Unmanaged.passUnretained(event) }
@@ -611,18 +646,20 @@ final class AppSwitcher: ObservableObject {
             guard matchesShortcut || hasPendingStart else {
                 return Unmanaged.passUnretained(event)
             }
-            let pendingKeyDecision = routeLock.withLock { () -> SwitcherPendingKeyDecision in
+            let pendingKeyDecision = routing.lock.withLock { () -> SwitcherPendingKeyDecision? in
+                guard routing.canStart, !routing.capturing else { return nil }
                 let decision = SwitcherSupport.pendingKeyDecision(
-                    sessionIsActive: routeSessionActive,
-                    hasPendingStart: routePendingSessionStart != nil,
-                    commitWhenReady: routePendingSessionStart?.commitWhenReady ?? false,
+                    sessionIsActive: routing.active,
+                    hasPendingStart: routing.pending != nil,
+                    commitWhenReady: routing.pending?.commitWhenReady ?? false,
                     matchesShortcut: matchesShortcut
                 )
                 if decision == .cancelAndSwallow {
-                    routePendingSessionStart = nil
+                    routing.pending = nil
                 }
                 return decision
             }
+            guard let pendingKeyDecision else { return Unmanaged.passUnretained(event) }
             switch pendingKeyDecision {
             case .swallow, .cancelAndSwallow:
                 return nil
@@ -646,13 +683,14 @@ final class AppSwitcher: ObservableObject {
                 }
 
                 var generationToSchedule: UInt64?
-                let claimedWhileInactive = routeLock.withLock { () -> Bool in
-                    guard !routeSessionActive else { return false }
-                    if var pending = routePendingSessionStart {
+                let claimedWhileInactive = routing.lock.withLock { () -> Bool? in
+                    guard routing.canStart, !routing.capturing else { return nil }
+                    guard !routing.active else { return false }
+                    if var pending = routing.pending {
                         if pending.commitWhenReady {
-                            sessionStartGeneration &+= 1
-                            let generation = sessionStartGeneration
-                            routePendingSessionStart = SwitcherPendingSessionStart(
+                            routing.generation &+= 1
+                            let generation = routing.generation
+                            routing.pending = SwitcherPendingSessionStart(
                                 generation: generation,
                                 shortcut: requestedShortcut,
                                 scope: requestedScope,
@@ -664,13 +702,13 @@ final class AppSwitcher: ObservableObject {
                         if pending.scope == requestedScope {
                             let next = pending.additionalNavigation + (reversed ? -1 : 1)
                             pending.additionalNavigation = max(-64, min(64, next))
-                            routePendingSessionStart = pending
+                            routing.pending = pending
                         }
                         return true
                     }
-                    sessionStartGeneration &+= 1
-                    let generation = sessionStartGeneration
-                    routePendingSessionStart = SwitcherPendingSessionStart(
+                    routing.generation &+= 1
+                    let generation = routing.generation
+                    routing.pending = SwitcherPendingSessionStart(
                         generation: generation,
                         shortcut: requestedShortcut,
                         scope: requestedScope,
@@ -679,6 +717,7 @@ final class AppSwitcher: ObservableObject {
                     generationToSchedule = generation
                     return true
                 }
+                guard let claimedWhileInactive else { return Unmanaged.passUnretained(event) }
                 if claimedWhileInactive {
                     if let generationToSchedule {
                         // The active tap returns before the main queue performs
@@ -702,6 +741,8 @@ final class AppSwitcher: ObservableObject {
     /// Main-thread side of the tap; reached only for events `route` decided
     /// the switcher may care about.
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        guard routing.lock.withLock({ routing.canStart && !routing.capturing })
+        else { return Unmanaged.passUnretained(event) }
         // With Accessibility revoked the AX lookups behind a session would hang
         // and freeze input; pass events through and drop any session that was
         // open. Cached flag: a live TCC round-trip is too heavy per key.
@@ -779,8 +820,8 @@ final class AppSwitcher: ObservableObject {
         // race with teardown; the already-claimed key must stay swallowed.
         guard sessionActive else { return nil }
 
-        let (appsShortcut, windowShortcut) = routeLock.withLock {
-            (routeShortcut, routeWindowShortcut)
+        let (appsShortcut, windowShortcut) = routing.lock.withLock {
+            (routing.shortcut, routing.windowShortcut)
         }
         let shortcut = sessionShortcut ?? appsShortcut
         switch keyCode {
@@ -879,10 +920,10 @@ final class AppSwitcher: ObservableObject {
     /// wait on bounded AX calls, while modifier-up turns the pending result
     /// into a no-panel commit without waiting for this work to finish.
     private func beginPendingSession(generation: UInt64) {
-        guard routeLock.withLock({
+        guard routing.lock.withLock({
             SwitcherSupport.isCurrentSessionStart(
                 generation: generation,
-                pendingGeneration: routePendingSessionStart?.generation
+                pendingGeneration: routing.pending?.generation
             )
         }) else { return }
         guard Permissions.shared.accessibility,
@@ -893,12 +934,12 @@ final class AppSwitcher: ObservableObject {
             return
         }
 
-        guard let requested = routeLock.withLock({ () -> SwitcherPendingSessionStart? in
+        guard let requested = routing.lock.withLock({ () -> SwitcherPendingSessionStart? in
             guard SwitcherSupport.isCurrentSessionStart(
                 generation: generation,
-                pendingGeneration: routePendingSessionStart?.generation
+                pendingGeneration: routing.pending?.generation
             ) else { return nil }
-            return routePendingSessionStart
+            return routing.pending
         }) else { return }
         let allApps = requested.scope == .allApps
         let mergeWindowsByApp = UtilityPreferences.standard.bool(forKey: DefaultsKey.switcherMergeTabs)
@@ -916,10 +957,10 @@ final class AppSwitcher: ObservableObject {
         let displayScope = currentDisplayScope
         enumerationQueue.async { [weak self] in
             guard let self,
-                  self.routeLock.withLock({
+                  self.routing.lock.withLock({
                       SwitcherSupport.isCurrentSessionStart(
                           generation: generation,
-                          pendingGeneration: self.routePendingSessionStart?.generation
+                          pendingGeneration: self.routing.pending?.generation
                       )
                   })
             else { return }
@@ -946,18 +987,18 @@ final class AppSwitcher: ObservableObject {
                 },
                 isCancelled: { [weak self] in
                     guard let self else { return true }
-                    return !self.routeLock.withLock {
+                    return !self.routing.lock.withLock {
                         SwitcherSupport.isCurrentSessionStart(
                             generation: generation,
-                            pendingGeneration: self.routePendingSessionStart?.generation
+                            pendingGeneration: self.routing.pending?.generation
                         )
                     }
                 }
             )
-            guard self.routeLock.withLock({
+            guard self.routing.lock.withLock({
                 SwitcherSupport.isCurrentSessionStart(
                     generation: generation,
-                    pendingGeneration: self.routePendingSessionStart?.generation
+                    pendingGeneration: self.routing.pending?.generation
                 )
             }) else { return }
             let sessionWindows: [SwitcherItem]
@@ -984,10 +1025,10 @@ final class AppSwitcher: ObservableObject {
                                       focusedSourceWindowID: CGWindowID?,
                                       windows: [SwitcherItem],
                                       sourceItems: [SwitcherItem]) {
-        guard routeLock.withLock({
+        guard routing.lock.withLock({
             SwitcherSupport.isCurrentSessionStart(
                 generation: generation,
-                pendingGeneration: routePendingSessionStart?.generation
+                pendingGeneration: routing.pending?.generation
             )
         }) else { return }
         guard !windows.isEmpty else {
@@ -1010,14 +1051,14 @@ final class AppSwitcher: ObservableObject {
         }
 
         let list = SwitcherSupport.orderedForSession(windows, currentID: listedSource?.id)
-        guard let pending = routeLock.withLock({ () -> SwitcherPendingSessionStart? in
+        guard let pending = routing.lock.withLock({ () -> SwitcherPendingSessionStart? in
             guard SwitcherSupport.isCurrentSessionStart(
                 generation: generation,
-                pendingGeneration: routePendingSessionStart?.generation
+                pendingGeneration: routing.pending?.generation
             ) else { return nil }
-            let pending = routePendingSessionStart
-            routePendingSessionStart = nil
-            routeSessionActive = true
+            let pending = routing.pending
+            routing.pending = nil
+            routing.active = true
             return pending
         }) else { return }
         sessionItems = list
@@ -1094,12 +1135,12 @@ final class AppSwitcher: ObservableObject {
     }
 
     private func discardPendingSessionStart(generation: UInt64) {
-        routeLock.withLock {
+        routing.lock.withLock {
             guard SwitcherSupport.isCurrentSessionStart(
                 generation: generation,
-                pendingGeneration: routePendingSessionStart?.generation
+                pendingGeneration: routing.pending?.generation
             ) else { return }
-            routePendingSessionStart = nil
+            routing.pending = nil
         }
     }
 
@@ -1394,10 +1435,10 @@ final class AppSwitcher: ObservableObject {
         let markedIDs = Set(sessionItems.lazy.filter { $0.pid == pid }.map(\.id))
             .subtracting(closingItemIDs)
         closingItemIDs.formUnion(markedIDs)
-        let generation = routeLock.withLock { sessionStartGeneration }
+        let generation = routing.lock.withLock { routing.generation }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
             guard let self, self.sessionActive,
-                  self.routeLock.withLock({ self.sessionStartGeneration == generation }),
+                  self.routing.lock.withLock({ self.routing.generation == generation }),
                   self.quittingPIDs.contains(pid) else { return }
             if app.isTerminated {
                 self.removeTerminatedApp(pid: pid)
@@ -1418,7 +1459,7 @@ final class AppSwitcher: ObservableObject {
             forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main
         ) { [weak self] note in
             guard let self, self.sessionActive,
-                  self.routeLock.withLock({ self.sessionStartGeneration == generation }),
+                  self.routing.lock.withLock({ self.routing.generation == generation }),
                   let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             else { return }
             self.removeTerminatedApp(pid: app.processIdentifier)

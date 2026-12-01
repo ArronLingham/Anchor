@@ -262,7 +262,7 @@ final class SmoothScrollService: ObservableObject {
             return Unmanaged.passUnretained(event)
         }
         guard type == .scrollWheel, Self.isRequested() else { return Unmanaged.passUnretained(event) }
-        if AppSwitcher.shared.scrollNavigationActive {
+        if AppSwitcher.scrollNavigationActive {
             stopGlide()
             return Unmanaged.passUnretained(event)
         }

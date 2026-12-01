@@ -474,7 +474,7 @@ public final class UtilityWorkspace: ObservableObject {
         if AppFeature.brightness.isAvailable { BrightnessService.shared.restoreDisplaysBeforeTermination() }
         if AppFeature.extraBrightness.isAvailable { ExtraBrightnessService.shared.stop() }
         if AppFeature.windowLayout.isAvailable { WindowLayoutService.shared.suspend() }
-        if AppFeature.switcher.isAvailable { AppSwitcher.shared.suspend() }
+        AppSwitcher.existing?.suspend()
         if AppFeature.focusFollowsMouse.isAvailable { FocusFollowsMouseService.shared.stop() }
         if AppFeature.keyboardDebounce.isAvailable { KeyboardDebounceService.shared.suspend() }
         if AppFeature.superKey.isAvailable { SuperKeyService.shared.suspend() }
