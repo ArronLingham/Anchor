@@ -173,3 +173,33 @@ enum QuitProtectionSupport {
         return value
     }
 }
+
+/// Tracks the physical releases owed by an intercepted press after Off.
+struct QuitProtectionPresses {
+    private var intercepted = Set<Int64>()
+    private var retired = Set<Int64>()
+
+    var hasRetiredKeys: Bool { !retired.isEmpty }
+
+    mutating func swallowedDown(_ key: Int64) { intercepted.insert(key) }
+    mutating func deliveredUp(_ key: Int64) { intercepted.remove(key) }
+
+    mutating func retire(_ key: Int64) {
+        if intercepted.remove(key) != nil { retired.insert(key) }
+    }
+
+    mutating func retireAll() {
+        retired.formUnion(intercepted)
+        intercepted.removeAll()
+    }
+
+    mutating func consumeRetired(_ key: Int64, isRelease: Bool) -> Bool {
+        guard retired.contains(key) else { return false }
+        if isRelease { retired.remove(key) }
+        return true
+    }
+
+    mutating func discardReleased(_ isPhysicallyDown: (Int64) -> Bool) {
+        retired = retired.filter(isPhysicallyDown)
+    }
+}

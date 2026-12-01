@@ -14,6 +14,7 @@ final class QuitProtectionService: ObservableObject {
     @Published private(set) var revision = 0
 
     private struct Pending {
+        let id = UUID()
         let shortcut: QuitProtectionShortcut
         let event: CGEvent
         let mode: QuitProtectionMode
@@ -28,6 +29,8 @@ final class QuitProtectionService: ObservableObject {
     private var holdTimer: Timer?
     private var pendingExpiry: DispatchWorkItem?
     private var pending: Pending?
+    private var presses = QuitProtectionPresses()
+    private var drainTimer: Timer?
     private var swallowShortcut: QuitProtectionShortcut?
     private var frontmostBundleIdentifier: String?
     private var frontmostProcessIdentifier: pid_t?
@@ -43,13 +46,15 @@ final class QuitProtectionService: ObservableObject {
         UtilityWorkspace.shared.prepareOwnership()
         let enabled = AppFeature.quitWindowProtection.isAvailable
             && isEnabledForAnyShortcut
-        guard SessionActivitySupport.tapShouldRun(
-            featureWanted: enabled,
-            accessibilityGranted: AXIsProcessTrusted(),
-            sessionIsActive: SessionActivity.shared.isActive
-        ) else {
-            stop()
+        let canDrain = AXIsProcessTrusted() && SessionActivity.shared.isActive
+        guard enabled, canDrain else {
+            stop(drain: canDrain)
             return
+        }
+        if let pending, !acceptsConfirmation(pending.shortcut, mode: pending.mode) {
+            presses.retire(pending.event.getIntegerValueField(.keyboardEventKeycode))
+            cancelPending()
+            watchForLostReleases()
         }
         start()
     }
@@ -84,7 +89,7 @@ final class QuitProtectionService: ObservableObject {
 
     private func start() {
         guard !isRunning else { return }
-        guard installTap() else { return }
+        guard tap != nil || installTap() else { return }
         isRunning = true
         let frontmost = NSWorkspace.shared.frontmostApplication
         frontmostBundleIdentifier = frontmost?.bundleIdentifier
@@ -105,7 +110,7 @@ final class QuitProtectionService: ObservableObject {
         }
     }
 
-    private func stop() {
+    private func stop(drain: Bool = false) {
         cancelPending()
         swallowShortcut = nil
 
@@ -113,7 +118,39 @@ final class QuitProtectionService: ObservableObject {
             NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
         }
         activationObserver = nil
+        isRunning = false
+        if drain {
+            presses.retireAll()
+            if presses.hasRetiredKeys {
+                watchForLostReleases()
+                return
+            }
+        }
+        removeTap()
+    }
 
+    private func watchForLostReleases() {
+        guard drainTimer == nil, presses.hasRetiredKeys else { return }
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.presses.discardReleased { CGEventSource.keyState(.hidSystemState, key: CGKeyCode($0)) }
+            self.finishDrainIfPossible()
+        }
+        drainTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func finishDrainIfPossible() {
+        guard !presses.hasRetiredKeys else { return }
+        drainTimer?.invalidate()
+        drainTimer = nil
+        if !isRunning { removeTap() }
+    }
+
+    private func removeTap() {
+        drainTimer?.invalidate()
+        drainTimer = nil
+        presses = QuitProtectionPresses()
         if let tap {
             CGEvent.tapEnable(tap: tap, enable: false)
             CFMachPortInvalidate(tap)
@@ -123,7 +160,6 @@ final class QuitProtectionService: ObservableObject {
         }
         tap = nil
         runLoopSource = nil
-        isRunning = false
     }
 
     /// Releases the tap, its observer and any press in flight, for callers
@@ -164,6 +200,7 @@ final class QuitProtectionService: ObservableObject {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             // The key up that ends the swallow may be among the events missed.
             swallowShortcut = nil
+            presses = QuitProtectionPresses()
             cancelPending()
             let enabled = AppFeature.quitWindowProtection.isAvailable
                 && isEnabledForAnyShortcut
@@ -182,9 +219,18 @@ final class QuitProtectionService: ObservableObject {
             }
             return Unmanaged.passUnretained(event)
         }
-        guard isRunning, !isSynthetic(event) else {
-            return Unmanaged.passUnretained(event)
+        guard !isSynthetic(event) else { return Unmanaged.passUnretained(event) }
+        let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+        if type == .keyDown || type == .keyUp {
+            if presses.consumeRetired(keyCode, isRelease: type == .keyUp) {
+                if type == .keyUp {
+                    DispatchQueue.main.async { [weak self] in self?.finishDrainIfPossible() }
+                }
+                return nil
+            }
+            if type == .keyUp { presses.deliveredUp(keyCode) }
         }
+        guard isRunning else { return Unmanaged.passUnretained(event) }
 
         // Ordinary typing still avoids consulting another service. A
         // switcher-owned press must reach its tap, regardless of tap order.
@@ -194,7 +240,12 @@ final class QuitProtectionService: ObservableObject {
         }
 
         switch type {
-        case .keyDown: return handleKeyDown(event)
+        case .keyDown:
+            let result = handleKeyDown(event)
+            if result == nil, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                presses.swallowedDown(keyCode)
+            }
+            return result
         case .keyUp: return handleKeyUp(event)
         case .flagsChanged:
             handleFlagsChanged(event)
@@ -427,15 +478,16 @@ final class QuitProtectionService: ObservableObject {
                           switcherSessionGeneration: AppSwitcher.shared.keyboardInputOwnership.generation)
 
         let configuration = configuration(for: shortcut)
+        guard let id = pending?.id else { return }
         switch mode {
         case .hold:
             holdTimer = Timer.scheduledTimer(withTimeInterval:
                 QuitProtectionSupport.sanitizedHoldDuration(configuration.holdDurationMilliseconds) / 1_000,
                 repeats: false
-            ) { [weak self] _ in self?.completeHold() }
+            ) { [weak self] _ in self?.completeHold(id: id) }
         case .doublePress:
             let expiry = DispatchWorkItem { [weak self] in
-                guard let self, self.pending?.mode == .doublePress else { return }
+                guard let self, self.pending?.id == id else { return }
                 self.cancelPending()
             }
             pendingExpiry = expiry
@@ -446,7 +498,7 @@ final class QuitProtectionService: ObservableObject {
                                            execute: expiry)
         case .extraModifier:
             let expiry = DispatchWorkItem { [weak self] in
-                guard let self, self.pending?.mode == .extraModifier else { return }
+                guard let self, self.pending?.id == id else { return }
                 self.cancelPending()
             }
             pendingExpiry = expiry
@@ -454,9 +506,22 @@ final class QuitProtectionService: ObservableObject {
         }
     }
 
-    private func completeHold() {
+    private func acceptsConfirmation(_ shortcut: QuitProtectionShortcut, mode: QuitProtectionMode) -> Bool {
+        guard isRunning, AppFeature.quitWindowProtection.isAvailable,
+              SessionActivity.shared.isActive else { return false }
+        let settings = configuration(for: shortcut)
+        return settings.enabled && settings.mode == mode
+    }
+
+    private func completeHold(id: UUID) {
         guard !deferToSwitcherIfNeeded(),
-              let pending, pending.mode == .hold else { return }
+              let pending, pending.id == id, pending.mode == .hold else { return }
+        guard acceptsConfirmation(pending.shortcut, mode: .hold) else {
+            presses.retire(pending.event.getIntegerValueField(.keyboardEventKeycode))
+            cancelPending()
+            watchForLostReleases()
+            return
+        }
         let shortcut = pending.shortcut
         let event = pending.event
         let targetPid = pending.targetProcessIdentifier
