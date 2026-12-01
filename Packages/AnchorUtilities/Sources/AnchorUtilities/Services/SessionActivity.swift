@@ -39,7 +39,7 @@ final class SessionActivity {
 
     private let center: NotificationCenter
     private var observers: [NSObjectProtocol] = []
-    private var handlers: [(Bool) -> Void] = []
+    private var handlers: [(id: UUID, notify: (Bool) -> Void)] = []
 
     /// Registration and the initial read both happen before any main-queue
     /// delivery can run, so there is no window in which a change is missed.
@@ -70,8 +70,15 @@ final class SessionActivity {
 
     /// Runs `handler` on every change, so a service can hand its tap back and
     /// build it again. Never called for a change that did not happen.
-    func onChange(_ handler: @escaping (Bool) -> Void) {
-        handlers.append(handler)
+    @discardableResult
+    func onChange(_ handler: @escaping (Bool) -> Void) -> UUID {
+        let id = UUID()
+        handlers.append((id, handler))
+        return id
+    }
+
+    func removeChangeHandler(_ id: UUID) {
+        handlers.removeAll { $0.id == id }
     }
 
     /// The handlers hand taps back and build them again, so they run with the
@@ -84,6 +91,9 @@ final class SessionActivity {
             return true
         }
         guard changed else { return }
-        for handler in handlers { handler(isActive) }
+        // A callback can retire another owner or attach a new one.
+        for id in handlers.map(\.id) {
+            handlers.first { $0.id == id }?.notify(isActive)
+        }
     }
 }

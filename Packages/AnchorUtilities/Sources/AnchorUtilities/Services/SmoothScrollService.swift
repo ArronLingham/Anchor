@@ -59,7 +59,13 @@ final class ScrollGlidePreferenceGate {
 /// glide carries a mark that keeps the inverter off it. Nothing (tap or timer)
 /// exists while the feature is off. Requires Accessibility.
 final class SmoothScrollService: ObservableObject {
-    static let shared = SmoothScrollService()
+    static let shared: SmoothScrollService = {
+        let service = SmoothScrollService()
+        existing = service
+        return service
+    }()
+    // Main-thread sibling lookups must not create a scroll service.
+    private(set) static weak var existing: SmoothScrollService?
 
     /// True while the event tap is installed.
     @Published private(set) var isRunning = false
@@ -73,6 +79,7 @@ final class SmoothScrollService: ObservableObject {
     private var sleepObserver: NSObjectProtocol?
     private let glidePreferenceGate = ScrollGlidePreferenceGate()
     private var glidePreferenceObservers: [ScrollDisablePreferenceObserver] = []
+    private var sessionObservation: UUID?
     private var glideContributions: ScrollGlidePreferenceGate.Snapshot = [:]
     /// Pure per-axis distance engine. The tap callback and timer both live on
     /// the main run loop, so no lock is needed around its state.
@@ -105,13 +112,7 @@ final class SmoothScrollService: ObservableObject {
     private var tapCreationRetryUsed = false
     private var tapCreationRetryWork: DispatchWorkItem?
 
-    private init() {
-        // Fast user switching: the tap goes back while this session is off
-        // screen and is built again from the preferences on the way in.
-        SessionActivity.shared.onChange { [weak self] _ in
-            self?.syncWithPreferences()
-        }
-    }
+    private init() {}
 
     static func isRequested(in preferences: UserDefaults = UtilityPreferences.standard) -> Bool {
         AppFeature.smoothScroll.isAvailable(in: preferences)
@@ -121,9 +122,9 @@ final class SmoothScrollService: ObservableObject {
     /// Applies the persisted preference; safe to call repeatedly.
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
-        if SessionActivitySupport.tapShouldRun(featureWanted: Self.isRequested(),
-                                               accessibilityGranted: AXIsProcessTrusted(),
-                                               sessionIsActive: SessionActivity.shared.isActive) {
+        let needsTap = Self.isRequested() && AXIsProcessTrusted()
+        observeSession(whileRequested: needsTap)
+        if needsTap && SessionActivity.shared.isActive {
             start()
         } else {
             stop()
@@ -133,7 +134,21 @@ final class SmoothScrollService: ObservableObject {
     /// Force-stops the tap regardless of the preference. Used before the app
     /// resets its own permissions, so a revoked Accessibility grant can never
     /// leave a live tap behind.
-    func suspend() { stop() }
+    func suspend() {
+        observeSession(whileRequested: false)
+        stop()
+    }
+
+    private func observeSession(whileRequested requested: Bool) {
+        if requested, sessionObservation == nil {
+            sessionObservation = SessionActivity.shared.onChange { [weak self] _ in
+                self?.syncWithPreferences()
+            }
+        } else if !requested, let sessionObservation {
+            SessionActivity.shared.removeChangeHandler(sessionObservation)
+            self.sessionObservation = nil
+        }
+    }
 
     func retireUnavailableScrollOptions() {
         for option in ScrollGlideOption.allCases where !option.feature.isAvailable {
@@ -186,8 +201,6 @@ final class SmoothScrollService: ObservableObject {
         self.tap = tap
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         runLoopSource = source
-        // Its isRunning is read from the tap callback, so it is built off the event path.
-        _ = ScrollInverter.shared
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         installScreenObserver()
@@ -328,7 +341,7 @@ final class SmoothScrollService: ObservableObject {
         // the inverter's tap running with the direction features uninstalled
         // and their switches left on, so the flip itself comes from
         // ScrollDirectionPreferences, which reads each one's availability.
-        let adjustDirectionHere = ScrollInverter.shared.isRunning
+        let adjustDirectionHere = ScrollInverter.existing?.isRunning == true
             && !exceptions.excludesPointerTarget(
                 .scrollDirection,
                 at: event.location,

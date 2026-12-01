@@ -481,10 +481,8 @@ public final class UtilityWorkspace: ObservableObject {
         if AppFeature.textSnippets.isAvailable { TextSnippetService.shared.suspend() }
         if AppFeature.mouseButtonShortcuts.isAvailable { MouseButtonShortcutService.shared.suspend() }
         if AppFeature.middleClick.isAvailable { MiddleClickService.shared.suspend() }
-        if [.scrollInverter, .linearScroll, .scrollHorizontal].contains(where: { (feature: AppFeature) in feature.isAvailable }) {
-            ScrollInverter.shared.suspend()
-        }
-        if AppFeature.smoothScroll.isAvailable { SmoothScrollService.shared.suspend() }
+        ScrollInverter.existing?.suspend()
+        SmoothScrollService.existing?.suspend()
         if AppFeature.mouseNavigation.isAvailable { MouseNavigationService.shared.suspend() }
         if AppFeature.mouseClickDebounce.isAvailable { MouseClickDebounceService.shared.suspend() }
         if AppFeature.mouseAcceleration.isAvailable || MouseAccelerationRecovery.hasPendingEntries() {

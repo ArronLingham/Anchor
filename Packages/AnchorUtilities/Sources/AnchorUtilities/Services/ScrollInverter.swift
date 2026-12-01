@@ -24,7 +24,13 @@ import CoreGraphics
 /// its own, honored the same way in both taps, so a game or a 3D tool that
 /// counts the notches itself can be left out of the cap alone.
 final class ScrollInverter: ObservableObject {
-    static let shared = ScrollInverter()
+    static let shared: ScrollInverter = {
+        let service = ScrollInverter()
+        existing = service
+        return service
+    }()
+    // Main-thread sibling lookups must not create a scroll service.
+    private(set) static weak var existing: ScrollInverter?
 
     /// True while the wheel tap is installed, for any feature it serves.
     @Published private(set) var isRunning = false
@@ -43,33 +49,23 @@ final class ScrollInverter: ObservableObject {
     private var lastGesturePhaseTimestamp: UInt64?
     private let linearCarry = LinearScrollCarry()
     private var linearPreferenceObserver: ScrollDisablePreferenceObserver?
+    private var sessionObservation: UUID?
     private var tapCreationRetryUsed = false
     private var tapCreationRetryWork: DispatchWorkItem?
 
-    private init() {
-        linearPreferenceObserver = ScrollDisablePreferenceObserver(
-            defaults: UtilityPreferences.standard, key: DefaultsKey.linearScrollEnabled
-        ) { [linearCarry] in linearCarry.reset() }
-
-        // Fast user switching: the tap goes back while this session is off
-        // screen and is built again from the preferences on the way in.
-        SessionActivity.shared.onChange { [weak self] _ in
-            self?.syncWithPreferences()
-        }
-    }
+    private init() {}
 
     /// Applies the persisted preference; safe to call repeatedly.
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
-        SmoothScrollService.shared.retireUnavailableScrollOptions()
+        SmoothScrollService.existing?.retireUnavailableScrollOptions()
         let direction = ScrollDirectionPreferences()
         let linearWanted = Self.linearScrollWanted
-        if !linearWanted { linearCarry.reset() }
-        if SessionActivitySupport.tapShouldRun(featureWanted: direction.isEnabled || linearWanted,
-                                               accessibilityGranted: Permissions.shared.accessibility,
-                                               sessionIsActive: SessionActivity.shared.isActive) {
+        let needsTap = (direction.isEnabled || linearWanted) && Permissions.shared.accessibility
+        observeSession(whileRequested: needsTap)
+        if needsTap && SessionActivity.shared.isActive {
             ScrollWheelTarget.shared.setEnabled(direction.horizontalModifier != nil)
-            start()
+            start(linearWanted: linearWanted)
         } else {
             stop()
         }
@@ -78,7 +74,32 @@ final class ScrollInverter: ObservableObject {
     /// Force-stops the tap regardless of the preference. Used before the app
     /// resets its own permissions, so a revoked Accessibility grant can never
     /// leave a live tap behind.
-    func suspend() { stop() }
+    func suspend() {
+        observeSession(whileRequested: false)
+        stop()
+    }
+
+    private func observeSession(whileRequested requested: Bool) {
+        if requested, sessionObservation == nil {
+            sessionObservation = SessionActivity.shared.onChange { [weak self] _ in
+                self?.syncWithPreferences()
+            }
+        } else if !requested, let sessionObservation {
+            SessionActivity.shared.removeChangeHandler(sessionObservation)
+            self.sessionObservation = nil
+        }
+    }
+
+    private func observeLinearPreference(whileInstalled wanted: Bool) {
+        if wanted, linearPreferenceObserver == nil {
+            linearPreferenceObserver = ScrollDisablePreferenceObserver(
+                defaults: UtilityPreferences.standard, key: DefaultsKey.linearScrollEnabled
+            ) { [linearCarry] in linearCarry.reset() }
+        } else if !wanted {
+            linearPreferenceObserver = nil
+            linearCarry.reset()
+        }
+    }
 
     /// Linear scrolling keeps the tap alive on its own, next to the direction
     /// features; its keys survive the hub uninstalling it.
@@ -95,8 +116,9 @@ final class ScrollInverter: ObservableObject {
         exceptions.setSourceTracking(running && Self.linearScrollWanted, for: .linearScroll)
     }
 
-    private func start() {
+    private func start(linearWanted: Bool) {
         if let port = tapStateLock.withLock({ tap }) {
+            observeLinearPreference(whileInstalled: linearWanted)
             CGEvent.tapEnable(tap: port, enable: true)
             setSourceTracking(true)
             isRunning = true
@@ -134,6 +156,7 @@ final class ScrollInverter: ObservableObject {
         tapCreationRetryUsed = false
         tapCreationRetryWork?.cancel()
         tapCreationRetryWork = nil
+        observeLinearPreference(whileInstalled: linearWanted)
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         tapStateLock.withLock {
             self.tap = tap
@@ -167,7 +190,7 @@ final class ScrollInverter: ObservableObject {
         if let source {
             PointerTapRunLoop.remove(source, invalidating: port)
         }
-        linearCarry.reset()
+        observeLinearPreference(whileInstalled: false)
         isRunning = false
     }
 

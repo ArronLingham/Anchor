@@ -463,6 +463,31 @@ final class FeatureResourceTests: XCTestCase {
         if Thread.isMainThread { exercise() } else { DispatchQueue.main.sync(execute: exercise) }
     }
 
+    func testSessionObserversCanRetireDuringDelivery() {
+        let exercise = {
+            let center = NotificationCenter()
+            let activity = SessionActivity(center: center, initialIsActive: { true })
+            var calls: [String] = []
+            var retiring: UUID?
+            activity.onChange { [weak activity] active in
+                calls.append("first \(active)")
+                guard let activity, let id = retiring else { return }
+                activity.removeChangeHandler(id)
+                retiring = nil
+                activity.onChange { calls.append("new \($0)") }
+            }
+            retiring = activity.onChange { _ in XCTFail("A retired handler cannot receive delivery") }
+            activity.onChange { calls.append("remaining \($0)") }
+
+            center.post(name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+            XCTAssertEqual(calls, ["first false", "remaining false"])
+            center.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+            XCTAssertEqual(calls, ["first false", "remaining false",
+                                   "first true", "remaining true", "new true"])
+        }
+        if Thread.isMainThread { exercise() } else { DispatchQueue.main.sync(execute: exercise) }
+    }
+
     func testCleaningDeactivationWaitsForMouseReleaseAndHasABoundedFallback() {
         var gate = CleaningMouseReleaseGate()
         gate.buttonDown(0)

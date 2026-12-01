@@ -168,9 +168,9 @@ enum SelfUninstall {
         // their preferences, so it has to happen before the suspends below,
         // or it would re-arm the very taps this teardown just stopped.
         CleaningModeManager.shared.deactivateForSystemTeardown()
-        ScrollInverter.shared.suspend()
+        ScrollInverter.existing?.suspend()
         FocusFollowsMouseService.shared.stop()
-        SmoothScrollService.shared.suspend()
+        SmoothScrollService.existing?.suspend()
         // Its machine-local recovery journal is deleted by a full uninstall,
         // so the uninstall cannot continue until every HID value is restored.
         let mouseAccelerationRestored = MouseAccelerationService.shared.stop()
