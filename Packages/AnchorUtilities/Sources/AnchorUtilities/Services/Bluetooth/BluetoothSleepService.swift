@@ -15,7 +15,23 @@ import IOKit
 ///
 /// Nothing runs while the feature is off: no observers, no polling, no cost.
 final class BluetoothSleepService {
-    static let shared = BluetoothSleepService()
+    static let shared = BluetoothSleepService(
+        defaults: UtilityPreferences.standard,
+        isEnabled: {
+            isSupported && AppFeature.bluetoothSleep.isAvailable
+                && UtilityPreferences.standard.bool(forKey: DefaultsKey.bluetoothSleepEnabled)
+        },
+        observe: observeWorkspace,
+        isPoweredOn: { isSupported && BluetoothSleepService.isPoweredOn },
+        setPowered: { if isSupported { setPowered($0) } },
+        prepareOwnership: { UtilityWorkspace.shared.prepareOwnership() }
+    )
+
+    static func recoverAtLaunchIfNeeded() {
+        guard !AppFeature.bluetoothSleep.isAvailable, isSupported,
+              UtilityPreferences.standard.bool(forKey: DefaultsKey.bluetoothSleepRestorePending) else { return }
+        shared.restoreIfOwed()
+    }
 
     /// A Bluetooth controller is soldered in or it is not; the answer cannot
     /// change while the Mac is running, so resolve it once.
@@ -27,67 +43,89 @@ final class BluetoothSleepService {
         return true
     }()
 
-    private var observers: [NSObjectProtocol] = []
+    typealias Observe = (_ willSleep: @escaping () -> Void, _ didWake: @escaping () -> Void) -> () -> Void
 
-    private init() {}
+    private let defaults: UserDefaults
+    private let isEnabled: () -> Bool
+    private let observe: Observe
+    private let readPower: () -> Bool
+    private let writePower: (Bool) -> Void
+    private let prepareOwnership: () -> Void
+    private var stopObserving: (() -> Void)?
+    private var generation = UUID()
 
-    func syncWithPreferences() {
-        UtilityWorkspace.shared.prepareOwnership()
-        guard Self.isSupported else { return }
-        // A restore still owed here means an earlier run switched Bluetooth
-        // off and never saw the wake, because the Mac was shut down (or the
-        // app quit) while it slept. The debt is paid before anything else,
-        // and paid even when the feature has since been switched off, so
-        // nothing Vorssaint took away is ever kept.
-        restoreIfOwed()
-        if AppFeature.bluetoothSleep.isAvailable,
-           UtilityPreferences.standard.bool(forKey: DefaultsKey.bluetoothSleepEnabled) {
-            start()
-        } else {
-            stop()
-        }
+    init(defaults: UserDefaults, isEnabled: @escaping () -> Bool, observe: @escaping Observe,
+         isPoweredOn: @escaping () -> Bool, setPowered: @escaping (Bool) -> Void,
+         prepareOwnership: @escaping () -> Void = {}) {
+        self.defaults = defaults
+        self.isEnabled = isEnabled
+        self.observe = observe
+        readPower = isPoweredOn
+        writePower = setPowered
+        self.prepareOwnership = prepareOwnership
     }
 
-    private func start() {
-        guard observers.isEmpty else { return }
-        let center = NSWorkspace.shared.notificationCenter
-        observers = [
-            center.addObserver(forName: NSWorkspace.willSleepNotification,
-                               object: nil, queue: .main) { [weak self] _ in
-                self?.macWillSleep()
-            },
-            center.addObserver(forName: NSWorkspace.didWakeNotification,
-                               object: nil, queue: .main) { [weak self] _ in
-                self?.restoreIfOwed()
-            },
-        ]
+    func syncWithPreferences() {
+        prepareOwnership()
+        guard isEnabled() else {
+            stop()
+            return
+        }
+        guard stopObserving == nil else { return }
+        // Recover a previous run's debt when observation starts. Repeated sync
+        // in the same session cannot turn the radio back on before wake.
+        restoreIfOwed()
+        let generation = generation
+        stopObserving = observe({ [weak self] in
+            guard let self, self.accepts(generation) else { return }
+            self.macWillSleep()
+        }, { [weak self] in
+            guard let self, self.accepts(generation) else { return }
+            self.restoreIfOwed()
+        })
+    }
+
+    private func accepts(_ generation: UUID) -> Bool {
+        self.generation == generation && stopObserving != nil && isEnabled()
     }
 
     func stop() {
-        guard !observers.isEmpty else { return }
-        let center = NSWorkspace.shared.notificationCenter
-        for observer in observers { center.removeObserver(observer) }
-        observers = []
+        generation = UUID()
+        let cancel = stopObserving
+        stopObserving = nil
+        cancel?()
+        restoreIfOwed()
     }
 
     private func macWillSleep() {
-        let defaults = UtilityPreferences.standard
         let plan = BluetoothSleepSupport.sleepPlan(
-            isPoweredOn: Self.isPoweredOn,
+            isPoweredOn: readPower(),
             restoresOnWake: defaults.bool(forKey: DefaultsKey.bluetoothSleepRestoreOnWake))
+        guard plan.powersOff else { return }
         defaults.set(plan.owesRestore, forKey: DefaultsKey.bluetoothSleepRestorePending)
-        if plan.powersOff { Self.setPowered(false) }
+        writePower(false)
     }
 
     private func restoreIfOwed() {
-        let defaults = UtilityPreferences.standard
-        let restores = BluetoothSleepSupport.restores(
-            owesRestore: defaults.bool(forKey: DefaultsKey.bluetoothSleepRestorePending),
-            isPoweredOn: Self.isPoweredOn)
-        // The debt is settled either way: Bluetooth the user switched on
-        // themselves cancels it instead of waiting for the next sleep.
-        defaults.set(false, forKey: DefaultsKey.bluetoothSleepRestorePending)
-        if restores { Self.setPowered(true) }
+        guard defaults.bool(forKey: DefaultsKey.bluetoothSleepRestorePending) else { return }
+        if BluetoothSleepSupport.restores(owesRestore: true, isPoweredOn: readPower()) {
+            writePower(true)
+        }
+        // Keep the debt when the controller is missing or rejected the write.
+        if readPower() {
+            defaults.set(false, forKey: DefaultsKey.bluetoothSleepRestorePending)
+        }
+    }
+
+    private static func observeWorkspace(willSleep: @escaping () -> Void, didWake: @escaping () -> Void) -> () -> Void {
+        let center = NSWorkspace.shared.notificationCenter
+        let observers = [
+            center.addObserver(forName: NSWorkspace.willSleepNotification,
+                               object: nil, queue: .main) { _ in willSleep() },
+            center.addObserver(forName: NSWorkspace.didWakeNotification,
+                               object: nil, queue: .main) { _ in didWake() },
+        ]
+        return { for observer in observers { center.removeObserver(observer) } }
     }
 
     // MARK: Controller power

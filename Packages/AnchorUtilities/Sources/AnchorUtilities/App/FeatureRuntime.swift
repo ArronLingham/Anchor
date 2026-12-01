@@ -534,6 +534,7 @@ final class FeatureRuntime: ObservableObject {
         // Recovery is independent of feature availability: a disconnected
         // microphone previously muted by Anchor still needs its level back.
         MicMuteService.recoverAtLaunchIfNeeded()
+        BluetoothSleepService.recoverAtLaunchIfNeeded()
         SuperKeyService.recoverAtLaunchIfNeeded()
         if !DockAutohideHold.reconcilePendingRecovery() {
             UtilityWorkspace.shared.reportFeatureNotice(DockAutohideHold.recoveryNotice)

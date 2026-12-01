@@ -15,8 +15,7 @@ final class FinderRenameService {
 
     private static let finderBundleID = "com.apple.finder"
 
-    private let routeLock = NSLock()
-    private var routeShortcut = GlobalShortcut.finderRenameDefault
+    private let admission = FinderRenameAdmission()
 
     private let lifecycleLock = NSLock()
     private var tap: CFMachPort?
@@ -25,6 +24,7 @@ final class FinderRenameService {
     private var tapThread: Thread?
     private var shouldStopTapThread = false
     private var pendingStartAfterStop = false
+    private var tapAttempt: UUID?
 
     private init() {
         SessionActivity.shared.onChange { [weak self] _ in self?.syncWithPreferences() }
@@ -34,20 +34,24 @@ final class FinderRenameService {
         UtilityWorkspace.shared.prepareOwnership()
         let shortcut = GlobalShortcut.saved(for: DefaultsKey.finderRenameShortcut,
                                             fallback: .finderRenameDefault)
-        routeLock.withLock { routeShortcut = shortcut }
-        let enabled = AppFeature.finderRename.isAvailable
-            && UtilityPreferences.standard.bool(forKey: DefaultsKey.finderRenameEnabled)
-        if SessionActivitySupport.tapShouldRun(featureWanted: enabled,
+
+        if SessionActivitySupport.tapShouldRun(featureWanted: featureWanted,
                                                accessibilityGranted: AXIsProcessTrusted(),
                                                sessionIsActive: SessionActivity.shared.isActive) {
             // This tap is tail-append, so the WindowServer answers a symbolic
             // hotkey long before the key reaches it: on a taken-over key the
             // claim is what makes the key arrive at all.
+            admission.update(shortcut)
             SystemShortcutTakeover.claim(DefaultsKey.finderRenameShortcut, shortcut: shortcut)
             installTap()
         } else {
             removeTap()
         }
+    }
+
+    private var featureWanted: Bool {
+        AppFeature.finderRename.isAvailable
+            && UtilityPreferences.standard.bool(forKey: DefaultsKey.finderRenameEnabled)
     }
 
     func suspend() {
@@ -62,7 +66,9 @@ final class FinderRenameService {
             }
             shouldStopTapThread = false
             pendingStartAfterStop = false
-            let thread = Thread { [weak self] in self?.runEventTap() }
+            let attempt = UUID()
+            tapAttempt = attempt
+            let thread = Thread { [weak self] in self?.runEventTap(attempt: attempt) }
             thread.name = "Anchor Finder Rename"
             thread.qualityOfService = .userInteractive
             tapThread = thread
@@ -72,6 +78,7 @@ final class FinderRenameService {
     }
 
     private func removeTap() {
+        admission.update(nil)
         // The claim goes with the tap, so a key held for a rename that is no
         // longer listening — switched off, or suspended for an uninstall —
         // goes back to macOS.
@@ -80,6 +87,7 @@ final class FinderRenameService {
             () -> (runLoop: CFRunLoop?, tap: CFMachPort?, threadExists: Bool) in
             shouldStopTapThread = true
             pendingStartAfterStop = false
+            tapAttempt = nil
             return (tapRunLoop, tap, tapThread != nil)
         }
         if let tap = snapshot.tap {
@@ -98,14 +106,14 @@ final class FinderRenameService {
         }
     }
 
-    private func runEventTap() {
+    private func runEventTap(attempt: UUID) {
         autoreleasepool {
             let runLoop = CFRunLoopGetCurrent()
             lifecycleLock.withLock { tapRunLoop = runLoop }
 
             let shouldStop = lifecycleLock.withLock { shouldStopTapThread }
             guard !shouldStop else {
-                if clearEventTapThread() { installTap() }
+                if clearEventTapThread() { scheduleTapRestart() }
                 return
             }
 
@@ -124,10 +132,14 @@ final class FinderRenameService {
                 },
                 userInfo: Unmanaged.passUnretained(self).toOpaque()
             ) else {
-                _ = clearEventTapThread()
+                let restart = clearEventTapThread()
+                if restart { scheduleTapRestart(); return }
                 // Without a tap nobody answers a taken-over key, so give it
                 // back rather than leaving the shortcut dead.
-                DispatchQueue.main.async { SystemShortcutTakeover.release(DefaultsKey.finderRenameShortcut) }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.lifecycleLock.withLock({ self.tapAttempt == attempt }) else { return }
+                    SystemShortcutTakeover.release(DefaultsKey.finderRenameShortcut)
+                }
                 return
             }
 
@@ -148,7 +160,17 @@ final class FinderRenameService {
             CGEvent.tapEnable(tap: tap, enable: false)
             CFRunLoopRemoveSource(runLoop, source, .commonModes)
             CFMachPortInvalidate(tap)
-            if clearEventTapThread() { installTap() }
+            if clearEventTapThread() { scheduleTapRestart() }
+        }
+    }
+
+    private func scheduleTapRestart() {
+        guard let request = admission.capture() else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.admission.accepts(request.generation),
+                  self.featureWanted, SessionActivity.shared.isActive,
+                  AXIsProcessTrusted() else { return }
+            self.installTap()
         }
     }
 
@@ -171,24 +193,31 @@ final class FinderRenameService {
     private func route(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             let currentTap = lifecycleLock.withLock { shouldStopTapThread ? nil : tap }
-            if SessionActivity.shared.isActive, AXIsProcessTrusted(), let currentTap {
+            if featureWanted, SessionActivity.shared.isActive, AXIsProcessTrusted(), let currentTap {
                 CGEvent.tapEnable(tap: currentTap, enable: true)
-            } else {
-                DispatchQueue.main.async { [weak self] in self?.syncWithPreferences() }
+            } else if let request = admission.capture() {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.admission.accepts(request.generation) else { return }
+                    self.syncWithPreferences()
+                }
             }
             return Unmanaged.passUnretained(event)
         }
         guard type == .keyDown else { return Unmanaged.passUnretained(event) }
 
-        let shortcut = routeLock.withLock { routeShortcut }
+        guard let request = admission.capture() else { return Unmanaged.passUnretained(event) }
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
         let modifiers = GlobalShortcutModifiers(cgFlags: event.flags)
-        guard shortcut.matches(keyCode: keyCode, modifiers: modifiers),
+        guard request.shortcut.matches(keyCode: keyCode, modifiers: modifiers),
+              featureWanted, SessionActivity.shared.isActive,
+              lifecycleLock.withLock({ !shouldStopTapThread && tapThread === Thread.current }),
               AXIsProcessTrusted(),
               let front = NSWorkspace.shared.frontmostApplication,
               front.bundleIdentifier == Self.finderBundleID,
               FinderRenameSupport.acceptsFocusedRole(focusedRole(for: front.processIdentifier)),
-              let replacement = event.copy()
+              let replacement = event.copy(),
+              featureWanted, SessionActivity.shared.isActive,
+              admission.accepts(request.generation)
         else { return Unmanaged.passUnretained(event) }
 
         replacement.setIntegerValueField(.keyboardEventKeycode, value: Int64(kVK_Return))
