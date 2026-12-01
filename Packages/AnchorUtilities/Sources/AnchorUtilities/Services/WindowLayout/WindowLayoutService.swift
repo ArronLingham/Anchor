@@ -159,6 +159,7 @@ final class WindowLayoutService: ObservableObject {
             && trusted
         // The pointer shortcut needs no Accessibility, so it counts on its own.
         let pointerEnabled = available
+            && SessionActivity.shared.isActive
             && UtilityPreferences.standard.bool(forKey: DefaultsKey.pointerDisplayEnabled)
         syncIgnoredAppsActivationObserver(inputsEnabled: shortcutsEnabled || directionalEnabled
                                           || gestureEnabled || edgeSnapEnabled || pointerEnabled)
@@ -211,6 +212,7 @@ final class WindowLayoutService: ObservableObject {
     /// call it freely.
     func suspend() {
         Self.availabilityGate.update(available: false)
+        PointerDisplayService.shared.suspend()
         unregisterHotkeys()
         unregisterDirectionalHotkey()
         stopGestureTap()

@@ -622,7 +622,6 @@ final class FeatureRuntime: ObservableObject {
         .windowLayout: {
             WindowUseTracker.shared.syncWithFeatures()
             WindowLayoutService.shared.syncWithPreferences()
-            PointerDisplayService.shared.syncWithPreferences()
         },
         .autoQuit: { AutoQuitService.shared.syncWithPreferences() },
         .spacesOrder: {

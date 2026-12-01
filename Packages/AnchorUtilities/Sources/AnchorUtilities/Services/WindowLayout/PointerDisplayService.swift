@@ -14,28 +14,43 @@ final class PointerDisplayService: ObservableObject {
     private let hotkey = QuickToolHotkey()
 
     private init() {
-        hotkey.onPress = { [weak self] in self?.moveToNextDisplay() }
+        hotkey.capturePress = { [weak self] in self?.captureMove() }
     }
 
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
-        let enabled = AppFeature.windowLayout.isAvailable
-            && UtilityPreferences.standard.bool(forKey: DefaultsKey.pointerDisplayEnabled)
+        shortcutRegistrationFailed = !hotkey.sync(
+            enabled: SessionActivity.shared.isActive && canReceiveShortcut,
+            shortcut: GlobalShortcutRole.pointerNextDisplay.savedShortcut,
+            storageKey: DefaultsKey.pointerDisplayShortcut)
+    }
+
+    private var canReceiveShortcut: Bool {
+        guard AppFeature.windowLayout.isAvailable,
+              UtilityPreferences.standard.bool(forKey: DefaultsKey.pointerDisplayEnabled),
+              !ShortcutCapture.isCapturing else { return false }
         // Like Window Layout's other keys, this one steps aside while an app
         // from Ignore apps is in front, so the key reaches that app.
         let front = NSWorkspace.shared.frontmostApplication
-        let paused = WindowLayoutIgnoredApps.shared.contains(bundleID: front?.bundleIdentifier,
-                                                             executablePath: front?.executableURL?.path)
-        shortcutRegistrationFailed = !hotkey.sync(enabled: enabled && !paused,
-                                                  shortcut: GlobalShortcutRole.pointerNextDisplay.savedShortcut,
-                                                  storageKey: DefaultsKey.pointerDisplayShortcut)
+        return !WindowLayoutIgnoredApps.shared.contains(bundleID: front?.bundleIdentifier,
+                                                       executablePath: front?.executableURL?.path)
+    }
+
+    private func captureMove() -> (() -> Void)? {
+        guard canReceiveShortcut, let session = SessionActivity.shared.captureActiveSession() else { return nil }
+        let actions = FeatureRuntime.shared.systemActions
+        guard let action = actions.capture() else { return nil }
+        return { [weak self] in
+            guard let self, self.canReceiveShortcut, SessionActivity.shared.acceptsSession(session) else { return }
+            actions.perform(action) { self.moveToNextDisplay() }
+        }
     }
 
     func suspend() {
         hotkey.unregister()
     }
 
-    func moveToNextDisplay() {
+    private func moveToNextDisplay() {
         let screens = NSScreen.screens
         // NSMouseInRect, like the brightness shortcuts: frame.contains misses
         // a pointer resting on a display's top edge.
