@@ -11,7 +11,7 @@ final class FeatureResourceTests: XCTestCase {
             (.appUpdate, .appUpdates), (.appRemoval, .uninstaller),
             (.homebrew, .homebrew), (.cleanup, .cleaner),
             (.whatsapp, .cleaner), (.spaces, .spacesOrder), (.diskImageInstall, nil),
-            (.finderTransfer, nil),
+            (.finderTransfer, nil), (.transientPaste, nil),
         ]
         XCTAssertEqual(operations.count, ProtectedUtilityOperation.allCases.count)
         for (operation, owner) in operations {
@@ -2393,6 +2393,105 @@ extension FeatureResourceTests {
         XCTAssertFalse(posted)
         XCTAssertTrue(failed)
         XCTAssertTrue(cleanedUp, "The temporary clipboard must still be scheduled for restoration")
+    }
+
+    func testDeferredSnippetOriginRejectsRetargetingBeforeMainQueueCapture() {
+        let originalFocus = UUID()
+        let origin = SnippetDeferredOrigin(targetPID: 10, focus: originalFocus, tapGeneration: UUID())
+        XCTAssertTrue(origin.matches(frontmostPID: 10, focus: originalFocus))
+        XCTAssertFalse(origin.matches(frontmostPID: 11, focus: originalFocus))
+        XCTAssertFalse(origin.matches(frontmostPID: 10, focus: UUID()))
+    }
+
+    func testDeferredSnippetRestoresTypingOnlyInOriginalTargetAfterOffOn() throws {
+        var lifecycle = SnippetTapRestartGate()
+        let originalTicket = lifecycle.ticket
+        var frontmost: pid_t = 10
+        var sessionIsCurrent = true
+        var scheduled: (() -> Void)?
+        var replayed: [pid_t] = []
+        var completed = false
+        let delivery = SnippetDeferredDelivery(
+            targetPID: 10,
+            canPrepare: { lifecycle.accepts(originalTicket) },
+            canReplayKey: { frontmost == 10 && sessionIsCurrent })
+
+        TransientPaste.postPasteWhenModifiersReleased(
+            attempt: 0, shouldPost: { delivery.canPost() },
+            willPost: { XCTFail("A retired expansion must not delete the trigger") },
+            didPost: { XCTFail("A retired expansion must not paste") },
+            didFail: {
+                if delivery.canReplayKey() { replayed.append(delivery.targetPID) }
+            },
+            modifiersHeld: { false },
+            schedule: { _, work in scheduled = work },
+            post: { _, _ in XCTFail("A re-enabled feature must not revive an old expansion") },
+            completion: { completed = true })
+
+        lifecycle.invalidate()
+        XCTAssertFalse(delivery.canPrepare())
+        // The current session is enabled again but the old UUID stays retired.
+        let freshTicket = lifecycle.ticket
+        XCTAssertTrue(lifecycle.accepts(freshTicket))
+        try XCTUnwrap(scheduled)()
+        XCTAssertEqual(replayed, [10])
+        XCTAssertTrue(completed, "The accepted pasteboard transaction still completes cleanup")
+
+        frontmost = 11
+        XCTAssertFalse(delivery.canReplayKey())
+        frontmost = 10
+        sessionIsCurrent = false
+        XCTAssertFalse(delivery.canReplayKey())
+    }
+
+    func testDeferredSnippetCannotDeleteOrReplayWhenTargetChangesBeforePaste() throws {
+        var frontmost: pid_t = 10
+        var scheduled: (() -> Void)?
+        var replayed = false
+        var completed = false
+        let delivery = SnippetDeferredDelivery(
+            targetPID: 10, canPrepare: { true }, canReplayKey: { frontmost == 10 })
+
+        TransientPaste.postPasteWhenModifiersReleased(
+            attempt: 0, shouldPost: { delivery.canPost() },
+            willPost: { XCTFail("No deletion after focus moves") }, didPost: nil,
+            didFail: { replayed = delivery.canReplayKey() },
+            modifiersHeld: { false },
+            schedule: { _, work in scheduled = work },
+            post: { _, _ in XCTFail("No paste after focus moves") },
+            completion: { completed = true })
+
+        frontmost = 11
+        try XCTUnwrap(scheduled)()
+        XCTAssertFalse(replayed)
+        XCTAssertTrue(completed)
+    }
+
+    func testDeferredSnippetFinishesCleanupAfterAcceptedPaste() throws {
+        var allowed = true
+        var scheduled: (() -> Void)?
+        var finishPost: ((Bool) -> Void)?
+        var events: [String] = []
+        let delivery = SnippetDeferredDelivery(
+            targetPID: 10, canPrepare: { allowed }, canReplayKey: { true })
+
+        TransientPaste.postPasteWhenModifiersReleased(
+            attempt: 0, shouldPost: { delivery.canPost() },
+            willPost: { events.append("delete") }, didPost: { events.append("pasted") },
+            didFail: { XCTFail("An already posted paste must not replay the trigger") },
+            modifiersHeld: { false },
+            schedule: { _, work in scheduled = work },
+            post: { before, finish in
+                before?()
+                finishPost = finish
+            },
+            completion: { events.append("restore") })
+
+        try XCTUnwrap(scheduled)()
+        XCTAssertEqual(events, ["delete"])
+        allowed = false
+        try XCTUnwrap(finishPost)(true)
+        XCTAssertEqual(events, ["delete", "pasted", "restore"])
     }
 
     func testTransientPastePostsAndCompletesWhenAllowed() throws {

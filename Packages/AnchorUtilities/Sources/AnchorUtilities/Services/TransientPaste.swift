@@ -10,13 +10,25 @@ import CoreGraphics
 /// All pasteboard reads share the app's serial lane because promised data can
 /// block while its owning process renders it.
 final class TransientPaste {
-    static let shared = TransientPaste()
+    private static var existing: TransientPaste?
+    static let shared: TransientPaste = {
+        let service = TransientPaste()
+        existing = service
+        return service
+    }()
+
+    /// Called from the main-thread exit preflight without starting the service.
+    static var hasActivePaste: Bool {
+        guard let existing else { return false }
+        return existing.isPerforming || existing.pendingRestore != nil || existing.restoresInFlight > 0
+    }
 
     private static let restoreDelay: TimeInterval = 0.5
 
     private var pendingRestore: (snapshot: [NSPasteboardItem], changeCount: Int)?
     private var restoreWork: DispatchWorkItem?
     private var isPerforming = false
+    private var restoresInFlight = 0
 
     /// Forwards a paste of non-text content without reading promised data,
     /// taking a snapshot or changing the clipboard. It shares the modifier
@@ -26,7 +38,8 @@ final class TransientPaste {
                               willPostShortcut: (() -> Void)? = nil,
                               didPostShortcut: (() -> Void)? = nil,
                               didFail: (() -> Void)? = nil) -> Bool {
-        guard Thread.isMainThread, !isPerforming else { return false }
+        guard Thread.isMainThread, !isPerforming,
+              FeatureRuntime.shared.canStartProtectedOperation else { return false }
         isPerforming = true
         Self.postPasteWhenModifiersReleased(attempt: 0,
                                             shouldPost: shouldPost,
@@ -40,19 +53,31 @@ final class TransientPaste {
 
     @discardableResult
     func paste(_ text: String,
+               targetPID: pid_t? = nil,
+               shouldPrepare: @escaping () -> Bool = { true },
                shouldPost: @escaping () -> Bool = { true },
                willPostShortcut: (() -> Void)? = nil,
                didPostShortcut: (() -> Void)? = nil,
                didFail: (() -> Void)? = nil) -> Bool {
-        guard Thread.isMainThread else { return false }
-        guard !isPerforming else { return false }
+        guard Thread.isMainThread, !isPerforming,
+              FeatureRuntime.shared.canStartProtectedOperation else { return false }
         isPerforming = true
 
         let previous = pendingRestore
         restoreWork?.cancel()
         restoreWork = nil
 
+        let failPreparation = {
+            DispatchQueue.main.async {
+                self.isPerforming = false
+                if let previous {
+                    self.scheduleRestore(snapshot: previous.snapshot, changeCount: previous.changeCount)
+                }
+                didFail?()
+            }
+        }
         GeneralPasteboardAccess.shared.async {
+            guard shouldPrepare() else { failPreparation(); return }
             let pasteboard = NSPasteboard.general
             let originalChangeCount = pasteboard.changeCount
             let snapshot: [NSPasteboardItem]?
@@ -61,28 +86,13 @@ final class TransientPaste {
             } else {
                 snapshot = Self.snapshot(of: pasteboard)
             }
-            guard let snapshot else {
-                DispatchQueue.main.async {
-                    self.isPerforming = false
-                    didFail?()
-                }
-                return
-            }
-            guard pasteboard.changeCount == originalChangeCount else {
-                DispatchQueue.main.async {
-                    self.isPerforming = false
-                    didFail?()
-                }
-                return
-            }
+            guard let snapshot, pasteboard.changeCount == originalChangeCount,
+                  shouldPrepare() else { failPreparation(); return }
 
             pasteboard.clearContents()
             guard pasteboard.setString(text, forType: .string) else {
                 if !snapshot.isEmpty { pasteboard.writeObjects(snapshot) }
-                DispatchQueue.main.async {
-                    self.isPerforming = false
-                    didFail?()
-                }
+                failPreparation()
                 return
             }
             let changeCount = pasteboard.changeCount
@@ -92,10 +102,15 @@ final class TransientPaste {
                 self.pendingRestore = (snapshot, changeCount)
                 Self.postPasteWhenModifiersReleased(
                     attempt: 0,
-                    shouldPost: shouldPost,
+                    shouldPost: {
+                        shouldPost() && NSPasteboard.general.changeCount == changeCount
+                    },
                     willPost: willPostShortcut,
                     didPost: didPostShortcut,
-                    didFail: didFail
+                    didFail: didFail,
+                    post: { willPost, completion in
+                        Self.postPasteShortcut(targetPID: targetPID, willPost: willPost, completion: completion)
+                    }
                 ) {
                     self.isPerforming = false
                     self.scheduleRestore(snapshot: snapshot, changeCount: changeCount)
@@ -110,14 +125,22 @@ final class TransientPaste {
             guard let self else { return }
             self.restoreWork = nil
             self.pendingRestore = nil
+            self.restoresInFlight += 1
             GeneralPasteboardAccess.shared.async {
                 let pasteboard = NSPasteboard.general
-                guard pasteboard.changeCount == changeCount else { return }
-                pasteboard.clearContents()
-                if !snapshot.isEmpty { pasteboard.writeObjects(snapshot) }
-                let restoredCount = pasteboard.changeCount
+                let restoredCount: Int?
+                if pasteboard.changeCount == changeCount {
+                    pasteboard.clearContents()
+                    if !snapshot.isEmpty { pasteboard.writeObjects(snapshot) }
+                    restoredCount = pasteboard.changeCount
+                } else {
+                    restoredCount = nil
+                }
                 DispatchQueue.main.async {
-                    ClipboardHistoryService.existing?.ignoreNextChange(upTo: restoredCount)
+                    self.restoresInFlight -= 1
+                    if let restoredCount {
+                        ClipboardHistoryService.existing?.ignoreNextChange(upTo: restoredCount)
+                    }
                 }
             }
         }
@@ -195,7 +218,7 @@ final class TransientPaste {
         }
     }
 
-    private static func postPasteShortcut(willPost: (() -> Void)?,
+    private static func postPasteShortcut(targetPID: pid_t? = nil, willPost: (() -> Void)?,
                                           completion: @escaping (Bool) -> Void) {
         guard let keyDown = CGEvent(keyboardEventSource: nil,
                                     virtualKey: CGKeyCode(kVK_ANSI_V),
@@ -210,9 +233,13 @@ final class TransientPaste {
         keyDown.flags = .maskCommand
         keyUp.flags = .maskCommand
         willPost?()
-        keyDown.post(tap: .cghidEventTap)
+        func post(_ event: CGEvent) {
+            if let targetPID { event.postToPid(targetPID) }
+            else { event.post(tap: .cghidEventTap) }
+        }
+        post(keyDown)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
-            keyUp.post(tap: .cghidEventTap)
+            post(keyUp)
             completion(true)
         }
     }

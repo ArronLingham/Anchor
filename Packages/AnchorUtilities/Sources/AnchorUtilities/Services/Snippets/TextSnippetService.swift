@@ -14,6 +14,29 @@ struct SnippetTapRestartGate {
     func accepts(_ candidate: UUID) -> Bool { ticket == candidate }
 }
 
+/// Recorded while matching the trigger on the tap thread. A later main-queue
+/// capture cannot make a different foreground app the owner of the trigger.
+struct SnippetDeferredOrigin {
+    let targetPID: pid_t
+    let focus: UUID
+    let tapGeneration: UUID
+
+    func matches(frontmostPID: pid_t, focus: UUID) -> Bool {
+        targetPID == frontmostPID && self.focus == focus
+    }
+}
+
+/// Delivery and fail-open replay share the original destination. Off
+/// invalidates the expansion, while the swallowed key can still be returned
+/// to the same active target.
+struct SnippetDeferredDelivery {
+    let targetPID: pid_t
+    let canPrepare: () -> Bool
+    let canReplayKey: () -> Bool
+
+    func canPost() -> Bool { canPrepare() && canReplayKey() }
+}
+
 /// Text snippets: typing a trigger replaces it with its expansion, with
 /// {{date}}, {{time}}, {{datetime}} and {{clipboard}} filled in. The key tap,
 /// the observers and the snippet cache only exist while the feature is on;
@@ -49,6 +72,8 @@ final class TextSnippetService {
     private var restartGate = SnippetTapRestartGate()
     private var activationObserver: NSObjectProtocol?
     private let inputLock = NSLock()
+    private var focusGeneration = UUID()
+    private var focusedProcessIdentifier: pid_t?
     private var buffer = ""
     private var legacyBuffer = ""
     private var legacyUndo = LegacySnippetUndoState()
@@ -140,14 +165,14 @@ final class TextSnippetService {
     func setLibraryVisible(_ visible: Bool) {
         inputLock.withLock {
             libraryVisible = visible
-            if visible { buffer = ""; legacyBuffer = ""; legacyUndo.reset() }
+            if visible { resetBufferLocked() }
         }
     }
 
     func setCommandBarVisible(_ visible: Bool) {
         inputLock.withLock {
             commandBarVisible = visible
-            if visible { buffer = ""; legacyBuffer = ""; legacyUndo.reset() }
+            if visible { resetBufferLocked() }
         }
     }
 
@@ -208,6 +233,7 @@ final class TextSnippetService {
             self.activationObserver = nil
         }
         inputLock.withLock {
+            focusedProcessIdentifier = nil
             buffer = ""; legacyBuffer = ""; legacyUndo.reset()
             installSnippets([])
             expansionSound = nil
@@ -288,6 +314,8 @@ final class TextSnippetService {
             tap === startedTap && !shouldStopTapThread
         }
         guard active, activationObserver == nil else { return }
+        let initialPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        inputLock.withLock { focusedProcessIdentifier = initialPID }
         // Switching apps invalidates whatever was half-typed there.
         activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
@@ -302,12 +330,24 @@ final class TextSnippetService {
                app.bundleIdentifier == AssistiveKeyboard.bundleID {
                 return
             }
-            self?.resetBuffer()
+            guard let self else { return }
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            self.inputLock.withLock {
+                self.resetBufferLocked()
+                self.focusedProcessIdentifier = app?.processIdentifier
+            }
         }
     }
 
     private func resetBuffer() {
-        inputLock.withLock { buffer = ""; legacyBuffer = ""; legacyUndo.reset() }
+        inputLock.withLock { resetBufferLocked() }
+    }
+
+    private func resetBufferLocked() {
+        focusGeneration = UUID()
+        buffer = ""
+        legacyBuffer = ""
+        legacyUndo.reset()
     }
 
     // MARK: - Tap
@@ -368,17 +408,18 @@ final class TextSnippetService {
 
         let keyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
         let optionHeld = event.flags.contains(.maskAlternate)
-        let previous = inputLock.withLock { () -> LegacySnippetUndoState.Entry? in
+        let previous = inputLock.withLock { () -> (LegacySnippetUndoState.Entry, SnippetDeferredOrigin?)? in
             if optionHeld { legacyBuffer = ""; legacyUndo.reset() }
-            return legacyUndo.observeInput()
+            return legacyUndo.observeInput().map { ($0, deferredOriginLocked(for: event)) }
         }
         switch keyCode {
         case kVK_Delete:
-            if let previous, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+            if let (previous, origin) = previous, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
                 inputLock.withLock { buffer = ""; legacyBuffer = "" }
                 return postExpansion(deleteCount: previous.inserted.count,
                                      text: previous.trigger,
-                                     trailingKeyCode: nil, trailingFlags: [])
+                                     trailingKeyCode: nil, trailingFlags: [],
+                                     origin: origin)
                     ? nil : Unmanaged.passUnretained(event)
             }
             inputLock.withLock {
@@ -407,7 +448,7 @@ final class TextSnippetService {
             // A delimiter can complete an afterDelimiter trigger. The typed
             // delimiter is swallowed and kept after the replacement, either
             // in the same paste or as the original key after typed injection.
-            let matched = inputLock.withLock { () -> TextSnippet? in
+            let matched = inputLock.withLock { () -> (TextSnippet, SnippetDeferredOrigin?)? in
                 let advanced = standardDelimiter ? first.flatMap {
                     TextSnippetSupport.matchAfterDelimiter(buffer: buffer, delimiter: $0, snippets: delimiterSnippets)
                 } : nil
@@ -416,22 +457,24 @@ final class TextSnippetService {
                 } : nil
                 let match = TextSnippetSupport.longerMatch(advanced, classic)
                 if standardDelimiter || match != nil { buffer = ""; legacyBuffer = "" }
-                return match
+                return match.map { ($0, deferredOriginLocked(for: event)) }
             }
-            if let matched {
+            if let (matched, origin) = matched {
                 return expand(matched,
                               deleteCount: matched.trigger.count,
                               trailingKeyCode: matched.legacyBehavior ? nil : CGKeyCode(keyCode),
                               trailingFlags: event.flags,
                               trailingText: matched.legacyBehavior ? "" : typed,
-                              failureKeyCode: CGKeyCode(keyCode))
+                              failureKeyCode: CGKeyCode(keyCode),
+                              failureFlags: event.flags,
+                              origin: origin)
                     ? nil
                     : Unmanaged.passUnretained(event)
             }
             if standardDelimiter { return Unmanaged.passUnretained(event) }
         }
 
-        let matched = inputLock.withLock { () -> TextSnippet? in
+        let matched = inputLock.withLock { () -> (TextSnippet, SnippetDeferredOrigin?)? in
             buffer = TextSnippetSupport.bufferAppending(buffer, typed: typed)
             if !optionHeld && (!legacyImmediateSnippets.isEmpty || !legacyDelimiterSnippets.isEmpty) {
                 legacyBuffer = TextSnippetSupport.bufferAppending(legacyBuffer, typed: typed)
@@ -441,9 +484,9 @@ final class TextSnippetService {
                 ? TextSnippetSupport.match(buffer: legacyBuffer, expansion: .immediate, snippets: legacyImmediateSnippets) : nil
             let match = TextSnippetSupport.longerMatch(advanced, classic)
             if match != nil { buffer = ""; legacyBuffer = "" }
-            return match
+            return match.map { ($0, deferredOriginLocked(for: event)) }
         }
-        if let matched {
+        if let (matched, origin) = matched {
             // Suppress the final trigger event once the replacement path has
             // accepted it. A busy transient paste fails open to normal typing.
             return expand(matched,
@@ -452,7 +495,8 @@ final class TextSnippetService {
                           trailingFlags: [],
                           trailingText: "",
                           failureKeyCode: CGKeyCode(keyCode),
-                          failureFlags: event.flags)
+                          failureFlags: event.flags,
+                          origin: origin)
                 ? nil
                 : Unmanaged.passUnretained(event)
         }
@@ -468,7 +512,8 @@ final class TextSnippetService {
                         trailingFlags: CGEventFlags,
                         trailingText: String,
                         failureKeyCode: CGKeyCode?,
-                        failureFlags: CGEventFlags = []) -> Bool {
+                        failureFlags: CGEventFlags = [],
+                        origin: SnippetDeferredOrigin?) -> Bool {
         let playSound = expansionSoundCue()
         let generation = inputLock.withLock { legacyUndo.generation }
         let post = { () -> Bool in
@@ -498,7 +543,8 @@ final class TextSnippetService {
                                       trailingText: trailingText,
                                       failureKeyCode: failureKeyCode,
                                       failureFlags: failureFlags,
-                                      didExpand: didExpand)
+                                      didExpand: didExpand,
+                                      origin: origin)
         }
         return Thread.isMainThread ? post() : DispatchQueue.main.sync(execute: post)
     }
@@ -522,19 +568,57 @@ final class TextSnippetService {
         }
     }
 
+    // Called under inputLock as part of matching, before main-queue capture.
+    private func deferredOriginLocked(for event: CGEvent) -> SnippetDeferredOrigin? {
+        let eventPID = pid_t(exactly: event.getIntegerValueField(.eventTargetUnixProcessID))
+        let postingPID = eventPID.flatMap { $0 > 0 ? $0 : nil }
+        guard let targetPID = postingPID ?? focusedProcessIdentifier else { return nil }
+        let generation = tapLifecycleLock.withLock { restartGate.ticket }
+        return SnippetDeferredOrigin(targetPID: targetPID, focus: focusGeneration, tapGeneration: generation)
+    }
+
     private func postExpansion(deleteCount: Int, text: String, trailingKeyCode: CGKeyCode?,
                                trailingFlags: CGEventFlags, trailingText: String = "",
                                failureKeyCode: CGKeyCode? = nil, failureFlags: CGEventFlags = [],
-                               didExpand: (() -> Void)? = nil) -> Bool {
+                               didExpand: (() -> Void)? = nil, origin: SnippetDeferredOrigin?) -> Bool {
         #if DEBUG
         if let testPoster {
             return testPoster(deleteCount, text, trailingKeyCode, trailingFlags, trailingText,
                               failureKeyCode, failureFlags, didExpand)
         }
         #endif
-        return Self.postExpansion(deleteCount: deleteCount, text: text, trailingKeyCode: trailingKeyCode,
-                                  trailingFlags: trailingFlags, trailingText: trailingText,
-                                  failureKeyCode: failureKeyCode, failureFlags: failureFlags, didExpand: didExpand)
+        guard TextSnippetSupport.requiresPaste(text) else {
+            return Self.postExpansion(deleteCount: deleteCount, text: text, trailingKeyCode: trailingKeyCode,
+                                      trailingFlags: trailingFlags, trailingText: trailingText, didExpand: didExpand)
+        }
+        let post = {
+            guard let origin, let delivery = self.captureDeferredDelivery(origin) else { return false }
+            return Self.postExpansion(deleteCount: deleteCount, text: text, trailingKeyCode: trailingKeyCode,
+                                      trailingFlags: trailingFlags, trailingText: trailingText,
+                                      failureKeyCode: failureKeyCode, failureFlags: failureFlags, didExpand: didExpand,
+                                      delivery: delivery)
+        }
+        return Thread.isMainThread ? post() : DispatchQueue.main.sync(execute: post)
+    }
+
+    private func captureDeferredDelivery(_ origin: SnippetDeferredOrigin) -> SnippetDeferredDelivery? {
+        guard let target = NSWorkspace.shared.frontmostApplication, !target.isTerminated,
+              let session = SessionActivity.shared.captureActiveSession() else { return nil }
+        let delivery = SnippetDeferredDelivery(targetPID: target.processIdentifier, canPrepare: { [weak self] in
+            guard let self, AppFeature.textSnippets.isAvailable,
+                  UtilityPreferences.standard.bool(forKey: DefaultsKey.textSnippetsEnabled),
+                  SessionActivity.shared.acceptsSession(session),
+                  self.inputLock.withLock({ self.focusGeneration == origin.focus }) else { return false }
+            return self.tapLifecycleLock.withLock { self.restartGate.accepts(origin.tapGeneration) && !self.shouldStopTapThread }
+        }, canReplayKey: { [weak self] in
+            guard let self, AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
+                  SessionActivity.shared.acceptsSession(session), !target.isTerminated,
+                  let frontmost = NSWorkspace.shared.frontmostApplication else { return false }
+            return self.inputLock.withLock {
+                origin.matches(frontmostPID: frontmost.processIdentifier, focus: self.focusGeneration)
+            }
+        })
+        return delivery.canPost() ? delivery : nil
     }
 
     /// Also the snippet library's insertion path (deleteCount 0): one typing
@@ -547,12 +631,14 @@ final class TextSnippetService {
                               trailingText: String = "",
                               failureKeyCode: CGKeyCode? = nil,
                               failureFlags: CGEventFlags = [],
-                              didExpand: (() -> Void)? = nil) -> Bool {
+                              didExpand: (() -> Void)? = nil,
+                              delivery: SnippetDeferredDelivery? = nil) -> Bool {
         let source = CGEventSource(stateID: .hidSystemState)
         source?.userData = syntheticMarker
 
         func post(_ event: CGEvent?) {
-            event?.post(tap: .cghidEventTap)
+            if let delivery { event?.postToPid(delivery.targetPID) }
+            else { event?.post(tap: .cghidEventTap) }
         }
         func postKey(_ keyCode: CGKeyCode, flags: CGEventFlags = []) {
             for down in [true, false] {
@@ -566,11 +652,15 @@ final class TextSnippetService {
             let payload = TextSnippetSupport.pastePayload(text: text, trailingText: trailingText)
             return TransientPaste.shared.paste(
                 payload,
+                targetPID: delivery?.targetPID,
+                shouldPrepare: { delivery?.canPrepare() ?? true },
+                shouldPost: { delivery?.canPost() ?? true },
                 willPostShortcut: {
                     for _ in 0..<deleteCount { postKey(CGKeyCode(kVK_Delete)) }
                 },
                 didPostShortcut: { didExpand?() },
                 didFail: {
+                    guard delivery?.canReplayKey() ?? true else { return }
                     if let failureKeyCode { postKey(failureKeyCode, flags: failureFlags) }
                 }
             )

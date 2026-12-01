@@ -12,7 +12,7 @@ enum AppExitAction: String {
 /// A write already accepted by a utility has the same protection wherever
 /// the user tries to stop its owner or the whole app.
 enum ProtectedUtilityOperation: CaseIterable {
-    case appUpdate, appRemoval, homebrew, cleanup, whatsapp, spaces, diskImageInstall, finderTransfer
+    case appUpdate, appRemoval, homebrew, cleanup, whatsapp, spaces, diskImageInstall, finderTransfer, transientPaste
 
     var feature: AppFeature? {
         switch self {
@@ -22,7 +22,7 @@ enum ProtectedUtilityOperation: CaseIterable {
         case .cleanup, .whatsapp: return .cleaner
         case .spaces: return .spacesOrder
         // Accepted file operations can finish after their observers are off.
-        case .diskImageInstall, .finderTransfer: return nil
+        case .diskImageInstall, .finderTransfer, .transientPaste: return nil
         }
     }
 
@@ -36,6 +36,7 @@ enum ProtectedUtilityOperation: CaseIterable {
         case .spaces: return "Wait for the Spaces setting to finish changing"
         case .diskImageInstall: return "Wait for the disk image installation to finish"
         case .finderTransfer: return "Wait for the Finder transfer to finish"
+        case .transientPaste: return "Wait for the clipboard paste to finish"
         }
     }
 
@@ -46,7 +47,7 @@ enum ProtectedUtilityOperation: CaseIterable {
         case .homebrew: return "\(instruction) before disabling Homebrew."
         case .cleanup, .whatsapp: return "\(instruction) before disabling the Cleaner."
         case .spaces: return "\(instruction) before disabling it."
-        case .diskImageInstall, .finderTransfer: return nil
+        case .diskImageInstall, .finderTransfer, .transientPaste: return nil
         }
     }
 
@@ -313,6 +314,7 @@ final class FeatureRuntime: ObservableObject {
         case .spaces: return NativeSpacesOrder.existing?.isApplying == true
         case .diskImageInstall: return DiskImageInstallerService.existing?.isInstalling == true
         case .finderTransfer: return FinderCutPaste.hasActiveTransfer
+        case .transientPaste: return TransientPaste.hasActivePaste
         }
     }
 
