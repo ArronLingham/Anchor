@@ -38,14 +38,12 @@ final class ScrollInverter: ObservableObject {
     /// This process's own id, compared against the one every event carries.
     private static let ownProcessID = Int64(getpid())
 
-    private var tap: CFMachPort?
-    private var runLoopSource: CFRunLoopSource?
-    /// Guards the two above: the callback runs on the pointer thread while the
-    /// main thread arms and tears the tap down.
+    private var tap: PointerTapRunLoop.Registration?
+    /// Orders event mutations against retirement without covering preference
+    /// reads or exception matching on the pointer thread.
     private let tapStateLock = NSLock()
     /// Timestamp (ns, event clock) of the last event carrying a gesture phase —
-    /// only touch devices emit those. Read/written solely on the tap callback,
-    /// which is the pointer thread and nothing else.
+    /// only touch devices emit those. Guarded by tapStateLock.
     private var lastGesturePhaseTimestamp: UInt64?
     private let linearCarry = LinearScrollCarry()
     private var linearPreferenceObserver: ScrollDisablePreferenceObserver?
@@ -117,25 +115,22 @@ final class ScrollInverter: ObservableObject {
     }
 
     private func start(linearWanted: Bool) {
-        if let port = tapStateLock.withLock({ tap }) {
+        if let tap = tapStateLock.withLock({ tap }) {
             observeLinearPreference(whileInstalled: linearWanted)
-            CGEvent.tapEnable(tap: port, enable: true)
+            tap.reenable()
             setSourceTracking(true)
             isRunning = true
             return
         }
         setSourceTracking(true)
-        guard let tap = CGEvent.tapCreate(
-            tap: .cghidEventTap,
+        guard let tap = PointerTapRunLoop.Registration(
+            at: .cghidEventTap,
             place: .tailAppendEventTap,
-            options: .defaultTap,
-            eventsOfInterest: CGEventMask(1 << CGEventType.scrollWheel.rawValue),
-            callback: { _, type, event, userInfo in
-                guard let userInfo else { return Unmanaged.passUnretained(event) }
-                let inverter = Unmanaged<ScrollInverter>.fromOpaque(userInfo).takeUnretainedValue()
-                return inverter.handle(type: type, event: event)
-            },
-            userInfo: Unmanaged.passUnretained(self).toOpaque()
+            events: CGEventMask(1 << CGEventType.scrollWheel.rawValue),
+            callback: { [weak self] tap, type, event in
+                guard let self else { return Unmanaged.passUnretained(event) }
+                return self.handle(tap: tap, type: type, event: event)
+            }
         ) else {
             ScrollWheelTarget.shared.setEnabled(false)
             setSourceTracking(false)
@@ -157,15 +152,8 @@ final class ScrollInverter: ObservableObject {
         tapCreationRetryWork?.cancel()
         tapCreationRetryWork = nil
         observeLinearPreference(whileInstalled: linearWanted)
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        tapStateLock.withLock {
-            self.tap = tap
-            runLoopSource = source
-        }
-        if let source {
-            PointerTapRunLoop.add(source)
-        }
-        CGEvent.tapEnable(tap: tap, enable: true)
+        tapStateLock.withLock { self.tap = tap }
+        tap.attach()
         isRunning = true
     }
 
@@ -175,32 +163,23 @@ final class ScrollInverter: ObservableObject {
         tapCreationRetryWork = nil
         tapCreationRetryUsed = false
         setSourceTracking(false)
-        let (port, source) = tapStateLock.withLock { () -> (CFMachPort?, CFRunLoopSource?) in
-            let current = (tap, runLoopSource)
+        tapStateLock.withLock {
+            tap?.retire()
             tap = nil
-            runLoopSource = nil
-            return current
-        }
-        if let port {
-            CGEvent.tapEnable(tap: port, enable: false)
-        }
-        // Hand the tap back rather than only switching it off: a disabled tap
-        // keeps its place in the chain, and a session that is switched away
-        // has to stop being an event tap owner outright (issue #1075).
-        if let source {
-            PointerTapRunLoop.remove(source, invalidating: port)
+            lastGesturePhaseTimestamp = nil
         }
         observeLinearPreference(whileInstalled: false)
         isRunning = false
     }
 
-    private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+    private func handle(tap registration: PointerTapRunLoop.Registration,
+                        type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         // macOS disables taps that stall or when the session locks; re-arm,
         // unless this session is the one that was switched away from, where
         // the stall is the reason the tap was disabled and re-arming feeds it.
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if SessionActivity.shared.isActive, let port = tapStateLock.withLock({ tap }) {
-                CGEvent.tapEnable(tap: port, enable: true)
+            tapStateLock.withLock {
+                if tap === registration, SessionActivity.shared.isActive { registration.reenable() }
             }
             return Unmanaged.passUnretained(event)
         }
@@ -223,15 +202,17 @@ final class ScrollInverter: ObservableObject {
             scrollCount: event.getIntegerValueField(.scrollWheelEventScrollCount)
         )
         let timestamp = EventTimestamp.nanoseconds(of: event)
-        let secondsSinceGesturePhase = lastGesturePhaseTimestamp.map {
-            Double(timestamp &- $0) / 1_000_000_000.0
-        }
-        if traits.momentumPhase != 0 || traits.scrollPhase != 0 {
-            lastGesturePhaseTimestamp = timestamp
+        let gesture: (secondsSincePhase: Double?, carryGeneration: UInt64)? = tapStateLock.withLock {
+            guard tap === registration else { return nil }
+            let elapsed = lastGesturePhaseTimestamp.map { Double(timestamp &- $0) / 1_000_000_000.0 }
+            if traits.momentumPhase != 0 || traits.scrollPhase != 0 {
+                lastGesturePhaseTimestamp = timestamp
+            }
+            return (elapsed, linearCarry.generation)
         }
 
-        guard ScrollWheelSupport.isMouseWheel(traits,
-                                              secondsSinceLastGesturePhase: secondsSinceGesturePhase)
+        guard let gesture, ScrollWheelSupport.isMouseWheel(traits,
+                                                            secondsSinceLastGesturePhase: gesture.secondsSincePhase)
         else { return Unmanaged.passUnretained(event) }
 
         let defaults = UtilityPreferences.standard
@@ -242,14 +223,15 @@ final class ScrollInverter: ObservableObject {
         // Control-wheel is native zoom. Only the explicit Control-to-horizontal
         // shortcut turns it into scrolling; a direction exception or one of
         // our own windows leaves it as zoom too.
+        let targetsOwnWindow = directionApplies && direction.horizontalModifier != nil
+            && ScrollWheelTarget.shared.contains(event.location)
         let controlRedirects = directionApplies
             && direction.horizontalModifier == .control
             && event.flags.intersection([.maskShift, .maskAlternate, .maskControl, .maskCommand]) == .maskControl
             && ScrollWheelSupport.isVerticalOnly(event)
-            && !ScrollWheelTarget.shared.contains(event.location)
+            && !targetsOwnWindow
         let nativeZoom = event.flags.contains(.maskControl) && !controlRedirects
-        let generation = linearCarry.generation
-        if let linesPerNotch = nativeZoom ? nil : ScrollWheelSupport.linearLinesPerNotch(
+        let linesPerNotch = nativeZoom ? nil : ScrollWheelSupport.linearLinesPerNotch(
             defaults: defaults,
             isAvailable: AppFeature.linearScroll.isAvailable,
             isExcepted: {
@@ -257,7 +239,20 @@ final class ScrollInverter: ObservableObject {
                     .linearScroll,
                     at: event.location,
                     sourceProcessID: sourceProcessID)
-            }) {
+            })
+        return tapStateLock.withLock {
+            guard tap === registration else { return Unmanaged.passUnretained(event) }
+            return adjust(event, traits: traits, linesPerNotch: linesPerNotch,
+                          generation: gesture.carryGeneration, direction: direction,
+                          directionApplies: directionApplies, targetsOwnWindow: targetsOwnWindow)
+        }
+    }
+
+    /// Commit the carry and event edits while this registration still owns the tap.
+    private func adjust(_ event: CGEvent, traits: ScrollWheelEventTraits, linesPerNotch: Int?,
+                        generation: UInt64, direction: ScrollDirectionPreferences,
+                        directionApplies: Bool, targetsOwnWindow: Bool) -> Unmanaged<CGEvent>? {
+        if let linesPerNotch {
             // Capture both axes before any set: writing a line delta makes the
             // system rederive its point and fixed-point fields.
             let rawVertical = ScrollWheelAxisDelta(
@@ -303,7 +298,7 @@ final class ScrollInverter: ObservableObject {
                 invertVertical: direction.invertVertical,
                 invertHorizontal: direction.invertHorizontal,
                 horizontalModifier: direction.horizontalModifier,
-                targetsOwnWindow: ScrollWheelTarget.shared.contains(event.location)
+                targetsOwnWindow: targetsOwnWindow
             )
         }
         return Unmanaged.passUnretained(event)

@@ -18,24 +18,74 @@ import Foundation
 /// served here answers as soon as the event arrives, whatever the rest of the
 /// app is doing.
 enum PointerTapRunLoop {
-    /// Serves `source` on the pointer thread. The tap callback runs there, so
-    /// everything it touches has to be safe away from the main thread.
-    static func add(_ source: CFRunLoopSource) {
-        CFRunLoopAddSource(runLoop, source, .commonModes)
+    /// The callback belongs to one port. Core Graphics holds an unretained
+    /// context, so the queued removal retains it until invalidation.
+    final class Registration {
+        typealias Callback = (Registration, CGEventType, CGEvent) -> Unmanaged<CGEvent>?
+        private let callback: Callback
+        private let lock = NSLock()
+        private var retired = false
+        private var attached = false
+        private var port: CFMachPort?
+        private var source: CFRunLoopSource?
+
+        init?(at location: CGEventTapLocation, place: CGEventTapPlacement,
+              events: CGEventMask, callback: @escaping Callback) {
+            self.callback = callback
+            guard let port = CGEvent.tapCreate(
+                tap: location, place: place, options: .defaultTap, eventsOfInterest: events,
+                callback: { _, type, event, info in
+                    guard let info else { return Unmanaged.passUnretained(event) }
+                    let registration = Unmanaged<Registration>.fromOpaque(info).takeUnretainedValue()
+                    return registration.callback(registration, type, event)
+                },
+                userInfo: Unmanaged.passUnretained(self).toOpaque()
+            ) else { return nil }
+            CGEvent.tapEnable(tap: port, enable: false)
+            guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) else {
+                CFMachPortInvalidate(port)
+                return nil
+            }
+            self.port = port
+            self.source = source
+        }
+
+        func attach() {
+            PointerTapRunLoop.enqueue { [self] in
+                lock.withLock {
+                    guard !retired, let port, let source else { return }
+                    CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+                    attached = true
+                    CGEvent.tapEnable(tap: port, enable: true)
+                }
+            }
+        }
+
+        func reenable() {
+            lock.withLock {
+                guard attached, !retired, let port else { return }
+                CGEvent.tapEnable(tap: port, enable: true)
+            }
+        }
+
+        /// Detach on the pointer thread, after its current callback returns.
+        /// A subsequent attachment is queued after this cleanup.
+        func retire(then cleanup: (() -> Void)? = nil) {
+            lock.withLock {
+                retired = true
+                if let port { CGEvent.tapEnable(tap: port, enable: false) }
+            }
+            PointerTapRunLoop.enqueue { [self] in
+                if let source { CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .commonModes) }
+                if let port { CFMachPortInvalidate(port) }
+                cleanup?()
+            }
+        }
     }
 
-    /// Gives the source and its port back on the thread that owns them, once
-    /// the callback that may be running there has returned.
-    ///
-    /// Never waits for that thread or a callback still in flight. The port is
-    /// only invalidated after the tap has been switched off, so nothing arrives
-    /// once the block has run.
-    static func remove(_ source: CFRunLoopSource, invalidating port: CFMachPort?) {
+    private static func enqueue(_ work: @escaping () -> Void) {
         CFRunLoopPerformBlock(runLoop, CFRunLoopMode.commonModes.rawValue) {
-            CFRunLoopRemoveSource(CFRunLoopGetCurrent(), source, .commonModes)
-            if let port {
-                CFMachPortInvalidate(port)
-            }
+            work()
         }
         CFRunLoopWakeUp(runLoop)
     }
