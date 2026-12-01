@@ -17,7 +17,7 @@ import UniformTypeIdentifiers
 /// No permissions required: the shortcut is a Carbon hot key, and the shake
 /// detector is a passive global mouse monitor.
 final class ShelfService: ObservableObject {
-    private static let imageEditGate = ClipboardPresentationGate()
+    private static let availabilitySession = ClipboardPresentationGate()
 
     private static var isEnabled: Bool {
         AppFeature.shelf.isAvailable && UtilityPreferences.standard.bool(forKey: DefaultsKey.shelfEnabled)
@@ -29,6 +29,11 @@ final class ShelfService: ObservableObject {
         return service
     }()
     static var existing: ShelfService? { initializedInstance }
+
+    static func syncRuntime() {
+        if isEnabled { shared.syncWithPreferences() }
+        else { existing?.syncWithPreferences() }
+    }
 
     struct Item: Identifiable, Equatable {
         let id: UUID
@@ -254,7 +259,8 @@ final class ShelfService: ObservableObject {
     private var edgePeekEndWork: DispatchWorkItem?
     private var promiseTransfers: [UUID: (target: UUID?, transfer: ShelfFilePromiseTransfer, additions: [Item])] = [:]
 
-    private let tempDir: URL = {
+    private var tempDir: URL { Self.temporaryStore }
+    private static let temporaryStore: URL = {
         let id = Bundle.main.bundleIdentifier ?? "com.vorssaint.utils"
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("AnchorShelf", isDirectory: true)
@@ -284,14 +290,18 @@ final class ShelfService: ObservableObject {
     /// A partially readable or unreadable store may still own payload files
     /// represented by entries this build cannot decode.
     private var restoreStorageWritable = true
-    /// Gates persistence until the restore has landed, so an early mutation
-    /// cannot overwrite the saved shelf with a partial list.
+    /// Admission waits for restore so new drops cannot displace saved items.
     private var restoreCompleted = false
+    private var restoreSession: ShelfRestoreSession?
+    private var thumbnailSession: UUID?
+
+    private var canModifyItems: Bool {
+        Self.isEnabled && restoreCompleted && restoreStorageWritable && !terminationFlushStarted
+    }
 
     private init() {
         automaticExclusions = Defaults.sanitizedBundleIdentifierList(
             UtilityPreferences.standard.stringArray(forKey: DefaultsKey.shelfAutomaticExclusions) ?? [])
-        restoreItems()
     }
 
     var isVisible: Bool { panel?.isVisible == true }
@@ -346,12 +356,15 @@ final class ShelfService: ObservableObject {
     // MARK: - Lifecycle
 
     func syncWithPreferences() {
+        guard !terminationFlushStarted else { return }
         UtilityWorkspace.shared.prepareOwnership()
         let enabled = Self.isEnabled
-        Self.imageEditGate.update(available: enabled)
+        Self.availabilitySession.update(available: enabled)
         reloadAutomaticExclusions()
         if NotchSupport.routesShelf() { hide(); hideDocked(); retractEdgePeek() }
         if enabled {
+            restoreItemsIfNeeded()
+            resumeContentThumbnails()
             syncHotkey()
             syncDragMonitor()
         } else {
@@ -366,11 +379,11 @@ final class ShelfService: ObservableObject {
     }
 
     func editImage(startingAt item: Item) {
-        guard let ticket = Self.imageEditGate.capture(currentlyAvailable: Self.isEnabled),
+        guard let ticket = Self.availabilitySession.capture(currentlyAvailable: Self.isEnabled),
               let url = ShelfInteractionSupport.editableImage(in: fileURLsForActions(startingAt: item))
         else { return }
         ScreenshotService.editImage(at: url, whileSourceIsCurrent: {
-            Self.imageEditGate.accepts(ticket, currentlyAvailable: Self.isEnabled)
+            Self.availabilitySession.accepts(ticket, currentlyAvailable: Self.isEnabled)
         })
     }
 
@@ -1112,6 +1125,18 @@ final class ShelfService: ObservableObject {
     // MARK: - Items
 
     func removeItem(_ id: UUID) {
+        guard canModifyItems else { return }
+        discardItem(id)
+    }
+
+    /// An already accepted capture may discard its own shelf item during
+    /// teardown, even when new Shelf edits are disabled.
+    func discardGeneratedItem(_ id: UUID) {
+        guard restoreCompleted, restoreStorageWritable, !terminationFlushStarted else { return }
+        discardItem(id)
+    }
+
+    private func discardItem(_ id: UUID) {
         var removed: [Item] = []
         removeItems(Set([id]), from: &items, removed: &removed)
         cleanSelectionState()
@@ -1128,6 +1153,7 @@ final class ShelfService: ObservableObject {
     /// Removes several items at once — used after a successful drag-out so the
     /// tiles you dropped elsewhere leave the shelf.
     func removeItems(_ ids: [UUID]) {
+        guard canModifyItems else { return }
         let set = Set(ids)
         var removed: [Item] = []
         removeItems(set, from: &items, removed: &removed)
@@ -1141,6 +1167,7 @@ final class ShelfService: ObservableObject {
     /// keeps its pinned entries. The tile's own remove button still takes a
     /// pinned item away.
     func clear() {
+        guard canModifyItems else { return }
         shortcutSelectionRequests.invalidate()
         cancelPendingPromiseDeliveries()
         let protected = protectedIDs
@@ -1161,7 +1188,7 @@ final class ShelfService: ObservableObject {
     }
 
     func toggleItemPin(_ id: UUID) {
-        guard item(withID: id) != nil else { return }
+        guard canModifyItems, item(withID: id) != nil else { return }
         if pinnedIDs.contains(id) { pinnedIDs.remove(id) } else { pinnedIDs.insert(id) }
         noteInteraction()
     }
@@ -1457,6 +1484,7 @@ final class ShelfService: ObservableObject {
     }
 
     func mergePasteboard(_ pasteboard: NSPasteboard, into targetID: UUID) -> Bool {
+        guard canModifyItems else { return false }
         if !activeInternalDragIDs.isEmpty {
             return mergeInternalDrag(into: targetID)
         }
@@ -1482,12 +1510,12 @@ final class ShelfService: ObservableObject {
     }
 
     func canAcceptPasteboard(_ pasteboard: NSPasteboard) -> Bool {
-        AppFeature.shelf.isAvailable
-            && UtilityPreferences.standard.bool(forKey: DefaultsKey.shelfEnabled)
-            && pasteboardCanCreateItem(pasteboard)
+        canModifyItems && pasteboardCanCreateItem(pasteboard)
     }
 
     func accept(pasteboard: NSPasteboard) -> Bool {
+        restoreItemsIfNeeded()
+        guard canModifyItems else { return false }
         let additions = items(from: pasteboard)
         guard !additions.isEmpty else { return false }
         return append(additions.count == 1 ? additions[0] : batchItem(children: additions))
@@ -1497,8 +1525,8 @@ final class ShelfService: ObservableObject {
     /// Native destinations call this synchronously from performDragOperation,
     /// while the sender can still fulfill legacy file promises.
     func acceptDrop(pasteboard: NSPasteboard) -> Bool {
-        guard AppFeature.shelf.isAvailable,
-              UtilityPreferences.standard.bool(forKey: DefaultsKey.shelfEnabled) else { return false }
+        restoreItemsIfNeeded()
+        guard canModifyItems else { return false }
         let receivers = filePromiseReceivers(from: pasteboard)
         return receivers.isEmpty
             ? accept(pasteboard: pasteboard)
@@ -1512,8 +1540,7 @@ final class ShelfService: ObservableObject {
     }
 
     func merge(draggingInfo: NSDraggingInfo, into targetID: UUID) -> Bool {
-        guard AppFeature.shelf.isAvailable,
-              UtilityPreferences.standard.bool(forKey: DefaultsKey.shelfEnabled) else { return false }
+        guard canModifyItems else { return false }
         let pasteboard = draggingInfo.draggingPasteboard
         let receivers = filePromiseReceivers(from: pasteboard)
         let accepted = receivers.isEmpty
@@ -1544,7 +1571,8 @@ final class ShelfService: ObservableObject {
         // Each receiver promises at least one file. Some legacy receivers
         // promise more, so the actual count is checked again before adding.
         let available = ShelfPersistenceSupport.maxLeaves - itemCount - additions.reduce(0) { $0 + $1.leafCount }
-        guard !receivers.isEmpty, receivers.count <= available,
+        guard let ticket = Self.availabilitySession.capture(currentlyAvailable: canModifyItems),
+              !receivers.isEmpty, receivers.count <= available,
               targetID.map({ item(withID: $0) != nil }) ?? true else {
             discardOwnedPayloads(in: additions)
             return false
@@ -1553,13 +1581,15 @@ final class ShelfService: ObservableObject {
         let id = UUID()
         guard let transfer = ShelfFilePromiseTransfer(temporaryDirectory: tempDir,
                                                       storeDirectory: store, maximumFiles: available,
+                                                      whileAllowed: {
+            Self.availabilitySession.accepts(ticket, currentlyAvailable: Self.isEnabled)
+        },
                                                       completion: { [weak self] result in
             guard let self, self.promiseTransfers.removeValue(forKey: id) != nil else {
                 ShelfFilePromiseTransfer.discard(result.urls, in: store)
                 return
             }
-            guard AppFeature.shelf.isAvailable,
-                  UtilityPreferences.standard.bool(forKey: DefaultsKey.shelfEnabled) else {
+            guard Self.availabilitySession.accepts(ticket, currentlyAvailable: self.canModifyItems) else {
                 ShelfFilePromiseTransfer.discard(result.urls, in: store)
                 self.discardOwnedPayloads(in: additions)
                 return
@@ -1666,8 +1696,8 @@ final class ShelfService: ObservableObject {
     /// decoded off the main thread. Answers the item's id, so the feature
     /// can take it back, as a discarded capture does.
     func shelveGeneratedFile(_ data: Data, named name: String) -> UUID? {
-        guard AppFeature.shelf.isAvailable,
-              UtilityPreferences.standard.bool(forKey: DefaultsKey.shelfEnabled),
+        restoreItemsIfNeeded()
+        guard canModifyItems,
               ShelfPersistenceSupport.canAdd(existingLeaves: itemCount, newLeaves: 1) else { return nil }
         let store = Self.storeDirectory ?? tempDir
         guard let url = ShelfPersistenceSupport.writeGeneratedFile(data, named: name, in: store) else {
@@ -1738,6 +1768,14 @@ final class ShelfService: ObservableObject {
     /// append anything until its slowest provider resolves, so a decode
     /// started at build time can finish while its own item is still nowhere
     /// to be found and have nothing to patch.
+    private func resumeContentThumbnails() {
+        guard restoreCompleted,
+              let ticket = Self.availabilitySession.capture(currentlyAvailable: Self.isEnabled),
+              thumbnailSession != ticket else { return }
+        thumbnailSession = ticket
+        startContentThumbnails(for: items)
+    }
+
     private func startContentThumbnails(for newItems: [Item]) {
         for item in newItems {
             switch item.payload {
@@ -1778,14 +1816,18 @@ final class ShelfService: ObservableObject {
     /// lands. The item is already shelved wearing its fallback icon, so
     /// nothing waits on the decode.
     private func patchContentThumbnail(for url: URL, id: UUID, kind: ContentThumbnailKind) {
+        guard let ticket = Self.availabilitySession.capture(currentlyAvailable: Self.isEnabled) else { return }
         Task { @MainActor [weak self] in
+            guard Self.availabilitySession.accepts(ticket, currentlyAvailable: Self.isEnabled) else { return }
             let size = Self.contentThumbnailPointSize
             let decoded: NSImage?
             switch kind {
             case .image: decoded = await ImageThumbnailer.thumbnail(for: url, pointSize: size)
             case .video: decoded = await VideoThumbnailer.thumbnail(for: url, pointSize: size)
             }
-            guard let decoded, let self, let current = self.item(withID: id) else { return }
+            guard Self.availabilitySession.accepts(ticket, currentlyAvailable: Self.isEnabled),
+                  let decoded, let self, let current = self.item(withID: id),
+                  case let .file(currentURL) = current.payload, currentURL == url else { return }
             self.replaceItem(Item(id: current.id, payload: current.payload,
                                   title: current.title, icon: decoded,
                                   isImage: current.isImage, hasContentThumbnail: true,
@@ -1845,7 +1887,7 @@ final class ShelfService: ObservableObject {
 
     @discardableResult
     private func append(_ item: Item) -> Bool {
-        guard ShelfPersistenceSupport.canAdd(existingLeaves: itemCount,
+        guard canModifyItems, ShelfPersistenceSupport.canAdd(existingLeaves: itemCount,
                                              newLeaves: item.leafCount) else {
             discardOwnedPayloads(in: [item])
             return false
@@ -2244,26 +2286,32 @@ final class ShelfService: ObservableObject {
         return ids
     }
 
-    private func cleanTemporaryFiles(keeping keptPaths: Set<String>, writtenBefore cutoff: Date) {
+    private func cleanTemporaryFiles(keeping keptPaths: Set<String>, writtenBefore cutoff: Date,
+                                     whileAllowed: () -> Bool) {
+        guard whileAllowed() else { return }
         let fm = FileManager.default
         guard let entries = try? fm.contentsOfDirectory(at: tempDir,
                                                         includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
         for url in entries where isShelfOwnedFile(url)
             && !ShelfPersistenceSupport.containsKeptFile(under: url.path, keptPaths: keptPaths) {
+            guard whileAllowed() else { return }
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
                 .contentModificationDate ?? .distantPast
             if modified < cutoff { try? fm.removeItem(at: url) }
         }
     }
 
-    private func cleanLegacyTemporaryFiles() {
+    private func cleanLegacyTemporaryFiles(keeping keptPaths: Set<String>, whileAllowed: () -> Bool) {
+        guard whileAllowed() else { return }
         let legacyDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("AnchorShelf", isDirectory: true)
         guard legacyDir != tempDir,
               let entries = try? FileManager.default.contentsOfDirectory(at: legacyDir,
                                                                          includingPropertiesForKeys: nil)
         else { return }
-        for url in entries where url.pathExtension.lowercased() == "png" {
+        for url in entries where url.pathExtension.lowercased() == "png"
+            && !ShelfPersistenceSupport.containsKeptFile(under: url.path, keptPaths: keptPaths) {
+            guard whileAllowed() else { return }
             try? FileManager.default.removeItem(at: url)
         }
     }
@@ -2285,9 +2333,9 @@ final class ShelfService: ObservableObject {
     /// until the restore lands so an early mutation cannot overwrite the saved
     /// shelf with a partial list.
     private func schedulePersist() {
-        guard !terminationFlushStarted else { return }
+        guard restoreCompleted, restoreStorageWritable, !terminationFlushStarted else { return }
         persistenceRevision &+= 1
-        guard restoreCompleted, restoreStorageWritable, !persistScheduled else { return }
+        guard !persistScheduled else { return }
         persistScheduled = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -2318,39 +2366,33 @@ final class ShelfService: ObservableObject {
     func flushForTermination() {
         dispatchPrecondition(condition: .onQueue(.main))
         terminationFlushStarted = true
+        restoreSession?.retire()
+        // A cold, disabled shelf has no pending edits or restore session.
+        if !restoreCompleted, persistenceRevision == 0 { return }
         cancelPendingPromiseDeliveries()
         Self.persistQueue.sync {}
-        guard persistenceRevision != persistedRevision else { return }
-
-        let preferences = UtilityPreferences.standard
-        let currentData = preferences.data(forKey: DefaultsKey.shelfItems)
-        guard restoreStorageWritable else { return }
-
-        let pinned = pinnedIDs
-        let live = items.map { Self.persistedItem(from: $0, pinnedIDs: pinned) }
-        // The helper keeps unreadable and partial stores intact when restore
-        // has not completed, without invoking AppKit or touching user files.
-        guard let data = ShelfPersistenceSupport.terminationData(
-            existingData: currentData, liveItems: live, restoreCompleted: restoreCompleted
-        ) else { return }
-        preferences.set(data, forKey: DefaultsKey.shelfItems)
-        persistedRevision = persistenceRevision
+        guard restoreCompleted, restoreStorageWritable, persistenceRevision != persistedRevision else { return }
+        persistItems()
+        Self.persistQueue.sync {}
     }
 
-    /// Restores the saved shelf off the main thread (file checks and image
-    /// thumbnails touch the disk, and this runs at launch), merges it with
-    /// anything added in the meantime, then sweeps payload files that lost
-    /// their item (crash between write and save, or dropped at sanitizing).
-    /// A blob this build cannot read whole — one that will not decode at all,
-    /// and one that decoded with entries dropped — skips both the save-back
-    /// and the sweep: it is a store this build cannot read, not a shelf the
-    /// user emptied, and the entries it dropped still own payload files that
-    /// the blob it kept still points at.
-    private func restoreItems() {
+    /// Loads saved entries on the first enabled use. Turning Shelf off
+    /// invalidates queued reads and prevents old results from being applied.
+    private func restoreItemsIfNeeded() {
+        guard Self.isEnabled, !terminationFlushStarted, !restoreCompleted else { return }
+        let session = restoreSession ?? ShelfRestoreSession(
+            defaults: UtilityPreferences.standard,
+            keys: [AppFeature.shelf.availabilityKey, DefaultsKey.shelfEnabled]
+        ) { [weak self] enabled in
+            if !enabled { Self.availabilitySession.update(available: false) }
+            DispatchQueue.main.async { [weak self] in self?.syncWithPreferences() }
+        }
+        restoreSession = session
+        guard let ticket = session.begin() else { return }
         let sweepCutoff = Date()
-        let data = UtilityPreferences.standard.data(forKey: DefaultsKey.shelfItems)
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard let self else { return }
+            guard session.accepts(ticket), let self else { return }
+            let data = UtilityPreferences.standard.data(forKey: DefaultsKey.shelfItems)
             // The disk work (decode, existence checks, unmounted-volume
             // handling) belongs off the main thread. Turning each entry into an
             // Item does not: it builds the icon with AppKit drawing,
@@ -2358,9 +2400,11 @@ final class ShelfService: ObservableObject {
             // thread, so that step waits for the hop below.
             var sanitized: [ShelfPersistedItem] = []
             let store = ShelfPersistenceSupport.load(data)
+            guard session.accepts(ticket) else { return }
             switch store {
             case let .items(decoded), let .partial(decoded):
                 sanitized = ShelfPersistenceSupport.sanitized(decoded, fileExists: { path in
+                    guard session.accepts(ticket) else { return false }
                     if FileManager.default.fileExists(atPath: path) { return true }
                     // A file on an unmounted volume is not gone: the app can
                     // launch at login before an external or network drive
@@ -2370,50 +2414,33 @@ final class ShelfService: ObservableObject {
                         return !FileManager.default.fileExists(atPath: volumeRoot)
                     }
                     return false
-                }, resolveBookmark: Self.resolvedBookmarkPath)
+                }, resolveBookmark: { bookmark in
+                    session.accepts(ticket) ? Self.resolvedBookmarkPath(bookmark) : nil
+                })
             case .unreadable:
                 break
             }
             DispatchQueue.main.async {
-                guard !self.terminationFlushStarted else { return }
+                guard !self.terminationFlushStarted, session.accepts(ticket) else { return }
                 let restored = sanitized.compactMap { self.restoredItem(from: $0) }
-                let liveItemCount = self.itemCount
-                self.restoreCompleted = true
-                if case .items = store {
-                    self.restoreStorageWritable = true
-                } else {
-                    self.restoreStorageWritable = false
-                }
+                guard session.accepts(ticket) else { return }
+                self.restoreStorageWritable = ShelfPersistenceSupport.canRewrite(store)
                 if !restored.isEmpty {
-                    var remaining = max(0, ShelfPersistenceSupport.maxLeaves - self.itemCount)
-                    let keptRestored = restored.filter { item in
-                        guard item.leafCount <= remaining else { return false }
-                        remaining -= item.leafCount
-                        return true
-                    }
-                    self.items = keptRestored + self.items
-                    let restoredPins = Self.pinnedIDs(in: sanitized)
-                        .intersection(self.allIDs(in: keptRestored))
-                    if !restoredPins.isEmpty { self.pinnedIDs.formUnion(restoredPins) }
-                    self.startContentThumbnails(for: keptRestored)
+                    self.items = restored
+                    self.pinnedIDs = Self.pinnedIDs(in: sanitized)
                 }
-                // A store this build could not read whole is not an empty
-                // shelf, and it is not the shelf either. Saving over it and
-                // sweeping the payload files it still references would turn
-                // entries this build cannot read into permanent loss — the
-                // dropped entry's file is still there and still referenced,
-                // unlike a `sanitized` drop, whose file is gone by definition.
-                // Both wait for a launch that can read the store again.
-                guard case .items = store else { return }
-                if ShelfPersistenceSupport.needsPersistAfterRestore(
-                    restoredIsEmpty: restored.isEmpty,
-                    liveItemCount: liveItemCount) {
-                    self.schedulePersist()
-                }
-                let keptPaths = Set(self.items.flatMap { self.ownedPayloadURLs(in: $0) }
-                    .map(\.standardizedFileURL.path))
+                self.restoreCompleted = true
+                self.resumeContentThumbnails()
+                // Only persist or sweep a complete, supported store. Keep
+                // entries this build could not show and their files intact.
+                guard self.restoreStorageWritable else { return }
+                let snapshot = restored.map { Self.persistedItem(from: $0, pinnedIDs: self.pinnedIDs) }
+                if case let .items(saved) = store, saved != snapshot { self.schedulePersist() }
+                let keptPaths = self.shelvedFilePaths
                 DispatchQueue.global(qos: .utility).async {
-                    self.sweepOwnedFiles(keeping: keptPaths, writtenBefore: sweepCutoff)
+                    self.sweepOwnedFiles(keeping: keptPaths, writtenBefore: sweepCutoff) {
+                        session.accepts(ticket)
+                    }
                 }
             }
         }
@@ -2477,12 +2504,15 @@ final class ShelfService: ObservableObject {
     /// written before the reference snapshot are touched: the sweep runs on a
     /// background queue, and a payload pasted between the snapshot and the
     /// enumeration must not be deleted out from under its fresh item.
-    private func sweepOwnedFiles(keeping keptPaths: Set<String>, writtenBefore cutoff: Date) {
+    private func sweepOwnedFiles(keeping keptPaths: Set<String>, writtenBefore cutoff: Date,
+                                 whileAllowed: () -> Bool) {
+        guard whileAllowed() else { return }
         let fm = FileManager.default
         if let store = Self.storeDirectory,
            let entries = try? fm.contentsOfDirectory(at: store,
                                                      includingPropertiesForKeys: [.contentModificationDateKey]) {
             for url in entries where !ShelfPersistenceSupport.containsKeptFile(under: url.path, keptPaths: keptPaths) {
+                guard whileAllowed() else { return }
                 let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
                     .contentModificationDate ?? .distantPast
                 if modified < cutoff {
@@ -2490,13 +2520,15 @@ final class ShelfService: ObservableObject {
                 }
             }
         }
-        cleanTemporaryFiles(keeping: keptPaths, writtenBefore: cutoff)
-        cleanLegacyTemporaryFiles()
+        cleanTemporaryFiles(keeping: keptPaths, writtenBefore: cutoff, whileAllowed: whileAllowed)
+        cleanLegacyTemporaryFiles(keeping: keptPaths, whileAllowed: whileAllowed)
     }
 
     // MARK: - Panel
 
     func toggle() {
+        guard Self.isEnabled else { return }
+        restoreItemsIfNeeded()
         if NotchService.shared.openShelf(toggle: true) { return }
         isVisible ? hide() : summon()
     }
@@ -2571,8 +2603,8 @@ final class ShelfService: ObservableObject {
     /// docked option on; the docked shelf just steps aside while this panel is
     /// up and comes back when it closes.
     func summon() {
-        guard AppFeature.shelf.isAvailable,
-              UtilityPreferences.standard.bool(forKey: DefaultsKey.shelfEnabled) else { return }
+        guard Self.isEnabled else { return }
+        restoreItemsIfNeeded()
         if NotchService.shared.openShelf() { return }
         let panel = ensurePanel()
         cancelAutoHide()

@@ -643,7 +643,7 @@ final class FeatureRuntime: ObservableObject {
         .finderCutPaste: { FinderCutPaste.shared.syncWithPreferences() },
         .finderRename: { FinderRenameService.shared.syncWithPreferences() },
         .shelf: {
-            ShelfService.shared.syncWithPreferences()
+            ShelfService.syncRuntime()
             NotchFileToolsService.shared.syncWithPreferences()
         },
         .urlCleaner: { URLCleanerService.shared.syncWithPreferences() },

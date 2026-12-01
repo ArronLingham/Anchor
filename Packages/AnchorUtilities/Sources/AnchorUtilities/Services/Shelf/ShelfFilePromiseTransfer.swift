@@ -26,9 +26,11 @@ final class ShelfFilePromiseTransfer {
     private var receivedCount = 0
     private var failed = false
     private var copies: [(receiver: Int, url: URL)] = []
+    private let whileAllowed: () -> Bool
     private let completion: (Result) -> Void
 
     init?(temporaryDirectory: URL, storeDirectory: URL, maximumFiles: Int = Int.max,
+          whileAllowed: @escaping () -> Bool = { true },
           completion: @escaping (Result) -> Void) {
         let incoming = temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         guard PrivateFileStore.createDirectory(at: incoming, container: temporaryDirectory),
@@ -39,6 +41,7 @@ final class ShelfFilePromiseTransfer {
         self.incomingDirectory = incoming
         self.storeDirectory = storeDirectory
         self.maximumFiles = maximumFiles
+        self.whileAllowed = whileAllowed
         self.completion = completion
         queue.name = "com.vorssaint.utils.shelf-file-promises"
         queue.qualityOfService = .utility
@@ -55,7 +58,7 @@ final class ShelfFilePromiseTransfer {
             receiver.receivePromisedFiles(atDestination: incomingDirectory,
                                           options: [:], operationQueue: queue) { [self] url, error in
                 var copy: URL?
-                if error == nil, isActive {
+                if error == nil, isActive, whileAllowed() {
                     copy = try? copyReceivedFile(url)
                 }
                 record(copy, receiver: index, failed: error != nil || copy == nil)

@@ -751,6 +751,63 @@ enum ShelfStoreLoad: Equatable {
     case unreadable
 }
 
+/// Owns one Shelf restore across its background read and main-thread delivery.
+/// Observe each off event before any deferred preference reconciliation.
+final class ShelfRestoreSession {
+    private let defaults: UserDefaults
+    private let keys: [String]
+    private let onChange: (Bool) -> Void
+    private let lock = NSLock()
+    private var wasEnabled: Bool
+    private var current: UUID?
+    private var observer: NSObjectProtocol?
+
+    init(defaults: UserDefaults, keys: [String], onChange: @escaping (Bool) -> Void = { _ in }) {
+        self.defaults = defaults
+        self.keys = keys
+        self.onChange = onChange
+        self.wasEnabled = keys.allSatisfy { defaults.bool(forKey: $0) }
+        // The availability key contains a dot. Observing it as a KVO key
+        // path does not deliver its changes; local defaults notifications do.
+        observer = NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification, object: defaults, queue: nil
+        ) { [weak self] _ in self?.preferencesChanged() }
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    func begin() -> UUID? {
+        guard keys.allSatisfy({ defaults.bool(forKey: $0) }) else { return nil }
+        return lock.withLock {
+            guard current == nil else { return nil }
+            let ticket = UUID()
+            current = ticket
+            return ticket
+        }
+    }
+
+    func accepts(_ ticket: UUID) -> Bool {
+        keys.allSatisfy { defaults.bool(forKey: $0) } && lock.withLock { current == ticket }
+    }
+
+    func retire() {
+        lock.withLock { current = nil }
+    }
+
+    private func preferencesChanged() {
+        let enabled = keys.allSatisfy { defaults.bool(forKey: $0) }
+        let changed = lock.withLock {
+            guard enabled != wasEnabled else { return false }
+            wasEnabled = enabled
+            if !enabled { current = nil }
+            return true
+        }
+        if changed { onChange(enabled) }
+    }
+}
+
 enum ShelfPersistenceSupport {
     /// Ceilings so a stale or hand-edited blob cannot balloon startup: the
     /// shelf is a hand-curated surface, not an archive.
@@ -758,22 +815,24 @@ enum ShelfPersistenceSupport {
     static let maxTextLength = 200_000
     static let maxDepth = 4
 
-    /// Builds the termination snapshot without constructing AppKit Items.
-    /// While restore is pending, preserve the complete stored list and put
-    /// accepted live items first; a partial or unreadable blob is never rewritten.
-    static func terminationData(existingData: Data?, liveItems: [ShelfPersistedItem],
-                                restoreCompleted: Bool) -> Data? {
-        let items: [ShelfPersistedItem]
-        if restoreCompleted {
-            items = liveItems
-        } else {
-            guard case let .items(existing) = load(existingData) else { return nil }
-            let liveIDs = Set(liveItems.map(\.id))
-            // Accepted live items have the same precedence as restore's
-            // in-memory merge, which reserves capacity for them first.
-            items = liveItems + existing.filter { !liveIDs.contains($0.id) }
+    /// The reader can show a bounded subset of a newer or oversized store.
+    /// Writing that subset back would permanently drop the hidden records.
+    static func canRewrite(_ store: ShelfStoreLoad) -> Bool {
+        guard case let .items(items) = store else { return false }
+        var leaves = 0
+        func fits(_ items: [ShelfPersistedItem], depth: Int) -> Bool {
+            guard depth < maxDepth else { return items.isEmpty }
+            for item in items {
+                if let children = item.children {
+                    guard fits(children, depth: depth + 1) else { return false }
+                } else {
+                    leaves += 1
+                    guard leaves <= maxLeaves else { return false }
+                }
+            }
+            return true
         }
-        return try? JSONEncoder().encode(items)
+        return fits(items, depth: 0)
     }
 
     /// The only way into the saved shelf. Callers get a case they have to
@@ -848,10 +907,6 @@ enum ShelfPersistenceSupport {
     static func discardablePayloadPaths(candidatePaths: [String],
                                         referencedPaths: Set<String>) -> Set<String> {
         Set(candidatePaths).subtracting(referencedPaths)
-    }
-
-    static func needsPersistAfterRestore(restoredIsEmpty: Bool, liveItemCount: Int) -> Bool {
-        restoredIsEmpty || liveItemCount > 0
     }
 
     /// Drops entries that can no longer be honored (missing files, empty text,

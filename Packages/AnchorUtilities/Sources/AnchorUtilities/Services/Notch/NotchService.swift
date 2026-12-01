@@ -1112,7 +1112,7 @@ final class NotchService: ObservableObject {
         if signature != settingsSignature {
             settingsSignature = signature
             bindEvents()
-            if AppFeature.shelf.isAvailable { ShelfService.shared.syncWithPreferences() }
+            ShelfService.syncRuntime()
         }
         if !NotchSupport.routes(.capture), captureContent != nil {
             let fallback = captureFallback
@@ -1177,7 +1177,7 @@ final class NotchService: ObservableObject {
         session = NotchSessionState()
         if AppFeature.mixer.isAvailable { PreciseVolumeRollerService.shared.syncWithPreferences() }
         if AppFeature.brightness.isAvailable { BrightnessService.shared.syncWithPreferences() }
-        if AppFeature.shelf.isAvailable { ShelfService.shared.syncWithPreferences() }
+        ShelfService.syncRuntime()
         fallback?()
     }
 

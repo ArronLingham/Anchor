@@ -705,7 +705,7 @@ final class ScreenshotService: ObservableObject {
         guard let capture else { return }
         autoShelfTasks.removeValue(forKey: capture)?.cancel()
         if let shelved = autoShelvedItem, shelved.capture == capture {
-            ShelfService.shared.removeItem(shelved.item)
+            ShelfService.existing?.discardGeneratedItem(shelved.item)
             autoShelvedItem = nil
         }
     }
