@@ -315,57 +315,58 @@ final class QuickLauncherService: ObservableObject {
     }
 
     func run(_ item: QuickLauncherItem) {
-        guard !isEditing, item.feature.isAvailable else { return }
+        guard !isEditing, AppFeature.quickLauncher.isAvailable, item.feature.isAvailable,
+              FeatureRuntime.shared.canStartProtectedOperation else { return }
         switch item {
         case .keepAwake:
             KeepAwakeManager.shared.toggle()
         case .micMute:
             MicMuteService.shared.toggle()
         case .screenOCR:
-            hide()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            handOff(item) {
                 ScreenTextService.shared.capture()
             }
         case .screenshot:
-            hide()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            handOff(item) {
                 ScreenshotService.shared.capture()
             }
         case .screenRecorder:
-            hide()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            handOff(item) {
                 ScreenRecorderService.shared.toggle()
             }
         case .colorPicker:
-            hide()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            handOff(item) {
                 ColorSamplerService.shared.pick()
             }
         case .cameraPreview:
-            let embedded = CameraPreviewService.shared.showInNotchIfEnabled()
-            hide()
-            if !embedded {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            if CameraPreviewService.shared.showInNotchIfEnabled() {
+                hide()
+            } else {
+                handOff(item) {
                     CameraPreviewService.shared.show()
                 }
             }
         case .scratchpad:
-            hide()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            handOff(item) {
                 ScratchpadService.shared.show()
             }
         case .clipboard:
-            hide()
-            ClipboardHistoryService.schedulePresentation(after: 0.1)
+            guard let request = ClipboardHistoryService.presentationRequest() else { return }
+            handOff(item, after: 0.1, run: request)
         case .cleaning:
             guard let request = CleaningModeManager.activationRequest() else { return }
-            hide()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                request()
-            }
+            handOff(item, after: 0.1, run: request)
         case .windowLayout, .homebrew, .media, .urlCleaner, .uninstaller, .cleaner, .toggles:
             activeUtility = item
         }
+    }
+
+    private func handOff(_ item: QuickLauncherItem, after delay: TimeInterval = 0.15,
+                         run: @escaping () -> Void) {
+        guard let request = FeatureRuntime.shared.deferredAction(from: .quickLauncher, to: item.feature, run: run)
+        else { return }
+        hide()
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: request)
     }
 
     private func clampSelection() {

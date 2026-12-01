@@ -134,12 +134,32 @@ final class FeatureRuntime: ObservableObject {
     private let reserveHostTermination: () -> UtilityWorkspace.HostTerminationReservation
     private var terminationPreauthorized = false
     private var releaseHostTermination: (() -> Void)?
+    private var deferredActionGenerations: [AppFeature: UUID] = [:]
     let systemActions = SystemActionExitGate()
 
     /// Main-thread mutation entry points check this before publishing their
     /// busy state. Exit preflight samples the same state on the main thread.
     var canStartProtectedOperation: Bool {
         releaseHostTermination == nil && !terminationPreauthorized && !SelfUninstall.isUninstalling
+    }
+
+    /// A main-thread action handed between two tools survives ordinary UI
+    /// dismissal, but must belong to the same enabled sessions when run.
+    func deferredAction(from source: AppFeature, to target: AppFeature,
+                        run: @escaping () -> Void) -> (() -> Void)? {
+        let owners: Set<AppFeature> = [source, target]
+        guard owners.allSatisfy(\.isAvailable), let exit = systemActions.capture() else { return nil }
+        let tickets = owners.map { feature in
+            let generation = deferredActionGenerations[feature] ?? UUID()
+            deferredActionGenerations[feature] = generation
+            return (feature, generation)
+        }
+        return { [weak self] in
+            guard let self, self.systemActions.accepts(exit),
+                  tickets.allSatisfy({ $0.0.isAvailable && self.deferredActionGenerations[$0.0] == $0.1 })
+            else { return }
+            run()
+        }
     }
 
     /// Injected bindings keep lifecycle tests independent of input hooks,
@@ -411,6 +431,7 @@ final class FeatureRuntime: ObservableObject {
                 feature.enableOnFirstInstall(in: UtilityPreferences.standard, savedValues: savedValues)
             }
             UtilityPreferences.standard.set(available, forKey: feature.availabilityKey)
+            if !available { deferredActionGenerations.removeValue(forKey: feature) }
             if available {
                 if serviceBindings[feature] != nil && feature != .quickToggles { loadedThisSession.insert(feature) }
                 offerableThisSession.remove(feature)
@@ -449,6 +470,7 @@ final class FeatureRuntime: ObservableObject {
                 feature.enableOnFirstInstall(in: UtilityPreferences.standard, savedValues: savedValues)
             }
             UtilityPreferences.standard.set(joins, forKey: feature.availabilityKey)
+            if !joins { deferredActionGenerations.removeValue(forKey: feature) }
             if joins {
                 if serviceBindings[feature] != nil && feature != .quickToggles { loadedThisSession.insert(feature) }
                 offerableThisSession.remove(feature)
@@ -540,6 +562,7 @@ final class FeatureRuntime: ObservableObject {
         let changed = appliedAvailability.symmetricDifference(current)
         guard !changed.isEmpty else { return }
         for feature in AppFeature.allCases where changed.contains(feature) {
+            if !feature.isAvailable { deferredActionGenerations.removeValue(forKey: feature) }
             if feature.isAvailable, let reason = CaptureDisablementGuard.sharedCaptureReason(
                 for: feature, sharedCapture: ScreenCaptureService.existing?.hasCommittedCapture == true, enabling: true) {
                 UtilityPreferences.standard.set(false, forKey: feature.availabilityKey)

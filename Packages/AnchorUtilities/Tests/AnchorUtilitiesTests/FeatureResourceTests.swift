@@ -161,6 +161,50 @@ final class FeatureResourceTests: XCTestCase {
         XCTAssertTrue(ports.acceptsAction(try XCTUnwrap(ports.captureActionTicket())))
     }
 
+    func testDeferredLauncherActionBelongsToBothFeatureSessions() throws {
+        _ = UtilityWorkspace.shared
+        let source = AppFeature.quickLauncher
+        let destination = AppFeature.cameraPreview
+        let unrelated = AppFeature.urlCleaner
+        let defaults = UtilityPreferences.standard
+        let keys = [source, destination, unrelated].map(\.availabilityKey)
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) }
+        }
+        for key in keys { defaults.set(true, forKey: key) }
+
+        let runtime = FeatureRuntime(bindings: [:], isOperationActive: { _ in false },
+                                     reserveHostTermination: { .ready(release: {}) })
+        var deliveries = 0
+        func request() throws -> () -> Void {
+            try XCTUnwrap(runtime.deferredAction(from: source, to: destination) { deliveries += 1 })
+        }
+
+        let independent = try request()
+        runtime.setAvailable([unrelated], false, enablingFirstInstalls: false)
+        independent()
+        XCTAssertEqual(deliveries, 1)
+
+        for feature in [source, destination] {
+            let retired = try request()
+            runtime.setAvailable([feature], false, enablingFirstInstalls: false)
+            XCTAssertNil(runtime.deferredAction(from: source, to: destination, run: {}))
+            runtime.setAvailable([feature], true, enablingFirstInstalls: false)
+            retired()
+        }
+        XCTAssertEqual(deliveries, 1)
+
+        let beforeExit = try request()
+        XCTAssertNil(runtime.reserveTermination(for: .restart))
+        runtime.cancelTerminationReservation()
+        beforeExit()
+        XCTAssertEqual(deliveries, 1)
+
+        try request()()
+        XCTAssertEqual(deliveries, 2)
+    }
+
     func testScreenshotImportRejectsQueuedReadsAndDeferredPresentationAfterEitherOwnerRetires() throws {
         for retireSource in [true, false] {
             let source = ClipboardPresentationGate()
