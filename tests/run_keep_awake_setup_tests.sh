@@ -15,7 +15,10 @@ methods = source[start:end].replace("private func", "func")
 status_start = source.index("    func refreshPasswordlessStatus()")
 status_end = source.index("    /// Clearing permissions", status_start)
 status_methods = source[status_start:status_end].replace("private func", "func")
-Path(sys.argv[2]).write_text("import Foundation\nextension SetupFixture {\n" + status_methods + methods + "}\n")
+observer_start = source.index("    private func startObservingPreferences()")
+observer_methods = source[observer_start:status_start].replace("private func", "func")
+Path(sys.argv[2]).write_text("import Combine\nimport Foundation\nextension SetupFixture {\n" +
+                            observer_methods + status_methods + methods + "}\n")
 PY
 swiftc -swift-version 5 "$services/BoundedProcessRunner.swift" "$output/SetupMethods.swift" tests/KeepAwakeSetupTests.swift -o "$output/check"
 "$output/check"

@@ -1,4 +1,9 @@
+import Combine
 import Foundation
+
+enum UtilityPreferences {
+    static let standard = UserDefaults(suiteName: UUID().uuidString)!
+}
 
 enum AppFeature {
     case keepAwake
@@ -45,6 +50,12 @@ final class SetupFixture {
     var isActive = true
     var sessionPausedForScreenLock = false
     var enableCount = 0
+    var defaultsObserver: AnyCancellable?
+    var preferenceObservationID: UUID?
+    var preferenceSyncScheduled = false
+    var preferenceSyncs = 0
+
+    func syncWithPreferences() { preferenceSyncs += 1 }
 
     func markClamshellSetupFailed() {
         clamshellPreferred = false
@@ -125,6 +136,57 @@ final class SetupFixture {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         precondition(fixture.passwordlessClamshell, "Re-enable must accept a fresh status reply")
-        print("Keep Awake setup lifecycle checks passed")
+        await checkPreferenceObserver(fixture)
+        print("Keep Awake setup and preference observer lifecycle checks passed")
     }
+
+    @MainActor private static func checkPreferenceObserver(_ fixture: SetupFixture) async {
+        func announcePreferences() {
+            NotificationCenter.default.post(name: UserDefaults.didChangeNotification,
+                                            object: UtilityPreferences.standard)
+        }
+
+        func nextMainTurn(_ work: @escaping () -> Void = {}) async {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async {
+                    work()
+                    continuation.resume()
+                }
+            }
+        }
+
+        AppFeature.setAvailable(false)
+        fixture.startObservingPreferences()
+        precondition(fixture.defaultsObserver == nil, "Cold off must not attach an observer")
+        announcePreferences()
+        await nextMainTurn()
+        precondition(fixture.preferenceSyncs == 0)
+
+        AppFeature.setAvailable(true)
+        fixture.startObservingPreferences()
+        fixture.startObservingPreferences()
+        announcePreferences()
+        announcePreferences()
+        await nextMainTurn()
+        await nextMainTurn()
+        precondition(fixture.preferenceSyncs == 1, "The enabled observer coalesces a burst")
+
+        announcePreferences()
+        await nextMainTurn {
+            AppFeature.setAvailable(false)
+            fixture.stopObservingPreferences()
+            precondition(fixture.defaultsObserver == nil)
+            AppFeature.setAvailable(true)
+            fixture.startObservingPreferences()
+        }
+        await nextMainTurn()
+        precondition(fixture.preferenceSyncs == 1, "The retired notification cannot use the new observer")
+
+        announcePreferences()
+        await nextMainTurn()
+        await nextMainTurn()
+        precondition(fixture.preferenceSyncs == 2, "The new observer handles live changes")
+        fixture.stopObservingPreferences()
+    }
+
 }

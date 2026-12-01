@@ -108,27 +108,40 @@ final class KeepAwakeManager: ObservableObject {
     /// installed, re-preparing would bounce here forever (and flicker the
     /// caption). One automatic re-acquire per user attempt, then we give up.
     private var clamshellSetupRetried = false
-    /// A reply to a settings change already waiting for the next run loop turn.
+    private var preferenceObservationID: UUID?
     private var preferenceSyncScheduled = false
 
     private init() {
         clamshellPreferred = UtilityPreferences.standard.bool(forKey: DefaultsKey.clamshellPreferred)
         dimScreenOnLidClose = UtilityPreferences.standard.bool(forKey: DefaultsKey.dimScreenOnLidClose)
-        refreshPasswordlessStatus()
-        // Every settings write announces itself, including the ones made from
-        // inside this class, so a burst folds into a single reply on the next
-        // turn of the run loop rather than one full pass per write.
+    }
+
+    private func startObservingPreferences() {
+        guard AppFeature.keepAwake.isAvailable, !isTerminating, defaultsObserver == nil else { return }
+        let observationID = UUID()
+        preferenceObservationID = observationID
+        // Gather a burst of utility settings writes into a single sync.
         defaultsObserver = NotificationCenter.default
-            .publisher(for: UserDefaults.didChangeNotification)
+            .publisher(for: UserDefaults.didChangeNotification, object: UtilityPreferences.standard)
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                guard let self, !self.preferenceSyncScheduled else { return }
+                guard let self, self.preferenceObservationID == observationID,
+                      !self.preferenceSyncScheduled else { return }
                 self.preferenceSyncScheduled = true
                 DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.preferenceObservationID == observationID else { return }
                     self.preferenceSyncScheduled = false
+                    guard AppFeature.keepAwake.isAvailable, !self.isTerminating else { return }
                     self.syncWithPreferences()
                 }
             }
+    }
+
+    private func stopObservingPreferences() {
+        preferenceObservationID = nil
+        preferenceSyncScheduled = false
+        defaultsObserver?.cancel()
+        defaultsObserver = nil
     }
 
     /// Refreshes (in the background) whether the closed-lid sudoers rule is installed.
@@ -218,12 +231,14 @@ final class KeepAwakeManager: ObservableObject {
     /// (saved duration, tint, shortcut setting) stays for its return.
     func syncWithFeatures() {
         guard AppFeature.keepAwake.isAvailable else {
+            stopObservingPreferences()
             retirePasswordlessStatusProbe()
             cancelClamshellSetup()
             stopAutomationMonitoring()
             if isActive { deactivate(reason: .manual) }
             return
         }
+        startObservingPreferences()
         refreshPasswordlessStatus()
         syncWithPreferences()
     }
@@ -327,6 +342,7 @@ final class KeepAwakeManager: ObservableObject {
         let hadSession = isActive
         if reason == .quit {
             isTerminating = true
+            stopObservingPreferences()
             cancelClamshellSetup()
             stopAutomationMonitoring()
         }
