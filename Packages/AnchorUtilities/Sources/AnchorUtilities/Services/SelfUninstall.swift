@@ -9,9 +9,8 @@ import ServiceManagement
 /// Security note: every operation here is scoped to THIS app and nothing else.
 /// The bundle id is a constant identifier (never user input), so the `tccutil`
 /// call cannot be steered elsewhere; the login item and sudoers rule are the
-/// app's own; the preference and saved-state paths are built from the app's own
-/// bundle id; and the only thing deleted is the app's own bundle, which is moved
-/// to the Trash (reversible). Nothing leaves the machine.
+/// app's own. The helper moves the app bundle to the Trash and removes
+/// its preference domains and app-specific paths only after the app exits.
 enum SelfUninstall {
     private(set) static var isUninstalling = false
     private static var bundleID: String { Bundle.main.bundleIdentifier ?? "com.arronlingham.Anchor" }
@@ -84,6 +83,12 @@ enum SelfUninstall {
             }
         }
         DispatchQueue.main.async {
+            let app = Bundle.main.bundleURL.standardizedFileURL
+            guard let identifier = Bundle.main.bundleIdentifier,
+                  app.pathExtension == "app", Bundle.main.executableURL != nil else {
+                onFailure(L10n.shared.s.advancedUninstallFailedBody)
+                return
+            }
             if let reason = FeatureRuntime.shared.reserveTermination(for: .uninstall) {
                 onFailure(reason)
                 return
@@ -126,11 +131,20 @@ enum SelfUninstall {
                         }
                         return
                     }
-                    // Do not clear the launch choice while a failed reset
-                    // could still leave this app installed.
-                    detachLoginItem()
-                    removePreferences()
-                    DispatchQueue.main.async { trashOwnBundleAndQuit(onFailure: onFailure) }
+                    do {
+                        try stageRemoval(of: app, identifier: identifier)
+                    } catch {
+                        let fanReady = !fanHelperWasRegistered
+                            || FanControlService.restoreRegistrationAfterFailedRemoval()
+                        let message = L10n.shared.s.advancedUninstallFailedBody
+                        let warning = FeatureStrings.fanControl(L10n.shared.language).helperUnavailable
+                        stop(fanReady ? message : "\(message)\n\(warning)", sleepRestored: true)
+                        return
+                    }
+                    // Preserve the saved login choice if the Trash move fails
+                    // and the helper needs to reopen the installed app.
+                    try? SMAppService.mainApp.unregister()
+                    DispatchQueue.main.async { FeatureRuntime.shared.terminateAfterPreflight() }
                 }
             }
         }
@@ -256,70 +270,22 @@ enum SelfUninstall {
         Shell.run("/usr/bin/tccutil", ["reset", "All", bundleID]).status == 0
     }
 
-    private static func removePreferences() {
-        let id = bundleID
-        UtilityPreferences.standard.removePersistentDomain(forName: UtilityPreferences.domainName)
-        UtilityPreferences.standard.removePersistentDomain(forName: id)
-        let home = NSHomeDirectory()
-        try? FileManager.default.removeItem(atPath: "\(home)/Library/Preferences/\(id).plist")
-        try? FileManager.default.removeItem(atPath: "\(home)/Library/Saved Application State/\(id).savedState")
-        // Clipboard images and any other app-owned data live here.
-        try? FileManager.default.removeItem(atPath: "\(home)/Library/Application Support/\(id)")
-        try? FileManager.default.removeItem(atPath: "\(home)/Library/Caches/\(id)")
-        // URLSession writes these on our behalf whenever the app talks to the
-        // network, so they exist without the app ever choosing the path.
-        try? FileManager.default.removeItem(atPath: "\(home)/Library/HTTPStorages/\(id)")
-        try? FileManager.default.removeItem(
-            atPath: "\(home)/Library/HTTPStorages/\(id).binarycookies")
-    }
-
-    /// Moves the app's own bundle to the Trash after it quits, then quits. The
-    /// path is the running app's own location, checked to be an `.app`, so this
-    /// can only ever remove this app. A detached helper does the move so the
-    /// bundle is not mutated while it is running.
-    private static func trashOwnBundleAndQuit(onFailure: (String) -> Void) {
-        let app = Bundle.main.bundlePath
-        guard app.hasSuffix(".app"), app != "/" else {
-            FeatureRuntime.shared.terminateAfterPreflight()
-            return
-        }
+    private static func stageRemoval(of app: URL, identifier: String) throws {
         let pid = ProcessInfo.processInfo.processIdentifier
-        let script = """
-        #!/bin/sh
-        APP="$1"; PID="$2"
-        while kill -0 "$PID" 2>/dev/null; do sleep 0.3; done
-        TRASH="$HOME/.Trash"
-        /bin/mkdir -p "$TRASH" 2>/dev/null || true
-        BASE="$(basename "$APP")"
-        DEST="$TRASH/$BASE"
-        n=2
-        while [ -e "$DEST" ]; do DEST="$TRASH/${BASE%.app} $n.app"; n=$((n+1)); done
-        # Reversible move to the Trash. If a direct move fails, ask Finder to do
-        # the same Trash operation so it can present the standard admin prompt.
-        if ! /bin/mv "$APP" "$DEST" 2>/dev/null; then
-            /usr/bin/osascript - "$APP" <<'APPLESCRIPT'
-        on run argv
-            tell application "Finder" to delete POSIX file (item 1 of argv)
-        end run
-        APPLESCRIPT
-        fi
-        if [ -d "$APP" ]; then /usr/bin/open "$APP" 2>/dev/null; fi
-        /bin/rm -f "$0"
-        """
-        let scriptURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("vorssaint-uninstall-\(pid)-\(UUID().uuidString).sh")
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("anchor-uninstall-\(pid)-\(UUID().uuidString)", isDirectory: true)
+        let scriptURL = directory.appendingPathComponent("uninstall.sh")
+        guard PrivateFileStore.createDirectory(at: directory, container: directory),
+              PrivateFileStore.write(Data(SelfUninstallSupport.script.utf8), to: scriptURL) else {
+            try? FileManager.default.removeItem(at: directory)
+            throw CocoaError(.fileWriteUnknown)
+        }
         do {
-            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
-            // Its own session: the script's first act is to wait for this app
-            // to exit, so a child left in our session would be torn down with
-            // us before it ever gets to move the bundle.
-            try DetachedProcess.spawn("/bin/sh", [scriptURL.path, app, "\(pid)"])
-            FeatureRuntime.shared.terminateAfterPreflight()
+            try DetachedProcess.spawn("/bin/sh", [scriptURL.path, app.path, "\(pid)",
+                                                  identifier, NSHomeDirectory()])
         } catch {
-            try? FileManager.default.removeItem(at: scriptURL)
-            isUninstalling = false
-            FeatureRuntime.shared.cancelTerminationReservation()
-            onFailure(L10n.shared.s.advancedUninstallFailedBody)
+            try? FileManager.default.removeItem(at: directory)
+            throw error
         }
     }
 }

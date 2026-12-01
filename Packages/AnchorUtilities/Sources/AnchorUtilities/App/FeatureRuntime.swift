@@ -216,8 +216,8 @@ final class FeatureRuntime: ObservableObject {
         release?()
     }
 
-    /// The delegate must not repeat the preflight after a settings import or
-    /// an uninstall has already committed its preferences.
+    /// The delegate must not repeat preflight after a settings import has
+    /// committed its preferences or an exit helper is already staged.
     func terminateAfterPreflight(_ terminate: () -> Void = { NSApp.terminate(nil) }) {
         terminationPreauthorized = true
         defer {
