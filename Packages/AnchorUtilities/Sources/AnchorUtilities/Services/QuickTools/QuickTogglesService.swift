@@ -21,7 +21,7 @@ enum QuickToggleAction: String, PanelOrderItem, Identifiable {
 /// The first check is the cancellation boundary: work already started is
 /// allowed to report its result and finish any dependent system changes.
 enum QuickToggleQueuedWork {
-    static func run(ticket: UUID, accepts: (UUID) -> Bool,
+    static func run<Ticket>(ticket: Ticket, accepts: (Ticket) -> Bool,
                     cancelled: () -> Void, work: () -> Void) {
         guard accepts(ticket) else { cancelled(); return }
         work()
@@ -34,16 +34,26 @@ enum QuickToggleQueuedWork {
 final class QuickTogglesService: ObservableObject {
     static let shared = QuickTogglesService()
     private static let availabilityGate = ClipboardPresentationGate()
+
+    /// Feature availability and application exit are independent admission
+    /// boundaries, so each request carries both captured generations.
+    struct RequestTicket {
+        fileprivate let availability: UUID
+        fileprivate let exit: UUID
+    }
     static func syncAvailability() {
         availabilityGate.update(available: AppFeature.quickToggles.isAvailable)
     }
-    static func captureRequest() -> UUID? {
-        availabilityGate.capture(currentlyAvailable: AppFeature.quickToggles.isAvailable)
+    static func captureRequest() -> RequestTicket? {
+        guard let availability = availabilityGate.capture(currentlyAvailable: AppFeature.quickToggles.isAvailable),
+              let exit = FeatureRuntime.shared.systemActions.capture() else { return nil }
+        return RequestTicket(availability: availability, exit: exit)
     }
-    static func accepts(_ ticket: UUID) -> Bool {
-        availabilityGate.accepts(ticket, currentlyAvailable: AppFeature.quickToggles.isAvailable)
+    static func accepts(_ ticket: RequestTicket) -> Bool {
+        availabilityGate.accepts(ticket.availability, currentlyAvailable: AppFeature.quickToggles.isAvailable)
+            && FeatureRuntime.shared.systemActions.accepts(ticket.exit)
     }
-    static func runIfCurrent(_ ticket: UUID?, _ action: () -> Void) {
+    static func runIfCurrent(_ ticket: RequestTicket?, _ action: () -> Void) {
         guard let ticket, accepts(ticket) else { return }
         action()
     }
@@ -99,7 +109,10 @@ final class QuickTogglesService: ObservableObject {
         }
         let next = !theme.get()
         guard Self.accepts(ticket) else { finishRun(.darkMode, state: nil); return }
-        theme.set(next)
+        guard FeatureRuntime.shared.systemActions.perform(ticket.exit, { theme.set(next) }) != nil else {
+            finishRun(.darkMode, state: nil)
+            return
+        }
         finishRun(.darkMode, state: nil)
     }
 
@@ -175,7 +188,12 @@ final class QuickTogglesService: ObservableObject {
                     return
                 }
                 do {
-                    try NSWorkspace.shared.unmountAndEjectDevice(at: url)
+                    guard try FeatureRuntime.shared.systemActions.perform(ticket.exit, {
+                        try NSWorkspace.shared.unmountAndEjectDevice(at: url)
+                    }) != nil else {
+                        self.finishRun(.ejectDisks, state: failures == 0 ? nil : .failed)
+                        return
+                    }
                 } catch {
                     // A drive that carries more than one volume leaves whole on
                     // the first eject, so the ones still on the list are gone
@@ -197,7 +215,7 @@ final class QuickTogglesService: ObservableObject {
         guard let ticket = Self.captureRequest(), Self.accepts(ticket) else { return }
         if let lock = Self.lockScreenFunction {
             guard Self.accepts(ticket) else { return }
-            _ = lock()
+            _ = FeatureRuntime.shared.systemActions.perform(ticket.exit) { lock() }
         } else {
             startScreenSaver(ticket: ticket)
         }
@@ -206,7 +224,12 @@ final class QuickTogglesService: ObservableObject {
     func turnDisplayOff() {
         guard let ticket = Self.captureRequest(), beginRun(.displayOff) else { return }
         enqueue(.displayOff, ticket: ticket) { _ in
-            let result = Shell.run("/usr/bin/pmset", ["displaysleepnow"])
+            guard let result = FeatureRuntime.shared.systemActions.perform(ticket.exit, {
+                Shell.run("/usr/bin/pmset", ["displaysleepnow"])
+            }) else {
+                self.finishRun(.displayOff, state: nil)
+                return
+            }
             self.finishRun(.displayOff, state: result.status == 0 ? nil : .failed)
         }
     }
@@ -216,11 +239,13 @@ final class QuickTogglesService: ObservableObject {
         startScreenSaver(ticket: ticket)
     }
 
-    private func startScreenSaver(ticket: UUID) {
+    private func startScreenSaver(ticket: RequestTicket) {
         guard Self.accepts(ticket) else { return }
         let url = URL(fileURLWithPath: "/System/Library/CoreServices/ScreenSaverEngine.app")
-        NSWorkspace.shared.openApplication(at: url,
-                                           configuration: NSWorkspace.OpenConfiguration())
+        _ = FeatureRuntime.shared.systemActions.perform(ticket.exit) {
+            NSWorkspace.shared.openApplication(at: url,
+                                               configuration: NSWorkspace.OpenConfiguration())
+        }
     }
 
     // MARK: - Permission refresh
@@ -249,7 +274,7 @@ final class QuickTogglesService: ObservableObject {
 
     // MARK: - Internals
 
-    private func enqueue(_ action: QuickToggleAction, ticket: UUID,
+    private func enqueue(_ action: QuickToggleAction, ticket: RequestTicket,
                          work: @escaping (@escaping () -> Bool) -> Void) {
         workQueue.async {
             QuickToggleQueuedWork.run(ticket: ticket, accepts: Self.accepts,
@@ -267,7 +292,7 @@ final class QuickTogglesService: ObservableObject {
 
     private func runAppleScript(_ action: QuickToggleAction,
                                 target: Permissions.AutomationTarget,
-                                source: String, ticket: UUID) {
+                                source: String, ticket: RequestTicket) {
         guard Self.accepts(ticket), beginRun(action) else { return }
         enqueue(action, ticket: ticket) { stillCurrent in
             // Denied consent never re-prompts by itself: surface the grant
@@ -279,7 +304,12 @@ final class QuickTogglesService: ObservableObject {
                 self.finishRun(action, state: .needsPermission, resets: false)
                 return
             }
-            let result = AppleScriptRunner.runDetailed(source)
+            guard let result = FeatureRuntime.shared.systemActions.perform(ticket.exit, {
+                AppleScriptRunner.runDetailed(source)
+            }) else {
+                self.finishRun(action, state: nil)
+                return
+            }
             if result.ok {
                 self.finishRun(action, state: nil)
             } else if QuickTogglesSupport.isPermissionError(result.errorNumber) {
@@ -290,14 +320,20 @@ final class QuickTogglesService: ObservableObject {
         }
     }
 
-    private func toggleFinderFlag(_ action: QuickToggleAction, key: String, to value: Bool, ticket: UUID) {
+    private func toggleFinderFlag(_ action: QuickToggleAction, key: String, to value: Bool, ticket: RequestTicket) {
         guard Self.accepts(ticket), beginRun(action) else { return }
         enqueue(action, ticket: ticket) { _ in
-            CFPreferencesSetAppValue(key as CFString,
-                                     value as CFBoolean,
-                                     QuickTogglesSupport.finderDomain as CFString)
-            CFPreferencesAppSynchronize(QuickTogglesSupport.finderDomain as CFString)
-            self.finishRun(action, state: self.restartFinder() ? nil : .failed)
+            guard let succeeded = FeatureRuntime.shared.systemActions.perform(ticket.exit, {
+                CFPreferencesSetAppValue(key as CFString,
+                                         value as CFBoolean,
+                                         QuickTogglesSupport.finderDomain as CFString)
+                CFPreferencesAppSynchronize(QuickTogglesSupport.finderDomain as CFString)
+                return self.restartFinder()
+            }) else {
+                self.finishRun(action, state: nil)
+                return
+            }
+            self.finishRun(action, state: succeeded ? nil : .failed)
         }
     }
 

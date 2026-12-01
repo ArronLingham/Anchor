@@ -75,6 +75,8 @@ struct CommandBarEntry: Identifiable {
     let revealPath: String?
     /// Selection must succeed before the bar replaces search with a review.
     let uninstallAppURL: URL?
+    /// The exact process identity shown by a kill confirmation.
+    let killProcess: KillProcessEntry?
     let run: (Int?) -> Void
 
     /// Whether this row can be shown where it lives. One rule, read by the
@@ -103,7 +105,7 @@ struct CommandBarEntry: Identifiable {
                         isAnswer: isAnswer, countsUsage: countsUsage,
                         matchTitle: matchTitle, keepsBarOpen: keepsBarOpen,
                         takesArgument: takesArgument, revealPath: revealPath,
-                        uninstallAppURL: uninstallAppURL, run: run)
+                        uninstallAppURL: uninstallAppURL, killProcess: killProcess, run: run)
     }
 
     var isColor: Bool {
@@ -140,6 +142,7 @@ struct CommandBarEntry: Identifiable {
          takesArgument: Bool = false,
          revealPath: String? = nil,
          uninstallAppURL: URL? = nil,
+         killProcess: KillProcessEntry? = nil,
          run: @escaping (Int?) -> Void) {
         self.id = id
         self.stableKey = stableKey ?? id
@@ -162,6 +165,7 @@ struct CommandBarEntry: Identifiable {
         self.takesArgument = takesArgument
         self.revealPath = revealPath
         self.uninstallAppURL = uninstallAppURL
+        self.killProcess = killProcess
         self.run = run
     }
 }
@@ -1109,6 +1113,7 @@ enum CommandBarCatalog {
                 icon: process.bundleURL.map { .appIcon(path: $0.path) } ?? .symbol("xmark.octagon"),
                 confirmationPrompt: String(format: killStrings.confirmKillFormat, process.name),
                 countsUsage: false,
+                killProcess: process,
                 run: { _ in
                     KillProcessService.shared.kill(process, force: false)
                 })

@@ -17,6 +17,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+import AnchorUtilities
 import AppKit
 import Combine
 import Defaults
@@ -248,7 +249,8 @@ final class DiskImageInstaller: ObservableObject {
     }
 
     private func promptToInstall(_ candidate: DiskImageContents.Candidate, volume: URL, session: UUID) {
-        guard acceptsMountSession(session) else { return }
+        let workspace = UtilityWorkspace.shared
+        guard acceptsMountSession(session), let ticket = workspace.captureSystemAction() else { return }
         let destination = URL(fileURLWithPath: "/Applications")
             .appendingPathComponent((candidate.appPath as NSString).lastPathComponent)
         let exists = FileManager.default.fileExists(atPath: destination.path)
@@ -265,7 +267,9 @@ final class DiskImageInstaller: ObservableObject {
         alert.alertStyle = .informational
 
         guard alert.runModal() == .alertFirstButtonReturn, acceptsMountSession(session) else { return }
-        install(candidate, from: volume, to: destination, replacing: exists)
+        workspace.performSystemAction(ticket) {
+            install(candidate, from: volume, to: destination, replacing: exists)
+        }
     }
 
     private func install(_ candidate: DiskImageContents.Candidate, from volume: URL,

@@ -8,6 +8,7 @@ struct PanelPortManagerView: View {
     @ObservedObject private var service = PortManagerService.shared
     @Environment(\.notchPresentation) private var inNotch
     @State private var pending: PortManagerEntry?
+    @State private var pendingTicket: PortManagerService.ActionTicket?
     @State private var force = false
 
     var onClose: () -> Void
@@ -34,11 +35,15 @@ struct PanelPortManagerView: View {
         .onDisappear { PanelInteractionState.shared.viewKeepsPopoverOpen = false }
         .frame(maxWidth: .infinity, alignment: .leading)
         .alert(pending.map { String(format: strings.terminateFormat, $0.processName) } ?? "",
-               isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })) {
-            Button(l10n.s.uninstallerCancel, role: .cancel) { pending = nil }
+               isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil; pendingTicket = nil } })) {
+            Button(l10n.s.uninstallerCancel, role: .cancel) { pending = nil; pendingTicket = nil }
             Button(force ? strings.forceKill : strings.kill, role: .destructive) {
-                if let pending { service.terminate(pending, force: force) }
+                if let pending, let pendingTicket,
+                   service.acceptsAction(pendingTicket) {
+                    service.terminate(pending, force: force, ticket: pendingTicket)
+                }
                 pending = nil
+                pendingTicket = nil
             }
         } message: {
             Text(String(format: strings.terminateMessageFormat,
@@ -209,17 +214,21 @@ struct PanelPortManagerView: View {
 
     /// The alert would hang from the island as a sheet; there it asks on its own.
     private func confirmTermination(_ entry: PortManagerEntry, force: Bool) {
+        guard let ticket = service.captureActionTicket() else { return }
         guard inNotch else {
             self.force = force
+            pendingTicket = ticket
             pending = entry
             return
         }
         DispatchQueue.main.async {
+            guard service.acceptsAction(ticket) else { return }
             guard NSAlert.confirmAboveIsland(String(format: strings.terminateFormat, entry.processName),
                                              message: String(format: strings.terminateMessageFormat, entry.port, entry.pid),
                                              action: force ? strings.forceKill : strings.kill, destructive: true,
                                              cancel: l10n.s.uninstallerCancel) else { return }
-            service.terminate(entry, force: force)
+            guard service.acceptsAction(ticket) else { return }
+            service.terminate(entry, force: force, ticket: ticket)
         }
     }
 }

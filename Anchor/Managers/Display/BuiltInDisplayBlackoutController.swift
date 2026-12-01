@@ -20,7 +20,7 @@ final class BuiltInDisplayBlackoutController {
     private init() {}
 
     func toggle() {
-        guard !isChanging else { return }
+        guard !isChanging, workspace.captureSystemAction() != nil else { return }
         isChanging = true
         Task {
             defer { isChanging = false }

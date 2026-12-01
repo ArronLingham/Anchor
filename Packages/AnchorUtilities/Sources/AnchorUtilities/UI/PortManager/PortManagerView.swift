@@ -6,6 +6,7 @@ import SwiftUI
 struct PortManagerView: View {
     @ObservedObject private var service = PortManagerService.shared
     @State private var pending: PortManagerEntry?
+    @State private var pendingTicket: PortManagerService.ActionTicket?
     @State private var force = false
     @ObservedObject private var l10n = L10n.shared
 
@@ -63,11 +64,15 @@ struct PortManagerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear { service.refresh() }
         .alert(pending.map { String(format: strings.terminateFormat, $0.processName) } ?? "",
-               isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })) {
+               isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil; pendingTicket = nil } })) {
             Button(l10n.s.uninstallerCancel, role: .cancel) { pending = nil }
             Button(force ? strings.forceKill : strings.kill, role: .destructive) {
-                if let pending { service.terminate(pending, force: force) }
+                if let pending, let pendingTicket,
+                   service.acceptsAction(pendingTicket) {
+                    service.terminate(pending, force: force, ticket: pendingTicket)
+                }
                 pending = nil
+                pendingTicket = nil
             }
         } message: {
             Text(String(format: strings.terminateMessageFormat,
@@ -125,11 +130,17 @@ struct PortManagerView: View {
             Spacer(minLength: 4)
             if AppFeature.killProcess.isAvailable {
                 HStack(spacing: 4) {
-                    Button(strings.kill) { force = false; pending = entry }
+                    Button(strings.kill) {
+                        guard let ticket = service.captureActionTicket() else { return }
+                        force = false; pendingTicket = ticket; pending = entry
+                    }
                         .buttonStyle(.bordered).controlSize(.mini)
                         .disabled(entry.startedAt == nil
                                   || KillProcessService.isProtected(pid: entry.pid, name: entry.processName))
-                    Button { force = true; pending = entry } label: { Image(systemName: "bolt.fill") }
+                    Button {
+                        guard let ticket = service.captureActionTicket() else { return }
+                        force = true; pendingTicket = ticket; pending = entry
+                    } label: { Image(systemName: "bolt.fill") }
                         .buttonStyle(.bordered).controlSize(.mini)
                         .accessibilityLabel(strings.forceKill)
                         .disabled(entry.startedAt == nil

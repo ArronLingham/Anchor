@@ -12,6 +12,11 @@ final class PortManagerService: ObservableObject {
     private let lifecycleLock = NSLock()
     private var refreshGeneration = UUID()
 
+    struct ActionTicket {
+        fileprivate let generation: UUID
+        fileprivate let kill: KillProcessService.ActionTicket
+    }
+
     private func currentGeneration() -> UUID {
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
@@ -68,24 +73,27 @@ final class PortManagerService: ObservableObject {
         }
     }
 
-    func terminate(_ entry: PortManagerEntry, force: Bool) {
-        guard AppFeature.portManager.isAvailable,
-              AppFeature.killProcess.isAvailable,
-              let startedAt = entry.startedAt else { return }
-        let generation = currentGeneration()
-        KillProcessService.shared.kill(pid: entry.pid,
-                                       name: entry.processName,
-                                       startedAt: startedAt,
-                                       force: force,
-                                       shouldEscalate: { [weak self] in
-                                           guard let self else { return false }
-                                           return self.accepts(generation)
-                                               && AppFeature.portManager.isAvailable
-                                               && AppFeature.killProcess.isAvailable
-                                       }) { [weak self] in
-            guard let self,
-                  self.accepts(generation),
-                  AppFeature.portManager.isAvailable else { return }
+    func captureActionTicket() -> ActionTicket? {
+        guard AppFeature.portManager.isAvailable, AppFeature.killProcess.isAvailable,
+              let kill = KillProcessService.shared.captureActionTicket() else { return nil }
+        return ActionTicket(generation: currentGeneration(), kill: kill)
+    }
+
+    func acceptsAction(_ ticket: ActionTicket) -> Bool {
+        acceptsFeatureAction(ticket) && KillProcessService.existing?.acceptsAction(ticket.kill) == true
+    }
+
+    private func acceptsFeatureAction(_ ticket: ActionTicket) -> Bool {
+        AppFeature.portManager.isAvailable && accepts(ticket.generation)
+    }
+
+    func terminate(_ entry: PortManagerEntry, force: Bool, ticket: ActionTicket) {
+        guard acceptsAction(ticket), let startedAt = entry.startedAt,
+              let killService = KillProcessService.existing else { return }
+        killService.kill(pid: entry.pid, name: entry.processName, startedAt: startedAt,
+                         force: force, ticket: ticket.kill,
+                         shouldProceed: { [weak self] in self?.acceptsFeatureAction(ticket) == true }) { [weak self] in
+            guard let self, self.acceptsFeatureAction(ticket) else { return }
             self.refresh()
         }
     }

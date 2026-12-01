@@ -71,6 +71,11 @@ final class KillProcessService: ObservableObject {
         let startDescription: String
     }
 
+    struct ActionTicket {
+        fileprivate let generation: UUID
+        fileprivate let system: UUID
+    }
+
     @Published private(set) var entries: [KillProcessEntry] = []
     @Published var query: String = ""
     @Published private(set) var sortBy: SortBy
@@ -202,18 +207,23 @@ final class KillProcessService: ObservableObject {
 
     // MARK: - Kill
 
-    private func actionTicket() -> UUID? {
-        guard AppFeature.killProcess.isAvailable else { return nil }
-        return actionLock.withLock { actionGeneration }
+    func captureActionTicket() -> ActionTicket? {
+        guard AppFeature.killProcess.isAvailable,
+              let systemTicket = FeatureRuntime.shared.systemActions.capture() else { return nil }
+        return actionLock.withLock { ActionTicket(generation: actionGeneration, system: systemTicket) }
     }
 
-    private func acceptsAction(_ ticket: UUID) -> Bool {
-        AppFeature.killProcess.isAvailable && actionLock.withLock { actionGeneration == ticket }
+    func acceptsAction(_ ticket: ActionTicket) -> Bool {
+        acceptsFeatureAction(ticket) && FeatureRuntime.shared.systemActions.accepts(ticket.system)
     }
 
-    func kill(_ entry: KillProcessEntry, force: Bool) {
+    private func acceptsFeatureAction(_ ticket: ActionTicket) -> Bool {
+        AppFeature.killProcess.isAvailable && actionLock.withLock { actionGeneration == ticket.generation }
+    }
+
+    func kill(_ entry: KillProcessEntry, force: Bool, ticket: ActionTicket? = nil) {
         guard !entry.isProtected, let target = Self.target(for: entry),
-              let ticket = actionTicket() else { return }
+              let ticket = ticket ?? captureActionTicket(), acceptsAction(ticket) else { return }
         DispatchQueue.global(qos: .userInitiated).async {
             let removed = self.killBatch([target], force: force, adminPromptProcessName: entry.name, ticket: ticket)
             self.finishKill(removed: removed, ticket: ticket)
@@ -226,25 +236,26 @@ final class KillProcessService: ObservableObject {
               name: String,
               startedAt: UInt64,
               force: Bool,
-              shouldEscalate: @escaping () -> Bool = { true },
+              ticket: ActionTicket,
+              shouldProceed: @escaping () -> Bool = { true },
               completion: (() -> Void)? = nil) {
-        guard !Self.isProtected(pid: pid, name: name), let ticket = actionTicket() else {
+        guard !Self.isProtected(pid: pid, name: name), acceptsAction(ticket), shouldProceed() else {
             completion?()
             return
         }
         let target = KillTarget(pid: pid, startedAt: startedAt)
         DispatchQueue.global(qos: .userInitiated).async {
             let removed = self.killBatch([target], force: force, adminPromptProcessName: name,
-                                         ticket: ticket, shouldEscalate: shouldEscalate)
+                                         ticket: ticket, shouldProceed: shouldProceed)
             self.finishKill(removed: removed, ticket: ticket, completion: completion)
         }
     }
 
     /// Kills every currently listed process sharing this exact name.
-    func killAll(named name: String, force: Bool) {
+    func killAll(named name: String, force: Bool, ticket: ActionTicket? = nil) {
         let targets = entries.filter { $0.name == name && !$0.isProtected }
             .compactMap(Self.target(for:))
-        guard !targets.isEmpty, let ticket = actionTicket() else { return }
+        guard !targets.isEmpty, let ticket = ticket ?? captureActionTicket(), acceptsAction(ticket) else { return }
         DispatchQueue.global(qos: .userInitiated).async {
             let removed = self.killBatch(targets, force: force, adminPromptProcessName: name, ticket: ticket)
             self.finishKill(removed: removed, ticket: ticket)
@@ -253,11 +264,11 @@ final class KillProcessService: ObservableObject {
 
     /// Kills a process together with every descendant, deepest first, so a
     /// parent never outlives children it might otherwise try to restart.
-    func killTree(_ entry: KillProcessEntry, force: Bool) {
+    func killTree(_ entry: KillProcessEntry, force: Bool, ticket: ActionTicket? = nil) {
         guard !entry.isProtected, let root = Self.target(for: entry),
-              let ticket = actionTicket() else { return }
+              let ticket = ticket ?? captureActionTicket(), acceptsAction(ticket) else { return }
         DispatchQueue.global(qos: .userInitiated).async {
-            guard Self.identityMatches(root) else { return }
+            guard self.acceptsAction(ticket), Self.identityMatches(root) else { return }
             let descendants = Self.descendants(of: entry.pid)
                 .filter { !Self.isProtected(pid: $0) }
                 .compactMap(Self.currentTarget(pid:))
@@ -273,13 +284,18 @@ final class KillProcessService: ObservableObject {
     private func killBatch(_ targets: [KillTarget],
                            force: Bool,
                            adminPromptProcessName: String,
-                           ticket: UUID,
-                           shouldEscalate: () -> Bool = { true }) -> Set<pid_t> {
+                           ticket: ActionTicket,
+                           shouldProceed: () -> Bool = { true }) -> Set<pid_t> {
         var removed = Set<pid_t>()
         var needsAdmin: [AdminKillTarget] = []
         for target in targets {
+            guard acceptsAction(ticket), shouldProceed() else { return removed }
             guard !Self.isProtected(pid: target.pid), Self.identityMatches(target) else { continue }
-            switch Self.attemptDirectKill(target: target, force: force) {
+            guard let result = FeatureRuntime.shared.systemActions.perform(ticket.system, {
+                guard self.acceptsFeatureAction(ticket), shouldProceed() else { return DirectKillResult.stale }
+                return Self.attemptDirectKill(target: target, force: force)
+            }) else { return removed }
+            switch result {
             case .killed, .alreadyGone:
                 removed.insert(target.pid)
             case .needsAdmin:
@@ -294,7 +310,7 @@ final class KillProcessService: ObservableObject {
         }
         // Accepted direct signals may finish. An administrator prompt is a new
         // authorization and must still belong to both available feature sessions.
-        guard !needsAdmin.isEmpty, acceptsAction(ticket), shouldEscalate() else { return removed }
+        guard !needsAdmin.isEmpty, acceptsAction(ticket), shouldProceed() else { return removed }
 
         let signalFlag = force ? "-9" : "-15"
         let command = needsAdmin.map { candidate in
@@ -303,9 +319,11 @@ final class KillProcessService: ObservableObject {
         }.joined(separator: "; ")
         let prompt = String(format: FeatureStrings.killProcess(L10n.shared.language).adminPromptFormat,
                             adminPromptProcessName)
-        if AdminShell.runSync(command, prompt: prompt, shouldProceed: {
-            self.acceptsAction(ticket) && shouldEscalate()
-        }) {
+        if FeatureRuntime.shared.systemActions.perform(ticket.system, {
+            AdminShell.runSync(command, prompt: prompt, shouldProceed: {
+                self.acceptsAction(ticket) && shouldProceed()
+            })
+        }) == true {
             for candidate in needsAdmin where !Self.identityMatches(candidate.target) {
                 removed.insert(candidate.target.pid)
             }
@@ -335,16 +353,18 @@ final class KillProcessService: ObservableObject {
     /// reconciles with a real `ps` snapshot shortly after - long enough for
     /// the kernel to have reaped the process, short enough nobody notices
     /// the wait.
-    private func finishKill(removed: Set<pid_t>, ticket: UUID, completion: (() -> Void)? = nil) {
+    private func finishKill(removed: Set<pid_t>, ticket: ActionTicket, completion: (() -> Void)? = nil) {
         DispatchQueue.main.async {
-            guard self.acceptsAction(ticket) else { return }
+            // The signal already completed while admitted. Keep its UI
+            // bookkeeping even if exit reservation began after the syscall.
+            guard self.acceptsFeatureAction(ticket) else { return }
             if !removed.isEmpty {
                 self.entries.removeAll { removed.contains($0.pid) }
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             defer { completion?() }
-            guard let self, self.acceptsAction(ticket) else { return }
+            guard let self, self.acceptsFeatureAction(ticket) else { return }
             self.refresh(force: true)
         }
     }
@@ -384,30 +404,39 @@ final class KillProcessService: ObservableObject {
         guard !entry.isProtected,
               let url = entry.bundleURL,
               let target = Self.target(for: entry),
-              let ticket = actionTicket() else { return }
+              let ticket = captureActionTicket() else { return }
         cancelPendingRestart()
         let request = UUID()
+        let systemTicket = ticket.system
         pendingRestart = request
         restartObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didTerminateApplicationNotification,
             object: nil, queue: .main
         ) { [weak self] note in
             guard let self, self.pendingRestart == request, self.acceptsAction(ticket),
+                  FeatureRuntime.shared.systemActions.accepts(systemTicket),
                   let terminated = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                   terminated.processIdentifier == target.pid else { return }
             self.cancelPendingRestart()
-            NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { [weak self] _, _ in
-                DispatchQueue.main.async {
-                    guard let self, self.acceptsAction(ticket) else { return }
-                    self.refresh(force: true)
+            guard FeatureRuntime.shared.systemActions.perform(systemTicket, {
+                NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration()) { [weak self] _, _ in
+                    DispatchQueue.main.async {
+                        guard let self, self.acceptsAction(ticket),
+                              FeatureRuntime.shared.systemActions.accepts(systemTicket) else { return }
+                        self.refresh(force: true)
+                    }
                 }
-            }
+            }) != nil else { return }
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Self.attemptDirectKill(target: target, force: false)
+            guard let self, self.acceptsAction(ticket) else { return }
+            let result = FeatureRuntime.shared.systemActions.perform(systemTicket) {
+                Self.attemptDirectKill(target: target, force: false)
+            }
+            guard let result else { return }
             switch result {
             case .failed, .needsAdmin, .stale:
-                DispatchQueue.main.async {
+                DispatchQueue.main.async { [weak self] in
                     guard let self, self.pendingRestart == request else { return }
                     self.cancelPendingRestart()
                 }

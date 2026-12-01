@@ -11,6 +11,7 @@ final class FeatureResourceTests: XCTestCase {
             (.appUpdate, .appUpdates), (.appRemoval, .uninstaller),
             (.homebrew, .homebrew), (.cleanup, .cleaner),
             (.whatsapp, .cleaner), (.spaces, .spacesOrder), (.diskImageInstall, nil),
+            (.finderTransfer, nil),
         ]
         XCTAssertEqual(operations.count, ProtectedUtilityOperation.allCases.count)
         for (operation, owner) in operations {
@@ -75,6 +76,89 @@ final class FeatureResourceTests: XCTestCase {
         }
         XCTAssertFalse(held)
         XCTAssertTrue(runtime.canStartProtectedOperation)
+    }
+
+    func testExitReservationRetiresQueuedSystemActionsEvenAfterCancellation() throws {
+        let runtime = FeatureRuntime(bindings: [:], isOperationActive: { _ in false },
+                                     reserveHostTermination: { .ready(release: {}) })
+        let gate = runtime.systemActions
+        let queued = try XCTUnwrap(gate.capture())
+        XCTAssertNil(runtime.reserveTermination(for: .restart))
+        defer { runtime.cancelTerminationReservation() }
+
+        XCTAssertNil(gate.capture())
+        XCTAssertNil(gate.perform(queued) { XCTFail("The queued action must not run") })
+        runtime.cancelTerminationReservation()
+        XCTAssertFalse(gate.accepts(queued))
+        XCTAssertNil(gate.perform(queued) { XCTFail("Cancellation must not revive the old request") })
+        let fresh = try XCTUnwrap(gate.capture())
+        XCTAssertEqual(gate.perform(fresh) { 7 }, 7)
+    }
+
+    func testSystemActionStartingDuringExitPreflightKeepsTheAppOpen() throws {
+        let entered = DispatchSemaphore(value: 0)
+        let finish = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        var startWorker: (() -> Void)?
+        var nativeReservationReleased = false
+        let runtime = FeatureRuntime(bindings: [:], isOperationActive: { _ in false },
+            reserveHostTermination: {
+                startWorker?()
+                return .ready { nativeReservationReleased = true }
+            })
+        let gate = runtime.systemActions
+        let ticket = try XCTUnwrap(gate.capture())
+        startWorker = {
+            DispatchQueue.global().async {
+                _ = gate.perform(ticket) {
+                    entered.signal()
+                    _ = finish.wait(timeout: .now() + 3)
+                }
+                finished.signal()
+            }
+            XCTAssertEqual(entered.wait(timeout: .now() + 2), .success)
+        }
+
+        XCTAssertNotNil(runtime.reserveTermination(for: .uninstall))
+        XCTAssertTrue(nativeReservationReleased)
+        XCTAssertTrue(gate.hasActiveAction)
+        XCTAssertTrue(gate.accepts(ticket), "A refused exit leaves valid requests eligible")
+        finish.signal()
+        XCTAssertEqual(finished.wait(timeout: .now() + 2), .success)
+        XCTAssertFalse(gate.hasActiveAction)
+        startWorker = nil
+        XCTAssertNil(runtime.reserveTermination(for: .uninstall))
+        runtime.cancelTerminationReservation()
+    }
+
+    func testProcessConfirmationsRetireWithEitherOwningFeature() throws {
+        let defaults = UtilityPreferences.standard
+        let keys = [AppFeature.killProcess.availabilityKey, AppFeature.portManager.availabilityKey]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer {
+            for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) }
+        }
+        for key in keys { defaults.set(true, forKey: key) }
+
+        let kill = KillProcessService.shared
+        let ports = PortManagerService.shared
+        let killConfirmation = try XCTUnwrap(kill.captureActionTicket())
+        let portConfirmation = try XCTUnwrap(ports.captureActionTicket())
+        XCTAssertTrue(ports.acceptsAction(portConfirmation))
+
+        defaults.set(false, forKey: AppFeature.portManager.availabilityKey)
+        ports.releaseResources()
+        defaults.set(true, forKey: AppFeature.portManager.availabilityKey)
+        XCTAssertFalse(ports.acceptsAction(portConfirmation))
+        XCTAssertTrue(kill.acceptsAction(killConfirmation))
+
+        let freshPortConfirmation = try XCTUnwrap(ports.captureActionTicket())
+        defaults.set(false, forKey: AppFeature.killProcess.availabilityKey)
+        kill.releaseResources()
+        defaults.set(true, forKey: AppFeature.killProcess.availabilityKey)
+        XCTAssertFalse(kill.acceptsAction(killConfirmation))
+        XCTAssertFalse(ports.acceptsAction(freshPortConfirmation))
+        XCTAssertTrue(ports.acceptsAction(try XCTUnwrap(ports.captureActionTicket())))
     }
 
     func testScreenshotImportRejectsQueuedReadsAndDeferredPresentationAfterEitherOwnerRetires() throws {

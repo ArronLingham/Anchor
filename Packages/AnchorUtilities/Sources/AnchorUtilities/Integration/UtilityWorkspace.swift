@@ -330,6 +330,14 @@ public final class UtilityWorkspace: ObservableObject {
     public var needsRestartToUnload: Bool { FeatureRuntime.shared.needsRestartToUnload }
     public func restartToReleaseMemory() { FeatureRuntime.shared.relaunchApp() }
     public func shouldAllowTermination() -> Bool { FeatureRuntime.shared.shouldAllowTermination() }
+
+    @MainActor public func captureSystemAction() -> UUID? {
+        FeatureRuntime.shared.systemActions.capture()
+    }
+
+    @MainActor public func performSystemAction(_ ticket: UUID, action: () -> Void) {
+        _ = FeatureRuntime.shared.systemActions.perform(ticket, action)
+    }
     public func clearFeatureNotice() { featureNotice = nil }
     func reportFeatureNotice(_ message: String) { featureNotice = message }
 

@@ -14,6 +14,7 @@ struct KillProcessView: View {
     @Environment(\.controlActiveState) private var controlActiveState
     @State private var refreshTimer: Timer?
     @State private var pendingAction: PendingAction?
+    @State private var pendingTicket: KillProcessService.ActionTicket?
 
     private var strings: KillProcessFeatureStrings { FeatureStrings.killProcess(l10n.language) }
 
@@ -41,12 +42,15 @@ struct KillProcessView: View {
             updateTimer(for: newValue)
         }
         .alert(alertTitle,
-               isPresented: Binding(get: { pendingAction != nil }, set: { if !$0 { pendingAction = nil } }),
+               isPresented: Binding(get: { pendingAction != nil }, set: { if !$0 { pendingAction = nil; pendingTicket = nil } }),
                presenting: pendingAction) { action in
-            Button(l10n.s.uninstallerCancel, role: .cancel) {}
+            Button(l10n.s.uninstallerCancel, role: .cancel) { pendingTicket = nil }
             Button(confirmButtonTitle(action), role: .destructive) {
-                perform(action)
+                if let ticket = pendingTicket, service.acceptsAction(ticket) {
+                    perform(action, ticket: ticket)
+                }
                 pendingAction = nil
+                pendingTicket = nil
             }
         } message: { action in
             Text(alertMessage(for: action))
@@ -206,18 +210,18 @@ struct KillProcessView: View {
                 .font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
                 .frame(width: 56, alignment: .trailing)
             Button(strings.killButton) {
-                pendingAction = .kill(entry, force: false)
+                queue(.kill(entry, force: false))
             }
             .frame(minWidth: 44)
             .disabled(entry.isProtected)
             Menu {
-                Button(strings.forceKillButton) { pendingAction = .kill(entry, force: true) }
+                Button(strings.forceKillButton) { queue(.kill(entry, force: true)) }
                     .disabled(entry.isProtected)
                 Button(String(format: strings.killAllFormat, entry.name)) {
-                    pendingAction = .killAll(name: entry.name, force: false)
+                    queue(.killAll(name: entry.name, force: false))
                 }
                 .disabled(entry.isProtected)
-                Button(strings.killTreeButton) { pendingAction = .killTree(entry, force: false) }
+                Button(strings.killTreeButton) { queue(.killTree(entry, force: false)) }
                     .disabled(entry.isProtected)
                 if service.canRestart(entry) {
                     Button(strings.restartButton) { service.restart(entry) }
@@ -267,11 +271,17 @@ struct KillProcessView: View {
         }
     }
 
-    private func perform(_ action: PendingAction) {
+    private func queue(_ action: PendingAction) {
+        guard let ticket = service.captureActionTicket() else { return }
+        pendingTicket = ticket
+        pendingAction = action
+    }
+
+    private func perform(_ action: PendingAction, ticket: KillProcessService.ActionTicket) {
         switch action {
-        case let .kill(entry, force): service.kill(entry, force: force)
-        case let .killAll(name, force): service.killAll(named: name, force: force)
-        case let .killTree(entry, force): service.killTree(entry, force: force)
+        case let .kill(entry, force): service.kill(entry, force: force, ticket: ticket)
+        case let .killAll(name, force): service.killAll(named: name, force: force, ticket: ticket)
+        case let .killTree(entry, force): service.killTree(entry, force: force, ticket: ticket)
         }
     }
 

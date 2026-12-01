@@ -17,7 +17,19 @@ import SwiftUI
 /// parts (reading the Finder selection, moving files) run off the tap thread.
 /// Requires Accessibility, and Automation consent for Finder on first use.
 final class FinderCutPaste: ObservableObject {
-    static let shared = FinderCutPaste()
+    private static var existingInstance: FinderCutPaste?
+    static let shared: FinderCutPaste = {
+        let service = FinderCutPaste()
+        existingInstance = service
+        return service
+    }()
+
+    /// Reports accepted transfers without initializing the Finder service as a
+    /// side effect of shutdown preflight.
+    static var hasActiveTransfer: Bool {
+        let read = { existingInstance.map { $0.moveInProgress || $0.imagePasteInProgress } ?? false }
+        return Thread.isMainThread ? read() : DispatchQueue.main.sync(execute: read)
+    }
 
     struct MarkedItem: Identifiable, Equatable {
         let id = UUID()
@@ -359,6 +371,7 @@ final class FinderCutPaste: ObservableObject {
 
     private func pasteImageAsync(targetPID: pid_t, expectedChangeCount: Int) -> Bool {
         let key = DefaultsKey.finderPasteImageAsFile
+        guard FeatureRuntime.shared.canStartProtectedOperation else { return false }
         guard let ticket = imagePasteGate.capture(currentlyAvailable: Self.shortcutWanted(key)) else { return false }
         imagePasteInProgress = true
         let gate = imagePasteGate
@@ -529,6 +542,7 @@ final class FinderCutPaste: ObservableObject {
     // MARK: - Paste (move)
 
     private func pasteAsync() -> Bool {
+        guard FeatureRuntime.shared.canStartProtectedOperation else { return false }
         guard !moveInProgress, !imagePasteInProgress,
               Self.shortcutWanted(DefaultsKey.finderCutPasteEnabled) else { return false }
         moveInProgress = true

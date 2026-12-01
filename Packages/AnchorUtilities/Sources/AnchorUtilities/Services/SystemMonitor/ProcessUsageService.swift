@@ -177,14 +177,18 @@ final class ProcessUsageService {
 
     func confirmForceQuit(_ row: ProcessUsage, inNotch: Bool) {
         guard canForceQuit(row), let startedAt = row.startedAt else { return }
+        let killService = KillProcessService.shared
+        guard let ticket = killService.captureActionTicket() else { return }
         let strings = FeatureStrings.killProcess(L10n.shared.language)
         let title = String(format: strings.confirmForceKillFormat, row.name)
         let cancel = L10n.shared.s.uninstallerCancel
         if inNotch {
             DispatchQueue.main.async { [weak self] in
+                guard killService.acceptsAction(ticket) else { return }
                 guard NSAlert.confirmAboveIsland(title, message: "", action: strings.forceKillButton,
                                                  destructive: true, cancel: cancel) else { return }
-                self?.forceQuit(row, startedAt: startedAt)
+                guard self?.canForceQuit(row) == true else { return }
+                killService.kill(pid: row.pid, name: row.name, startedAt: startedAt, force: true, ticket: ticket)
             }
             return
         }
@@ -195,13 +199,8 @@ final class ProcessUsageService {
         // Escape cancels in every language, as in the island's confirmation.
         alert.addButton(withTitle: cancel).keyEquivalent = "\u{1b}"
         NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        forceQuit(row, startedAt: startedAt)
-    }
-
-    private func forceQuit(_ row: ProcessUsage, startedAt: UInt64) {
-        guard canForceQuit(row) else { return }
-        KillProcessService.shared.kill(pid: row.pid, name: row.name, startedAt: startedAt, force: true)
+        guard alert.runModal() == .alertFirstButtonReturn, canForceQuit(row) else { return }
+        killService.kill(pid: row.pid, name: row.name, startedAt: startedAt, force: true, ticket: ticket)
     }
 
     private static func executableName(_ pid: pid_t) -> String? {

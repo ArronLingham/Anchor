@@ -12,7 +12,7 @@ enum AppExitAction: String {
 /// A write already accepted by a utility has the same protection wherever
 /// the user tries to stop its owner or the whole app.
 enum ProtectedUtilityOperation: CaseIterable {
-    case appUpdate, appRemoval, homebrew, cleanup, whatsapp, spaces, diskImageInstall
+    case appUpdate, appRemoval, homebrew, cleanup, whatsapp, spaces, diskImageInstall, finderTransfer
 
     var feature: AppFeature? {
         switch self {
@@ -21,8 +21,8 @@ enum ProtectedUtilityOperation: CaseIterable {
         case .homebrew: return .homebrew
         case .cleanup, .whatsapp: return .cleaner
         case .spaces: return .spacesOrder
-        // An accepted install may finish after its mount observer is off.
-        case .diskImageInstall: return nil
+        // Accepted file operations can finish after their observers are off.
+        case .diskImageInstall, .finderTransfer: return nil
         }
     }
 
@@ -35,6 +35,7 @@ enum ProtectedUtilityOperation: CaseIterable {
         case .whatsapp: return "Finish the WhatsApp file operation"
         case .spaces: return "Wait for the Spaces setting to finish changing"
         case .diskImageInstall: return "Wait for the disk image installation to finish"
+        case .finderTransfer: return "Wait for the Finder transfer to finish"
         }
     }
 
@@ -45,7 +46,7 @@ enum ProtectedUtilityOperation: CaseIterable {
         case .homebrew: return "\(instruction) before disabling Homebrew."
         case .cleanup, .whatsapp: return "\(instruction) before disabling the Cleaner."
         case .spaces: return "\(instruction) before disabling it."
-        case .diskImageInstall: return nil
+        case .diskImageInstall, .finderTransfer: return nil
         }
     }
 
@@ -133,6 +134,7 @@ final class FeatureRuntime: ObservableObject {
     private let reserveHostTermination: () -> UtilityWorkspace.HostTerminationReservation
     private var terminationPreauthorized = false
     private var releaseHostTermination: (() -> Void)?
+    let systemActions = SystemActionExitGate()
 
     /// Main-thread mutation entry points check this before publishing their
     /// busy state. Exit preflight samples the same state on the main thread.
@@ -211,6 +213,12 @@ final class FeatureRuntime: ObservableObject {
         switch reserveHostTermination() {
         case .blocked(let reason): return reason
         case .ready(let release):
+            // A worker may have entered a system call after the preflight
+            // sampled it. Reserving here makes the final decision atomic.
+            guard systemActions.reserveExit() else {
+                release()
+                return systemActionExitReason(for: action)
+            }
             releaseHostTermination = release
             return nil
         }
@@ -219,6 +227,7 @@ final class FeatureRuntime: ObservableObject {
     func cancelTerminationReservation() {
         let release = releaseHostTermination
         releaseHostTermination = nil
+        if release != nil { systemActions.cancelExit() }
         release?()
     }
 
@@ -237,6 +246,7 @@ final class FeatureRuntime: ObservableObject {
         if action == .quit, terminationPreauthorized { return nil }
         if SelfUninstall.isUninstalling { return "Wait for Anchor to finish uninstalling." }
         if releaseHostTermination != nil { return "Anchor is already preparing to close." }
+        if systemActions.hasActiveAction { return systemActionExitReason(for: action) }
         let recorder = ScreenRecorderService.existing
         let screenshot = ScreenshotService.existing
         if let reason = CaptureDisablementGuard.relaunchReason(
@@ -266,6 +276,10 @@ final class FeatureRuntime: ObservableObject {
         return nil
     }
 
+    private func systemActionExitReason(for action: AppExitAction) -> String {
+        "Wait for the current system action to finish before \(action.rawValue)."
+    }
+
     private static func readOperationStatus(_ operation: ProtectedUtilityOperation) -> Bool {
         switch operation {
         case .appUpdate: return AppUpdatesService.existing?.isApplyingUpdates == true
@@ -278,6 +292,7 @@ final class FeatureRuntime: ObservableObject {
                 || WhatsAppDownloadOrganizer.existing?.isBusy == true
         case .spaces: return NativeSpacesOrder.existing?.isApplying == true
         case .diskImageInstall: return DiskImageInstallerService.existing?.isInstalling == true
+        case .finderTransfer: return FinderCutPaste.hasActiveTransfer
         }
     }
 

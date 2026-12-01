@@ -164,6 +164,7 @@ final class CommandBarService: ObservableObject {
     // Keep the displayed clipboard confirmation and its captured items together
     // even if an unrelated change rebuilds the catalog while it is open.
     private var pendingClipboardClear: CommandBarEntry?
+    private var pendingProcessKill: (entry: CommandBarEntry, ticket: KillProcessService.ActionTicket)?
     private var normalizedByID: [String: (title: String, keywords: String)] = [:]
     private var entriesByStableKey: [String: CommandBarEntry] = [:]
     private var presentationLifecycle = CommandBarPresentationLifecycle()
@@ -564,6 +565,7 @@ final class CommandBarService: ObservableObject {
 
     func hide() {
         pendingClipboardClear = nil
+        pendingProcessKill = nil
         // Cleared first, so the island closing under the bar does not close it again.
         let presented = presentation
         presentation = .window
@@ -2011,6 +2013,9 @@ final class CommandBarService: ObservableObject {
     /// otherwise: the clipboard and the calculator build rows that never enter
     /// the index, and ⌘K on one of those used to open an empty list.
     func entry(withID id: String) -> CommandBarEntry? {
+        if case .confirm = mode, let pendingProcessKill, pendingProcessKill.entry.id == id {
+            return pendingProcessKill.entry
+        }
         if case .confirm = mode, let pendingClipboardClear, pendingClipboardClear.id == id {
             return pendingClipboardClear
         }
@@ -2086,7 +2091,7 @@ final class CommandBarService: ObservableObject {
                 self?.revealInFinder(entry)
             })
         }
-        if let process = killProcessEntry(for: entry), !process.isProtected {
+        if let process = entry.killProcess, !process.isProtected {
             let killStrings = FeatureStrings.killProcess(L10n.shared.language)
             actions.append(RowAction(id: "forceKillProcess",
                                      title: killStrings.forceKillButton,
@@ -2207,11 +2212,6 @@ final class CommandBarService: ObservableObject {
         return cachedApps.first { "app.\($0.id)" == entry.id }
     }
 
-    private func killProcessEntry(for entry: CommandBarEntry) -> KillProcessEntry? {
-        guard entry.id.hasPrefix("kill."), let pid = pid_t(entry.id.dropFirst("kill.".count)) else { return nil }
-        return KillProcessService.shared.entries.first { $0.pid == pid }
-    }
-
     private func runningApplication(for app: InstalledApps.InstalledApp) -> NSRunningApplication? {
         let running = NSWorkspace.shared.runningApplications.filter {
             $0.activationPolicy == .regular && !$0.isTerminated
@@ -2317,6 +2317,8 @@ final class CommandBarService: ObservableObject {
     }
 
     private func confirmForceKillProcess(_ process: KillProcessEntry) {
+        let service = KillProcessService.shared
+        guard let ticket = service.captureActionTicket() else { return }
         hide()
         let killStrings = FeatureStrings.killProcess(L10n.shared.language)
         let alert = NSAlert()
@@ -2327,10 +2329,12 @@ final class CommandBarService: ObservableObject {
         alert.addButton(withTitle: L10n.shared.s.uninstallerCancel)
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        KillProcessService.shared.kill(process, force: true)
+        service.kill(process, force: true, ticket: ticket)
     }
 
     private func confirmKillAllProcesses(_ process: KillProcessEntry) {
+        let service = KillProcessService.shared
+        guard let ticket = service.captureActionTicket() else { return }
         hide()
         let killStrings = FeatureStrings.killProcess(L10n.shared.language)
         let alert = NSAlert()
@@ -2340,10 +2344,12 @@ final class CommandBarService: ObservableObject {
         alert.addButton(withTitle: L10n.shared.s.uninstallerCancel)
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        KillProcessService.shared.killAll(named: process.name, force: false)
+        service.killAll(named: process.name, force: false, ticket: ticket)
     }
 
     private func confirmKillProcessTree(_ process: KillProcessEntry) {
+        let service = KillProcessService.shared
+        guard let ticket = service.captureActionTicket() else { return }
         hide()
         let killStrings = FeatureStrings.killProcess(L10n.shared.language)
         let alert = NSAlert()
@@ -2354,7 +2360,7 @@ final class CommandBarService: ObservableObject {
         alert.addButton(withTitle: L10n.shared.s.uninstallerCancel)
         NSApp.activate(ignoringOtherApps: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        KillProcessService.shared.killTree(process, force: false)
+        service.killTree(process, force: false, ticket: ticket)
     }
 
     /// The row is offered only for an app the shared checks accept, so the
@@ -2610,6 +2616,18 @@ final class CommandBarService: ObservableObject {
             return
         case .confirm(let id):
             guard let entry = entry(withID: id) else { return }
+            if let process = entry.killProcess {
+                let service = KillProcessService.shared
+                guard let pendingProcessKill, pendingProcessKill.entry.id == id,
+                      service.acceptsAction(pendingProcessKill.ticket) else {
+                    stepBack()
+                    return
+                }
+                finish(entry, value: nil) { _ in
+                    service.kill(process, force: false, ticket: pendingProcessKill.ticket)
+                }
+                return
+            }
             finish(entry, value: nil)
         case .uninstallReview(let id):
             switch AppUninstaller.shared.phase {
@@ -2681,6 +2699,10 @@ final class CommandBarService: ObservableObject {
             return
         }
         if entry.confirmationPrompt != nil {
+            if entry.killProcess != nil {
+                guard let ticket = KillProcessService.shared.captureActionTicket() else { return }
+                pendingProcessKill = (entry, ticket)
+            }
             savedQuery = query
             pendingClipboardClear = entry.id == "action.clipboardClearRecent" ? entry : nil
             mode = .confirm(entryID: entry.id)
@@ -2728,6 +2750,7 @@ final class CommandBarService: ObservableObject {
             }
         case .argument, .confirm:
             pendingClipboardClear = nil
+            pendingProcessKill = nil
             mode = .search
             query = savedQuery
             refreshResults()
@@ -2807,13 +2830,14 @@ final class CommandBarService: ObservableObject {
         }
     }
 
-    private func finish(_ entry: CommandBarEntry, value: Int?) {
+    private func finish(_ entry: CommandBarEntry, value: Int?, run: ((Int?) -> Void)? = nil) {
+        let run = run ?? entry.run
         recordUsage(of: entry)
         // Handed over before hiding, which wipes the field and the selection.
         queryWhenRun = query
         selectionWhenRun = selectedText
         guard !entry.keepsBarOpen else {
-            entry.run(value)
+            run(value)
             return
         }
         farewell = .happy
@@ -2822,7 +2846,7 @@ final class CommandBarService: ObservableObject {
         // gives it a reaction of its own, which takes this one's place: it
         // waits a moment for one, as Keep Awake's arrives just after.
         NotchService.shared.reactMascot(.celebrate, after: 0.3)
-        entry.run(value)
+        run(value)
     }
 
     // MARK: - Clipboard paste
