@@ -85,6 +85,8 @@ __pycache__/
 !/scripts/regen-settings-indexes.sh
 !/scripts/settings_index.py
 /tests/*
+!/tests/CleanerSchedulerDisablementTests.swift
+!/tests/run_cleaner_scheduler_disablement_tests.sh
 !/tests/NativeShelfTests.swift
 !/tests/run_native_shelf_tests.sh
 !/tests/NativeClipboardHistoryLifecycleTests.swift

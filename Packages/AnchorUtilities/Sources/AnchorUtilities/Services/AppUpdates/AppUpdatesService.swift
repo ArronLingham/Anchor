@@ -729,6 +729,7 @@ final class AppUpdatesService: ObservableObject {
     /// The destination installs its own update, so open it and tell the truth
     /// again the moment the person is back.
     private func handOff(_ url: URL) {
+        guard FeatureRuntime.shared.canStartProtectedOperation else { return }
         updateHandoffPending = true
         if !NSWorkspace.shared.open(url) {
             updateHandoffPending = false
@@ -739,6 +740,7 @@ final class AppUpdatesService: ObservableObject {
     /// on its own instead of waiting for someone to press Check now. The
     /// observer lives only for that one operation.
     private func startUpgrade(_ tokens: [String]) {
+        guard FeatureRuntime.shared.canStartProtectedOperation else { return }
         upgradeObserver = HomebrewManager.shared.$operationStatus
             .dropFirst()
             .receive(on: DispatchQueue.main)

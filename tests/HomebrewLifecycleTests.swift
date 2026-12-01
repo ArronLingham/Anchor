@@ -6,6 +6,10 @@ enum AppFeature: Hashable {
   var isAvailable: Bool { Self.enabled.contains(self) }
 }
 enum HomebrewEnvironment { static let forBrew = ProcessInfo.processInfo.environment }
+final class FeatureRuntime {
+  static let shared = FeatureRuntime()
+  var canStartProtectedOperation = true
+}
 enum AppleScriptRunner {
   static func run(_ source: String) -> (ok: Bool, output: String) {
     fatalError("Unexpected automation")
@@ -113,6 +117,24 @@ enum AppleScriptRunner {
     check(
       newOwnership == 1 && oldOwnership == 1,
       "old completion cannot consume a replacement ownership callback")
+
+    let mutation = root.appendingPathComponent("mutation-started")
+    let mutationBody = "#!/bin/sh\n/usr/bin/touch '\(mutation.path)'\nexit 0\n"
+    try mutationBody.write(to: fixture, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fixture.path)
+    AppFeature.enabled = [.homebrew]
+    manager.fixtureBrewPath(fixture.path)
+    FeatureRuntime.shared.canStartProtectedOperation = false
+    manager.updateHomebrew()
+    check(manager.operation == nil, "exit admission refuses a new package mutation")
+    check(!FileManager.default.fileExists(atPath: mutation.path), "refused command never launches")
+    FeatureRuntime.shared.canStartProtectedOperation = true
+    manager.updateHomebrew()
+    for _ in 0..<30 {
+      if manager.operation == nil { break }
+      await settle()
+    }
+    check(FileManager.default.fileExists(atPath: mutation.path), "aborted exit admits a fresh package mutation")
     print("Homebrew manager: \(checks) lifecycle checks passed")
   }
 }

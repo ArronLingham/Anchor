@@ -118,6 +118,10 @@ final class WhatsAppDownloadScheduler: ObservableObject {
 
     private func runAutomaticCleanup() {
         guard isEnabled else { stop(); return }
+        guard FeatureRuntime.shared.canStartProtectedOperation else {
+            schedule(at: Date().addingTimeInterval(600))
+            return
+        }
         let runGeneration = generation
         let manager = WhatsAppDownloadManager.shared
         let organizer = WhatsAppDownloadOrganizer.shared
@@ -161,15 +165,22 @@ final class WhatsAppDownloadScheduler: ObservableObject {
                         return
                     }
                     manager.selectAutomaticRules()
-                    if manager.selectedCount > 0 {
-                        manager.cleanSelected(automatic: true)
-                    } else {
-                        manager.completeAutomaticWithoutCleaning()
+                    let admitted = manager.selectedCount > 0
+                        ? manager.cleanSelected(automatic: true)
+                        : manager.completeAutomaticWithoutCleaning()
+                    if !admitted {
+                        self.runObserver = nil
+                        self.schedule(at: Date().addingTimeInterval(600))
                     }
                 case let .done(moved, bytes, failed):
                     self.finishRun(moved: moved, bytes: bytes, failed: failed)
                 case .failed:
-                    self.finishRun(moved: 0, bytes: 0, failed: 1, notify: false)
+                    if FeatureRuntime.shared.canStartProtectedOperation {
+                        self.finishRun(moved: 0, bytes: 0, failed: 1, notify: false)
+                    } else {
+                        self.runObserver = nil
+                        self.schedule(at: Date().addingTimeInterval(600))
+                    }
                 default:
                     break
                 }

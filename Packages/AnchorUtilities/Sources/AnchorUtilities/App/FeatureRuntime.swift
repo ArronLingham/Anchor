@@ -134,6 +134,12 @@ final class FeatureRuntime: ObservableObject {
     private var terminationPreauthorized = false
     private var releaseHostTermination: (() -> Void)?
 
+    /// Main-thread mutation entry points check this before publishing their
+    /// busy state. Exit preflight samples the same state on the main thread.
+    var canStartProtectedOperation: Bool {
+        releaseHostTermination == nil && !terminationPreauthorized && !SelfUninstall.isUninstalling
+    }
+
     /// Injected bindings keep lifecycle tests independent of input hooks,
     /// camera permissions and other real hardware.
     init(bindings: [AppFeature: () -> Void]? = nil,
@@ -198,8 +204,8 @@ final class FeatureRuntime: ObservableObject {
         return false
     }
 
-    /// A successful reservation closes native admission before any helper is
-    /// staged. A background transaction cannot begin between preflight and quit.
+    /// A successful reservation closes native and utility admission before
+    /// any exit helper is staged.
     func reserveTermination(for action: AppExitAction) -> String? {
         if let reason = terminationBlockedReason(for: action) { return reason }
         switch reserveHostTermination() {
@@ -264,7 +270,8 @@ final class FeatureRuntime: ObservableObject {
         switch operation {
         case .appUpdate: return AppUpdatesService.existing?.isApplyingUpdates == true
         case .appRemoval: return AppUninstaller.existing?.isRemoving == true
-        case .homebrew: return HomebrewManager.existing?.operation != nil
+        case .homebrew:
+            return HomebrewManager.existing?.operation != nil || HomebrewManager.existing?.isTrustingTap == true
         case .cleanup: return JunkCleaner.existing?.phase == .cleaning
         case .whatsapp:
             return WhatsAppDownloadManager.existing?.phase == .cleaning

@@ -160,6 +160,11 @@ final class CleanerScheduler: ObservableObject {
     /// (the safe groups), record the outcome, leave the tool idle again.
     private func runAutomaticCleanup() {
         guard isEnabled else { stop(); return }
+        // Do not claim or record a scheduled pass while host exit is pending.
+        guard FeatureRuntime.shared.canStartProtectedOperation else {
+            schedule(at: Date().addingTimeInterval(600))
+            return
+        }
         let runGeneration = generation.capture()
         let cleaner = JunkCleaner.shared
         guard cleaner.phase == .idle, runObserver == nil else {
@@ -189,6 +194,13 @@ final class CleanerScheduler: ObservableObject {
                 switch phase {
                 case .results:
                     guard cleaner.phase == .results else { return }
+                    guard FeatureRuntime.shared.canStartProtectedOperation else {
+                        self.activeRun = nil
+                        self.runObserver = nil
+                        cleaner.reset()
+                        self.schedule(at: Date().addingTimeInterval(600))
+                        return
+                    }
                     // The scan pre checks exactly the safe groups; an
                     // automatic run takes that selection as is.
                     if cleaner.selectedCount > 0 {

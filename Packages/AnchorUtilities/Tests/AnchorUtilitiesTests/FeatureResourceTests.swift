@@ -57,19 +57,24 @@ final class FeatureResourceTests: XCTestCase {
 
         XCTAssertEqual(runtime.reserveTermination(for: .restart), "Daily Commit is running")
         XCTAssertFalse(held)
+        XCTAssertTrue(runtime.canStartProtectedOperation)
         nativeWork = false
         XCTAssertNil(runtime.reserveTermination(for: .restart))
         XCTAssertTrue(held)
+        XCTAssertFalse(runtime.canStartProtectedOperation)
         XCTAssertNotNil(runtime.reserveTermination(for: .quit))
         runtime.cancelTerminationReservation()
         XCTAssertFalse(held)
+        XCTAssertTrue(runtime.canStartProtectedOperation)
 
         XCTAssertNil(runtime.reserveTermination(for: .restart))
         runtime.terminateAfterPreflight {
             XCTAssertTrue(held)
             XCTAssertTrue(runtime.shouldAllowTermination())
+            XCTAssertFalse(runtime.canStartProtectedOperation)
         }
         XCTAssertFalse(held)
+        XCTAssertTrue(runtime.canStartProtectedOperation)
     }
 
     func testScreenshotImportRejectsQueuedReadsAndDeferredPresentationAfterEitherOwnerRetires() throws {

@@ -374,6 +374,7 @@ final class HomebrewManager: ObservableObject {
 
     @discardableResult
     private func openTerminal(command: String) -> Bool {
+        guard FeatureRuntime.shared.canStartProtectedOperation else { return false }
         let source = """
         tell application "Terminal"
             activate
@@ -394,7 +395,7 @@ final class HomebrewManager: ObservableObject {
     private func perform(_ action: HomebrewOperation.Action,
                          package: HomebrewPackage?,
                          command commandOverride: HomebrewCommand? = nil) {
-        guard operation == nil else { return }
+        guard FeatureRuntime.shared.canStartProtectedOperation, operation == nil else { return }
         guard let brewPath = brewPath ?? detectBrewPath() else { return }
         guard let command = commandOverride
                 ?? standardCommand(for: action, package: package, brewPath: brewPath) else { return }
@@ -691,7 +692,8 @@ final class HomebrewManager: ObservableObject {
     /// One click on the trust card: marks the tap as trusted for Homebrew
     /// and picks the interrupted work back up.
     func trustTapAndContinue() {
-        guard hasConsumers, let tap = untrustedTap, !isTrustingTap,
+        guard FeatureRuntime.shared.canStartProtectedOperation,
+              hasConsumers, let tap = untrustedTap, !isTrustingTap,
               HomebrewCommandBuilder.isValidToken(tap),
               let brewPath = brewPath ?? detectBrewPath() else { return }
         isTrustingTap = true

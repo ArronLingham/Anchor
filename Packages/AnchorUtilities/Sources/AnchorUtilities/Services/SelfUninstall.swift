@@ -34,6 +34,10 @@ enum SelfUninstall {
         // on an AX call and freezes the whole machine's input — see the note on
         // `suspendInputInterceptors`.
         DispatchQueue.main.async {
+            guard FeatureRuntime.shared.canStartProtectedOperation else {
+                completion(false)
+                return
+            }
             // Mouse acceleration keeps its recovery journal and guard here.
             // Only a full uninstall deletes that journal, so only it must wait
             // for a disconnected device to be restored.

@@ -190,7 +190,8 @@ final class JunkCleaner: ObservableObject {
     /// instead of handing it to Finder, which is an administrator password
     /// prompt. No default: each caller says whether someone is there to answer.
     func cleanSelected(escalate: Bool) {
-        guard AppFeature.cleaner.isAvailable, phase == .results else { return }
+        guard AppFeature.cleaner.isAvailable, phase == .results,
+              FeatureRuntime.shared.canStartProtectedOperation else { return }
         let chosen = items.filter(\.include)
         guard !chosen.isEmpty else { return }
         phase = .cleaning

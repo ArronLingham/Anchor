@@ -227,6 +227,12 @@ final class DiskImageInstallerService {
     private func beginInstall(_ candidate: Candidate, strings: DiskImageInstallerStrings,
                               trashingDownload trashesDownload: Bool, revealingApp revealsApp: Bool,
                               useUserApplications usesUserApplications: Bool) {
+        // Mount discovery and prompting are safe while exit is being prepared;
+        // admit only the actual install start, immediately before its state and work.
+        guard FeatureRuntime.shared.canStartProtectedOperation else {
+            finishCurrentCandidate()
+            return
+        }
         isInstalling = true
         showProgress(for: candidate, strings: strings)
 

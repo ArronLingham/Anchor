@@ -145,6 +145,9 @@ final class NativeSpacesOrder: ObservableObject {
         perform(desiredFixedOrder: nil)
     }
     func setFixedOrder(_ fixed: Bool) {
+        // Observation and refreshes remain available during exit preparation;
+        // gate only the user-requested native preference mutation.
+        guard FeatureRuntime.shared.canStartProtectedOperation else { return }
         // Mark the write before yielding the main thread, so a simultaneous
         // notification cannot replace it with a read-only refresh.
         isApplying = true

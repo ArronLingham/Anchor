@@ -235,7 +235,8 @@ final class AppUninstaller: ObservableObject {
     // MARK: - Removal
 
     func removeSelected() {
-        guard phase == .results, !isRemoving else { return }
+        guard FeatureRuntime.shared.canStartProtectedOperation,
+              phase == .results, !isRemoving else { return }
         let chosen = items.filter(\.include)
         guard !chosen.isEmpty else { return }
         phase = .removing
@@ -392,6 +393,7 @@ final class AppUninstaller: ObservableObject {
     /// only the other items the person selected. The app itself is excluded so
     /// this flow never tries to remove the same bundle twice.
     func removeSelectedWithHomebrew(confirmation: HomebrewRemovalConfirmation) {
+        guard FeatureRuntime.shared.canStartProtectedOperation else { return }
         guard phase == .results, !isRemoving,
               target?.url == confirmation.targetURL,
               selectedHomebrewPackage?.id == confirmation.package.id,

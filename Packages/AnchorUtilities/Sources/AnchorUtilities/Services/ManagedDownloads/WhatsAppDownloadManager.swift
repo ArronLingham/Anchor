@@ -252,7 +252,8 @@ final class WhatsAppDownloadManager: ObservableObject {
     @discardableResult
     func performCleanup<Result>(work: @escaping () -> Result,
                                 finish: @escaping (Result) -> Void) -> Bool {
-        guard phase != .cleaning, phase != .scanning else { return false }
+        guard phase != .cleaning, phase != .scanning,
+              FeatureRuntime.shared.canStartProtectedOperation else { return false }
         let token = UUID()
         operationToken = token
         phase = .cleaning
@@ -267,7 +268,8 @@ final class WhatsAppDownloadManager: ObservableObject {
         return true
     }
 
-    func cleanSelected(automatic: Bool) {
+    @discardableResult
+    func cleanSelected(automatic: Bool) -> Bool {
         let defaults = UtilityPreferences.standard
         let chosen = candidates.filter(\.include)
         guard AppFeature.cleaner.isAvailable, WhatsAppDownloadSupport.isEnabled,
@@ -275,10 +277,11 @@ final class WhatsAppDownloadManager: ObservableObject {
               !automatic || defaults.bool(forKey: DefaultsKey.whatsAppDownloadsAutomaticEnabled),
               !WhatsAppDownloadOrganizer.shared.hasPendingPartialUndo,
               !WhatsAppDownloadOrganizer.shared.isBusy,
-              !chosen.isEmpty, downloadsURL != nil else { return }
+              !chosen.isEmpty, downloadsURL != nil,
+              FeatureRuntime.shared.canStartProtectedOperation else { return false }
         let settings = Self.settingsSnapshot()
 
-        performCleanup(work: { () -> (Set<String>, Int64, Int) in
+        return performCleanup(work: { () -> (Set<String>, Int64, Int) in
             var movedIDs = Set<String>()
             var movedBytes: Int64 = 0
             var failed = 0
@@ -316,9 +319,12 @@ final class WhatsAppDownloadManager: ObservableObject {
 
     /// Records a successful scheduled pass that had nothing eligible. This is
     /// still useful proof that the automation is alive.
-    func completeAutomaticWithoutCleaning() {
+    @discardableResult
+    func completeAutomaticWithoutCleaning() -> Bool {
+        guard FeatureRuntime.shared.canStartProtectedOperation else { return false }
         recordCleanup(moved: 0, bytes: 0, failed: 0, automatic: true)
         phase = .done(moved: 0, bytes: 0, failed: 0)
+        return true
     }
 
     func recordCleanup(moved: Int, bytes: Int64, failed: Int, automatic: Bool) {

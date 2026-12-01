@@ -154,7 +154,8 @@ final class WhatsAppDownloadOrganizer: ObservableObject {
     @discardableResult
     func performMutation<Result>(phase: Phase, work: @escaping () -> Result,
                                  finish: @escaping (Result) -> Void) -> Bool {
-        guard !isBusy, phase == .organizing || phase == .undoing else { return false }
+        guard !isBusy, phase == .organizing || phase == .undoing,
+              FeatureRuntime.shared.canStartProtectedOperation else { return false }
         let token = UUID()
         operationToken = token
         self.phase = phase
@@ -229,7 +230,7 @@ final class WhatsAppDownloadOrganizer: ObservableObject {
     /// Discards only the unfinished undo record after explicit user consent.
     /// Files and managed-file records stay as they are.
     func discardPendingPartialUndo(id: UUID) {
-        guard !isBusy else { return }
+        guard !isBusy, FeatureRuntime.shared.canStartProtectedOperation else { return }
         guard pendingPartialUndoID == id, Self.discardPartialUndoTransaction(id: id) else { return }
         hasPendingPartialUndo = Self.validUndoTransactions().contains { $0.partial == true }
         phase = .idle
@@ -326,7 +327,7 @@ final class WhatsAppDownloadOrganizer: ObservableObject {
             return
         }
 
-        performMutation(phase: .organizing, work: { Self.organize(root: root, settings: settings) }) { [weak self] result in
+        let started = performMutation(phase: .organizing, work: { Self.organize(root: root, settings: settings) }) { [weak self] result in
             guard let self else { return }
             Self.saveRecords(result.records)
             if let undo = result.undo {
@@ -361,6 +362,9 @@ final class WhatsAppDownloadOrganizer: ObservableObject {
             if AppFeature.cleaner.isAvailable, WhatsAppDownloadSupport.isEnabled,
                manager.reviewVisible { manager.scan() }
             self.schedule(at: result.nextEligible)
+        }
+        if !started, !manual {
+            schedule(after: 600)
         }
     }
 
