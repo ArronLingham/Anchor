@@ -69,6 +69,19 @@ final class CommandBarScriptRunner {
     /// Called on the main thread whenever a result becomes ready, so the
     /// caller can refresh what is on screen.
     var onResult: (() -> Void)?
+    /// Updates the waiting indicator without re-queuing a retired query.
+    var onRetired: (() -> Void)?
+
+    private let exitGate: SystemActionExitGate
+    private let worker: DispatchQueue
+    private let scriptsEnabled: () -> Bool
+
+    init(exitGate: SystemActionExitGate, worker: DispatchQueue = .global(qos: .userInitiated),
+         scriptsEnabled: @escaping () -> Bool) {
+        self.exitGate = exitGate
+        self.worker = worker
+        self.scriptsEnabled = scriptsEnabled
+    }
 
     private var cache: [String: Result] = [:]
     /// The keys whose process is running right now. Without it, a script
@@ -117,9 +130,12 @@ final class CommandBarScriptRunner {
     func schedule(link: CommandBarLink, argument: String) {
         let cacheKey = key(link.id, argument)
         guard cachedResult(linkID: link.id, argument: argument) == nil,
-              !inFlight.contains(cacheKey), !executions.isCancelling(key: cacheKey) else { return }
+              !inFlight.contains(cacheKey), !executions.isCancelling(key: cacheKey),
+              let ticket = exitGate.capture() else { return }
         pendingWorkItem?.cancel()
-        let workItem = DispatchWorkItem { [weak self] in self?.execute(link: link, argument: argument) }
+        let workItem = DispatchWorkItem { [weak self] in
+            self?.execute(link: link, argument: argument, ticket: ticket)
+        }
         pendingWorkItem = workItem
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.debounce, execute: workItem)
     }
@@ -129,25 +145,53 @@ final class CommandBarScriptRunner {
     func runNow(link: CommandBarLink, argument: String) {
         let cacheKey = key(link.id, argument)
         guard cachedResult(linkID: link.id, argument: argument) == nil,
-              !inFlight.contains(cacheKey), !executions.isCancelling(key: cacheKey) else { return }
+              !inFlight.contains(cacheKey), !executions.isCancelling(key: cacheKey),
+              let ticket = exitGate.capture() else { return }
         cancelPending()
-        execute(link: link, argument: argument)
+        execute(link: link, argument: argument, ticket: ticket)
+    }
+
+    /// A direct shortcut runs without arguments or a panel. The process
+    /// belongs to the feature even when no presentation exists.
+    func runDirectly(link: CommandBarLink, onFailure: @escaping () -> Void) {
+        let path = (link.destination as NSString).expandingTildeInPath
+        let key = "direct|\(link.id.uuidString)"
+        guard let ticket = exitGate.capture(), let execution = executions.begin(key: key) else { return }
+        worker.async { [weak self, exitGate, scriptsEnabled] in
+            let status = exitGate.perform(ticket) {
+                guard scriptsEnabled(), !execution.cancellation.isCancelled else { return nil as Int32? }
+                return Shell.run(path, [], maxOutputBytes: 64 * 1024, cancellation: execution.cancellation).status
+            } ?? nil
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.executions.finish(execution, key: key)
+                if let status, status != 0, !execution.cancellation.isCancelled, exitGate.accepts(ticket) {
+                    onFailure()
+                }
+            }
+        }
     }
 
     /// A run waits out its debounce or is going.
     var isAwaiting: Bool { pendingWorkItem != nil || !inFlight.isEmpty }
 
-    private func execute(link: CommandBarLink, argument: String) {
+    private func execute(link: CommandBarLink, argument: String, ticket: UUID) {
         pendingWorkItem = nil
+        guard exitGate.accepts(ticket) else {
+            onRetired?()
+            return
+        }
         let cacheKey = key(link.id, argument)
         let runGeneration = generation
         let path = (link.destination as NSString).expandingTildeInPath
         guard let execution = executions.begin(key: cacheKey) else { return }
         inFlight.insert(cacheKey)
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let (status, output) = Shell.run(path, [argument], maxOutputBytes: 64 * 1024,
-                                             cancellation: execution.cancellation)
-            let text = CommandBarLinks.resultText(output)
+        worker.async { [weak self, exitGate, scriptsEnabled] in
+            let result = exitGate.perform(ticket) { () -> (status: Int32, output: String)? in
+                guard scriptsEnabled(), !execution.cancellation.isCancelled else { return nil }
+                return Shell.run(path, [argument], maxOutputBytes: 64 * 1024, cancellation: execution.cancellation)
+            } ?? nil
+            let text = result.flatMap { CommandBarLinks.resultText($0.output) }
             // The hop back happens whatever the script printed: a run that
             // ends with nothing to show still has to stop counting as one in
             // flight, or that key would never be runnable again.
@@ -159,7 +203,11 @@ final class CommandBarScriptRunner {
                     return
                 }
                 self.inFlight.remove(cacheKey)
-                guard let text = text ?? (status == 0 ? nil : self.failureText) else { return }
+                guard let result, !execution.cancellation.isCancelled, exitGate.accepts(ticket) else {
+                    self.onRetired?()
+                    return
+                }
+                guard let text = text ?? (result.status == 0 ? nil : self.failureText) else { return }
                 self.cache[cacheKey] = Result(text: text)
                 self.onResult?()
             }

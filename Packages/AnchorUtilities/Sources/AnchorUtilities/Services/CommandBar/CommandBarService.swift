@@ -153,7 +153,10 @@ final class CommandBarService: ObservableObject {
     private var activationObserver: NSObjectProtocol?
 
     private var catalog: [CommandBarEntry] = [] { didSet { foldedSections[.catalog] = nil } }
-    let scriptRunner = CommandBarScriptRunner()
+    let scriptRunner = CommandBarScriptRunner(exitGate: FeatureRuntime.shared.systemActions) {
+        AppFeature.commandBar.isAvailable && CommandBarPreferences.isEnabled(
+            .links, disabledRaw: UtilityPreferences.standard.string(forKey: DefaultsKey.commandBarDisabledSources) ?? "")
+    }
     let fileSearch = CommandBarFileSearch()
     /// Which row answered which few letters, for as long as the app runs. Not
     /// stored: the bar forgets everything typed into it when it goes.
@@ -260,14 +263,19 @@ final class CommandBarService: ObservableObject {
             guard let self, self.isVisible, AppFeature.commandBar.isAvailable else { return }
             self.refreshResults()
         }
+        scriptRunner.onRetired = { [weak self] in
+            guard let self, self.isVisible else { return }
+            self.awaitsAnswers = self.fileSearch.isAwaiting || self.scriptRunner.isAwaiting
+        }
         fileSearch.onResult = { [weak self] in self?.refreshResults() }
     }
 
     // MARK: - Lifecycle
 
     func syncWithPreferences() {
-        UtilityWorkspace.shared.prepareOwnership()
         let available = AppFeature.commandBar.isAvailable
+        if !available { scriptRunner.cancelForFeatureDisable() }
+        UtilityWorkspace.shared.prepareOwnership()
         clipboardPasteGate.update(available: available)
         let enabled = available
             && UtilityPreferences.standard.bool(forKey: DefaultsKey.commandBarShortcutEnabled)
@@ -293,7 +301,6 @@ final class CommandBarService: ObservableObject {
         }
         if !available {
             hide()
-            scriptRunner.cancelForFeatureDisable()
             panel = nil
             // Uninstalled means uninstalled: the catalog, the app scan and the
             // window list all go, not just the window.
@@ -891,7 +898,9 @@ final class CommandBarService: ObservableObject {
         if let link = CommandBarLinks.directRunScript(forStableKey: key, in: CommandBarLinks.decode(
             UtilityPreferences.standard.data(forKey: DefaultsKey.commandBarLinks))) {
             guard !hiddenCache.contains(key), isEnabled(.links) else { return }
-            CommandBarCatalog.runScriptDirectly(link)
+            scriptRunner.runDirectly(link: link) {
+                NSSound.beep()
+            }
             return
         }
         // A row that would confirm, ask for input, or keep the field visible
@@ -1151,8 +1160,13 @@ final class CommandBarService: ObservableObject {
         hiddenCache = storedHiddenKeys
         // Before `reloadFileSearchCaches()`, which asks whether the Files
         // source is on.
+        let linksWereEnabled = isEnabled(.links)
         disabledCache = CommandBarPreferences.disabledSources(
             from: UtilityPreferences.standard.string(forKey: DefaultsKey.commandBarDisabledSources) ?? "")
+        if linksWereEnabled && !isEnabled(.links) {
+            scriptRunner.cancelForFeatureDisable()
+            scriptRunner.reset()
+        }
         usageCache = CommandBarUsage.decode(
             UtilityPreferences.standard.string(forKey: DefaultsKey.commandBarUsage))
         shortcutCache = rowShortcuts
