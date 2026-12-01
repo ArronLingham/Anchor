@@ -1170,6 +1170,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             ExternalMonitorController.shared.toggleExternalMonitors()
         }
 
+        KeyboardShortcuts.onKeyUp(for: .toggleBuiltInDisplayBlackout) {
+            guard Defaults[.enableShortcuts] else { return }
+            BuiltInDisplayBlackoutController.shared.toggle()
+        }
+
         KeyboardShortcuts.onKeyDown(for: .showAllDesktopDocks) {
             guard Defaults[.enableShortcuts] else { return }
             DesktopWorkspaceManager.shared.toggleShowAllDocks()

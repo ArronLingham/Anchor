@@ -39,6 +39,8 @@ public final class UtilityWorkspace: ObservableObject {
     public var onShowAnchorMenuIcon: (() -> Void)?
     public var onWindowActivityChange: ((Bool) -> Void)?
     public var onMicrophoneMuteChange: ((Bool) -> Void)?
+    /// Host action for turning the built-in display blackout on or off.
+    public var onToggleBuiltInDisplayBlackout: (() -> Void)?
     public var onReserveHostTermination: (() -> HostTerminationReservation)?
 
     lazy var host = AppDelegate()

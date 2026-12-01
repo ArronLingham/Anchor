@@ -31,6 +31,9 @@ extension KeyboardShortcuts.Name {
     static let toggleLauncher = Self("toggleLauncher", default: .init(.space, modifiers: [.option]))
     static let showAllDesktopDocks = Self("showAllDesktopDocks", default: .init(.d, modifiers: [.control, .option, .shift, .command]))
     static let toggleExternalMonitors = Self("toggleExternalMonitors", default: .init(.m, modifiers: [.control, .option, .shift, .command]))
+    /// Recovers the built-in panel after the blackout toggle. Shares the
+    /// monitor chord's uncommon four-modifier style; the unique letter is B.
+    static let toggleBuiltInDisplayBlackout = Self("toggleBuiltInDisplayBlackout", default: .init(.b, modifiers: [.control, .option, .shift, .command]))
     /// Push-to-talk: hold to dictate, release to paste the transcript.
     static let pushToTalkDictation = Self("pushToTalkDictation", default: .init(.d, modifiers: [.shift, .command]))
     static let toggleSneakPeek = Self("toggleSneakPeek", default: .init(.h, modifiers: [.command, .shift]))

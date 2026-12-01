@@ -84,6 +84,9 @@ struct LauncherCommand: Identifiable {
         LauncherCommand(id: "display.reconnect", title: "Reconnect Monitors", subtitle: "Restore disconnected external displays", symbolName: "display", keywords: ["monitor", "on", "reconnect", "restore", "lunar", "display"]) {
             ExternalMonitorController.shared.reconnectMonitors()
         },
+        LauncherCommand(id: "display.toggleBuiltInBlackout", title: "Toggle Built-in Display Blackout", subtitle: "Turn the built-in display off or back on", symbolName: "display", keywords: ["built-in", "builtin", "internal display", "blackout", "screen off", "screen on", "recover display"]) {
+            BuiltInDisplayBlackoutController.shared.toggle()
+        },
 
         // MARK: - Quick toggles
         //

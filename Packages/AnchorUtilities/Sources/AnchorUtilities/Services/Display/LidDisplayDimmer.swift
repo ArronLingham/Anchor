@@ -36,3 +36,30 @@ enum LidDisplayDimmer {
         return setBrightness(id, Float(value)) == 0
     }
 }
+
+extension UtilityWorkspace {
+    @MainActor public func builtInDisplayBlackoutTarget() -> CGDirectDisplayID? {
+        LidDisplayDimmer.builtInDisplayID()
+    }
+
+    @MainActor public func builtInDisplayBrightness() -> Double? {
+        LidDisplayDimmer.currentBrightness()
+    }
+
+    @MainActor public func setBuiltInDisplayBrightness(_ level: Double) -> Bool {
+        guard (0...1).contains(level) else { return false }
+        return LidDisplayDimmer.setBrightness(level)
+    }
+
+    @MainActor public var hasBuiltInKeyboardBacklight: Bool {
+        BrightnessService.keyboardLightIsSupported
+    }
+
+    @MainActor public func prepareBuiltInKeyboardBacklightForBlackout() -> Float? {
+        BrightnessService.shared.prepareKeyboardLightForBlackout()
+    }
+
+    @MainActor public func setBuiltInKeyboardBacklightForBlackout(_ level: Float) -> Bool {
+        BrightnessService.shared.setKeyboardLightForBlackout(level)
+    }
+}

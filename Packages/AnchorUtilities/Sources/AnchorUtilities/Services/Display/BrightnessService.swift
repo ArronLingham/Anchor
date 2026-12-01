@@ -399,6 +399,35 @@ final class BrightnessService: ObservableObject {
         keyboardLightEnabled = level > 0
     }
 
+    /// An explicit blackout takes over from any pending slider write.
+    func prepareKeyboardLightForBlackout() -> Float? {
+        finishKeyboardLightDrag()
+        if keyboardLevelWork != nil {
+            keyboardLevelWork?.cancel()
+            keyboardLevelWork = nil
+            if let level = keyboardLightLevel { setKeyboardLightForBlackout(level) }
+        }
+        refreshKeyboardLight()
+        return keyboardLightLevel
+    }
+
+    @discardableResult
+    func setKeyboardLightForBlackout(_ level: Float) -> Bool {
+        finishKeyboardLightDrag()
+        keyboardLevelWork?.cancel()
+        keyboardLevelWork = nil
+        keyboardNoticeWork?.cancel()
+        keyboardNoticeWork = nil
+        guard (0...1).contains(level), keyboardLightBridge?.setBrightness(level) == true else {
+            refreshKeyboardLight()
+            return false
+        }
+        keyboardLightLevel = level
+        keyboardLightEnabled = level > 0
+        if level > 0 { lastKeyboardLightLevel = level }
+        return true
+    }
+
     func stepKeyboardLight(direction: Int) {
         guard AppFeature.brightness.isAvailable,
               UtilityPreferences.standard.bool(forKey: DefaultsKey.keyboardBrightnessShortcutsEnabled),

@@ -503,7 +503,7 @@ final class LunarManager: ObservableObject {
     // MARK: - Helpers
 
     /// Retrieve the Lunar API key from its UserDefaults suite.
-    nonisolated private static func retrieveAPIKey() -> String? {
+    nonisolated static func retrieveAPIKey() -> String? {
         UserDefaults(suiteName: lunarDomain)?.string(forKey: apiKeyKey)
     }
 

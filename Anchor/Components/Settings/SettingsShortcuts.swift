@@ -87,6 +87,8 @@ struct Shortcuts: View {
                 Section {
                     KeyboardShortcuts.Recorder("Toggle external monitors", name: .toggleExternalMonitors)
                         .settingsHighlight(id: highlightID("Toggle external monitors"))
+                    KeyboardShortcuts.Recorder("Toggle built-in display blackout", name: .toggleBuiltInDisplayBlackout)
+                        .settingsHighlight(id: highlightID("Toggle built-in display blackout"))
                 } header: {
                     Text("Monitors")
                 }

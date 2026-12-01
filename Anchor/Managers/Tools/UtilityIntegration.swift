@@ -94,7 +94,13 @@ final class UtilityIntegration: ObservableObject {
         workspace.onMicrophoneMuteChange = { muted in
             MainActor.assumeIsolated { AudioDeviceToolsManager.shared.updateGlobalMicrophoneMute(muted) }
         }
+        workspace.onToggleBuiltInDisplayBlackout = {
+            BuiltInDisplayBlackoutController.shared.toggle()
+        }
         workspace.onReserveHostTermination = {
+            if BuiltInDisplayBlackoutController.shared.isChanging {
+                return .blocked("Wait for the built-in display brightness to finish changing.")
+            }
             let dailyCommit = GitCommitManager.reserveTermination()
             guard case .ready(let releaseDailyCommit) = dailyCommit else { return dailyCommit }
             guard let notes = AppleNotesSyncManager.reserveTermination() else {

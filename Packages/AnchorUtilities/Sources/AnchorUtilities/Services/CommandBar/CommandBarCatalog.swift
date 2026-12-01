@@ -650,6 +650,16 @@ enum CommandBarCatalog {
                 run: { _ in QuickTogglesService.runIfCurrent(quickToggleTicket) { QuickTogglesService.shared.emptyTrashConfirmed() } }))
         }
 
+        if let toggleBuiltInBlackout = UtilityWorkspace.shared.onToggleBuiltInDisplayBlackout {
+            entries.append(CommandBarEntry(
+                id: "action.builtInDisplayBlackout",
+                title: "Toggle Built-in Display Blackout",
+                subtitle: "Turn the built-in display off or back on",
+                keywords: "internal screen blackout display recovery",
+                icon: .symbol("display"),
+                run: { _ in toggleBuiltInBlackout() }))
+        }
+
         if AppFeature.urlCleaner.isAvailable {
             entries.append(CommandBarEntry(
                 id: "action.cleanURL",
