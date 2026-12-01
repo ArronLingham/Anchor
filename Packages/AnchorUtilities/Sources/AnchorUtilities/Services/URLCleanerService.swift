@@ -37,19 +37,59 @@ final class URLCleanerService: ObservableObject {
         let cleaned: URLCleaning.Result?
     }
 
+    struct ManualRequest {
+        fileprivate let exitGate: SystemActionExitGate
+        fileprivate let exitTicket: UUID
+        fileprivate let cleanerTicket: UUID
+        fileprivate let barTicket: UUID?
+
+        var isCurrent: Bool {
+            guard exitGate.accepts(exitTicket),
+                  URLCleanerService.manualGate.accepts(cleanerTicket, currentlyAvailable: AppFeature.urlCleaner.isAvailable)
+            else { return false }
+            guard let barTicket else { return true }
+            return CommandBarService.clipboardActionGate.accepts(
+                barTicket, currentlyAvailable: AppFeature.commandBar.isAvailable)
+        }
+    }
+
+    private static let manualGate = ClipboardPresentationGate()
+    private let lane: GeneralPasteboardAccess
+    private let pasteboard: () -> NSPasteboard
     private var pollerSubscription: UUID?
     private var lastChangeCount = 0
     private var pollInFlight = false
     private var pollToken: PollToken?
 
-    private init() {}
+    init(lane: GeneralPasteboardAccess = .shared, pasteboard: @escaping () -> NSPasteboard = { .general }) {
+        self.lane = lane
+        self.pasteboard = pasteboard
+    }
+
+    static func manualRequest(fromCommandBar: Bool = false) -> ManualRequest? {
+        guard let cleanerTicket = manualGate.capture(currentlyAvailable: AppFeature.urlCleaner.isAvailable)
+        else { return nil }
+        let barTicket = fromCommandBar
+            ? CommandBarService.clipboardActionGate.capture(currentlyAvailable: AppFeature.commandBar.isAvailable)
+            : nil
+        guard !fromCommandBar || barTicket != nil else { return nil }
+        let exitGate = FeatureRuntime.shared.systemActions
+        guard let exitTicket = exitGate.capture() else { return nil }
+        return ManualRequest(exitGate: exitGate, exitTicket: exitTicket,
+                             cleanerTicket: cleanerTicket, barTicket: barTicket)
+    }
+
+    private static var automaticEnabled: Bool {
+        AppFeature.urlCleaner.isAvailable && UtilityPreferences.standard.bool(forKey: DefaultsKey.urlCleanerEnabled)
+    }
 
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
-        if AppFeature.urlCleaner.isAvailable, UtilityPreferences.standard.bool(forKey: DefaultsKey.urlCleanerEnabled) {
+        Self.manualGate.update(available: AppFeature.urlCleaner.isAvailable)
+        if Self.automaticEnabled {
             start()
         } else {
-            stop()
+            stopPolling()
         }
     }
 
@@ -57,25 +97,50 @@ final class URLCleanerService: ObservableObject {
         URLCleaning.clean(text, rules: Self.rules)
     }
 
-    /// Writes on the shared lane and settles the change count on the main
-    /// queue, where the poll compares against it. The caller never waits: the
-    /// lane can be wedged behind an app that promised pasteboard content and
-    /// stopped answering (issue #887).
-    func copy(_ urlString: String) {
+    func read(_ request: ManualRequest, completion: @escaping (String, Int) -> Void) {
+        guard request.isCurrent else { return }
+        lane.async({ [pasteboard] () -> (text: String, changeCount: Int)? in
+            guard request.isCurrent else { return nil }
+            let board = pasteboard()
+            let count = board.changeCount
+            guard request.isCurrent else { return nil }
+            return (board.string(forType: .string) ?? "", count)
+        }, then: { result in
+            guard request.isCurrent, let result else { return }
+            completion(result.text, result.changeCount)
+        })
+    }
+
+    /// The original clipboard item can be replaced while a promised payload
+    /// is being fetched. Check its change count before rewriting it.
+    func copy(_ urlString: String, request: ManualRequest, replacing expectedChangeCount: Int? = nil,
+              completion: @escaping () -> Void) {
+        guard request.isCurrent else { return }
         cancelPoll()
-        lastCleaned = urlString
-        GeneralPasteboardAccess.shared.async({
-            let changeCount = Self.writeToPasteboard(urlString)
-            // Unlike a rewrite of what another app copied, this link is ours.
-            NSPasteboard.general.declareAnchorSource()
-            return changeCount
+        lane.async({ [pasteboard] () -> Int? in
+            guard request.isCurrent else { return nil }
+            let board = pasteboard()
+            return request.exitGate.perform(request.exitTicket) { () -> Int? in
+                guard expectedChangeCount == nil || board.changeCount == expectedChangeCount,
+                      request.isCurrent else { return nil }
+                Self.writeToPasteboard(urlString, on: board)
+                board.declareAnchorSource()
+                return board.changeCount
+            } ?? nil
         }, then: { [weak self] changeCount in
-            guard let self else { return }
+            guard let self, request.isCurrent, let changeCount else { return }
+            self.lastCleaned = urlString
             self.lastChangeCount = max(self.lastChangeCount, changeCount)
+            completion()
         })
     }
 
     func stop() {
+        Self.manualGate.update(available: false)
+        stopPolling()
+    }
+
+    private func stopPolling() {
         if let pollerSubscription { GeneralPasteboardPoller.shared.remove(pollerSubscription) }
         pollerSubscription = nil
         cancelPoll()
@@ -102,14 +167,14 @@ final class URLCleanerService: ObservableObject {
         let token = PollToken()
         pollToken = token
         pollInFlight = true
-        GeneralPasteboardAccess.shared.async { [weak self] in
+        lane.async { [weak self, pasteboard] in
             guard !token.isCancelled else { return }
-            let changeCount = NSPasteboard.general.changeCount
+            let changeCount = Self.automaticEnabled ? pasteboard().changeCount : nil
             DispatchQueue.main.async {
                 guard let self, self.pollToken === token else { return }
                 self.pollToken = nil
                 self.pollInFlight = false
-                guard self.isRunning else { return }
+                guard self.isRunning, let changeCount else { return }
                 self.lastChangeCount = changeCount
             }
         }
@@ -121,9 +186,11 @@ final class URLCleanerService: ObservableObject {
         let token = PollToken()
         pollToken = token
         pollInFlight = true
-        GeneralPasteboardAccess.shared.async { [weak self] in
+        lane.async { [weak self, pasteboard] in
             guard !token.isCancelled else { return }
-            let result = Self.pollPasteboard(sinceChangeCount: sinceChangeCount, token: token)
+            let result = Self.automaticEnabled
+                ? Self.pollPasteboard(pasteboard(), sinceChangeCount: sinceChangeCount, token: token)
+                : nil
             DispatchQueue.main.async {
                 guard let self, self.pollToken === token else { return }
                 self.pollToken = nil
@@ -140,8 +207,7 @@ final class URLCleanerService: ObservableObject {
 
     /// Runs only on GeneralPasteboardAccess. Reading the change count, types
     /// and payload plus any rewrite is one serialized transaction.
-    private static func pollPasteboard(sinceChangeCount: Int, token: PollToken) -> PollResult? {
-        let pasteboard = NSPasteboard.general
+    private static func pollPasteboard(_ pasteboard: NSPasteboard, sinceChangeCount: Int, token: PollToken) -> PollResult? {
         let changeCount = pasteboard.changeCount
         guard !token.isCancelled else { return nil }
         guard changeCount != sinceChangeCount else {
@@ -233,14 +299,14 @@ final class URLCleanerService: ObservableObject {
         let source = pasteboard.string(forType: .source)
         // Another app may have copied since the read. Nothing compares and
         // swaps across processes, so this narrows the window, not closes it.
-        guard !token.isCancelled, pasteboard.changeCount == changeCount else {
+        guard !token.isCancelled, pasteboard.changeCount == changeCount, automaticEnabled else {
             return PollResult(changeCount: changeCount, cleaned: nil)
         }
 
         // The app the copy named as its source stays named, and a copy from
         // another device stays marked as one, so the clipboard history does
         // not credit the cleaned link to the app in front.
-        let rewrittenChangeCount = writeToPasteboard(cleaned.url, source: source,
+        let rewrittenChangeCount = writeToPasteboard(cleaned.url, on: pasteboard, source: source,
                                                      remote: types.contains("com.apple.is-remote-clipboard"))
         return PollResult(changeCount: rewrittenChangeCount, cleaned: cleaned)
     }
@@ -254,8 +320,8 @@ final class URLCleanerService: ObservableObject {
     }
 
     @discardableResult
-    private static func writeToPasteboard(_ urlString: String, source: String? = nil, remote: Bool = false) -> Int {
-        let pasteboard = NSPasteboard.general
+    private static func writeToPasteboard(_ urlString: String, on pasteboard: NSPasteboard,
+                                         source: String? = nil, remote: Bool = false) -> Int {
         pasteboard.clearContents()
         pasteboard.setString(urlString, forType: .string)
         pasteboard.setString(urlString, forType: urlType)

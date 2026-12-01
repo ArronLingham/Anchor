@@ -146,17 +146,15 @@ struct PanelURLCleanerView: View {
     /// clipboard services on AppKit's pasteboard cache and hang the button
     /// (and with it the app) on a promised flavour nobody renders any more.
     private func paste() {
-        GeneralPasteboardAccess.shared.async({
-            NSPasteboard.general.string(forType: .string) ?? ""
-        }, then: { pasted in
+        guard let request = URLCleanerService.manualRequest() else { return }
+        cleaner.read(request) { pasted, _ in
             self.input = pasted
-        })
+        }
     }
 
     private func copy() {
-        guard let url = result?.url else { return }
-        cleaner.copy(url)
-        copied = url
+        guard let url = result?.url, let request = URLCleanerService.manualRequest() else { return }
+        cleaner.copy(url, request: request) { copied = url }
     }
 
     private func clearInput() {

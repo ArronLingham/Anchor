@@ -251,7 +251,7 @@ final class CommandBarService: ObservableObject {
     /// The system only shows its Accessibility prompt once; after that a
     /// refusal is a beep, the pattern the other quick tools follow.
     private var promptedForAccessibility = false
-    private let clipboardPasteGate = ClipboardPresentationGate()
+    static let clipboardActionGate = ClipboardPresentationGate()
     private var restartObserver: NSObjectProtocol?
     private var restartPID: pid_t?
     private var restartURL: URL?
@@ -276,7 +276,7 @@ final class CommandBarService: ObservableObject {
         let available = AppFeature.commandBar.isAvailable
         if !available { scriptRunner.cancelForFeatureDisable() }
         UtilityWorkspace.shared.prepareOwnership()
-        clipboardPasteGate.update(available: available)
+        Self.clipboardActionGate.update(available: available)
         let enabled = available
             && UtilityPreferences.standard.bool(forKey: DefaultsKey.commandBarShortcutEnabled)
         let shortcut = GlobalShortcut.saved(for: DefaultsKey.commandBarShortcut,
@@ -2870,7 +2870,7 @@ final class CommandBarService: ObservableObject {
     /// clipboard, wait for a clean keyboard and press ⌘V for the person.
     private func paste(_ entry: ClipboardHistoryEntry) {
         guard let ticket = ClipboardHistoryService.availabilityTicket(),
-              let commandBarTicket = clipboardPasteGate.capture(currentlyAvailable: AppFeature.commandBar.isAvailable),
+              let commandBarTicket = Self.clipboardActionGate.capture(currentlyAvailable: AppFeature.commandBar.isAvailable),
               let target = NSWorkspace.shared.frontmostApplication,
               target.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
         hide()
@@ -2887,8 +2887,8 @@ final class CommandBarService: ObservableObject {
             }
             return
         }
-        let whileAllowed = { [clipboardPasteGate] in
-            clipboardPasteGate.accepts(commandBarTicket, currentlyAvailable: AppFeature.commandBar.isAvailable)
+        let whileAllowed = {
+            Self.clipboardActionGate.accepts(commandBarTicket, currentlyAvailable: AppFeature.commandBar.isAvailable)
                 && ClipboardHistoryService.acceptsAvailabilityTicket(ticket)
         }
         ClipboardHistoryService.shared.copyForPaste([entry], whileAllowed: whileAllowed) { count in

@@ -664,14 +664,14 @@ enum CommandBarCatalog {
                 run: { _ in toggleBuiltInBlackout() }))
         }
 
-        if AppFeature.urlCleaner.isAvailable {
+        if let request = URLCleanerService.manualRequest(fromCommandBar: true) {
             entries.append(CommandBarEntry(
                 id: "action.cleanURL",
                 title: bar.actionCleanURL,
                 subtitle: area(.urlCleaner),
                 keywords: s.urlCleanerName,
                 icon: .symbol("link"),
-                run: { _ in cleanClipboardURL() }))
+                run: { _ in cleanClipboardURL(request) }))
         }
 
         if let availability = WindowLayoutService.captureAvailability() {
@@ -1550,7 +1550,7 @@ enum CommandBarCatalog {
             keepsBarOpen: true,
             run: { _ in useInSearch(text) }))
 
-        if AppFeature.urlCleaner.isAvailable,
+        if let request = URLCleanerService.manualRequest(fromCommandBar: true),
            let cleaned = URLCleanerService.shared.clean(text), cleaned.url != text {
             entries.append(CommandBarEntry(
                 id: "selection.cleanLink",
@@ -1559,11 +1559,13 @@ enum CommandBarCatalog {
                 keywords: L10n.shared.s.urlCleanerName,
                 icon: .symbol("link"),
                 run: { _ in
-                    URLCleanerService.shared.copy(cleaned.url)
-                    QuickToolHUD.show(icon: "link", message: cleaned.removed.isEmpty
-                        ? L10n.shared.s.urlCleanerCleaned
-                        : String(format: L10n.shared.s.urlCleanerRemovedFormat,
-                                 cleaned.removed.joined(separator: ", ")))
+                    guard request.isCurrent else { return }
+                    URLCleanerService.shared.copy(cleaned.url, request: request) {
+                        QuickToolHUD.show(icon: "link", message: cleaned.removed.isEmpty
+                            ? L10n.shared.s.urlCleanerCleaned
+                            : String(format: L10n.shared.s.urlCleanerRemovedFormat,
+                                     cleaned.removed.joined(separator: ", ")))
+                    }
                 }))
         }
 
@@ -1794,32 +1796,31 @@ enum CommandBarCatalog {
     /// Reads through the shared lane like every other clipboard row: a direct
     /// main-thread read races the lane's readers and freezes the app on a
     /// promised flavour nobody is left to render (issue #887).
-    private static func cleanClipboardURL() {
-        GeneralPasteboardAccess.shared.async({
-            NSPasteboard.general.string(forType: .string)
-        }, then: { raw in
+    private static func cleanClipboardURL(_ request: URLCleanerService.ManualRequest) {
+        guard request.isCurrent else { return }
+        let cleaner = URLCleanerService.shared
+        cleaner.read(request) { raw, changeCount in
             let s = L10n.shared.s
-            guard let raw,
-                  !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                QuickToolHUD.show(icon: "link", message: s.urlCleanerNoURL)
-                return
-            }
-            let cleaned = URLCleanerService.shared.clean(raw)
+            let cleaned = cleaner.clean(raw)
             switch URLCleaning.outcome(for: cleaned, input: raw) {
             case .notAURL:
                 QuickToolHUD.show(icon: "link", message: s.urlCleanerNoURL)
             case .unchanged:
                 QuickToolHUD.show(icon: "checkmark.circle", message: s.urlCleanerNoChange)
             case .rewritten:
-                cleaned.map { URLCleanerService.shared.copy($0.url) }
-                QuickToolHUD.show(icon: "link", message: s.urlCleanerCleaned)
+                guard let cleaned else { return }
+                cleaner.copy(cleaned.url, request: request, replacing: changeCount) {
+                    QuickToolHUD.show(icon: "link", message: s.urlCleanerCleaned)
+                }
             case .removed(let names):
-                cleaned.map { URLCleanerService.shared.copy($0.url) }
-                QuickToolHUD.show(icon: "link",
-                                  message: String(format: s.urlCleanerRemovedFormat,
-                                                  names.joined(separator: ", ")))
+                guard let cleaned else { return }
+                cleaner.copy(cleaned.url, request: request, replacing: changeCount) {
+                    QuickToolHUD.show(icon: "link",
+                                      message: String(format: s.urlCleanerRemovedFormat,
+                                                      names.joined(separator: ", ")))
+                }
             }
-        })
+        }
     }
 
     /// Brightness lands on the display under the pointer, the screen where
