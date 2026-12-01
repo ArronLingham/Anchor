@@ -31,8 +31,15 @@ final class AIAssistantManager: ObservableObject {
     private var keyCheckRevision = 0
     private var keyCheckSession: UInt64?
     private var savedKeySession: UInt64?
+    private var savedKeyRead: Task<AIAssistantCredential.ReadResult?, Never>?
     @Published private var authorizedKeys: [AIProvider: [String]] = [:]
-    private var keyReadTasks: [AIProvider: Task<AIAssistantCredential.ReadResult, Never>] = [:]
+    private struct KeyRead {
+        let id = UUID()
+        let session: UInt64
+        let version: Int
+        let task: Task<AIAssistantCredential.ReadResult?, Never>
+    }
+    private var keyReadTasks: [AIProvider: KeyRead] = [:]
     private var keyVersions: [AIProvider: Int] = [:]
     @Published private var keyAccessRequired = Set<AIProvider>()
 
@@ -89,8 +96,14 @@ final class AIAssistantManager: ObservableObject {
             isCheckingKeys = false
         }
         if let savedKeySession, !session.allows(savedKeySession, enabled: true) {
+            savedKeyRead?.cancel()
+            savedKeyRead = nil
             self.savedKeySession = nil
             isLoadingSavedKeys = false
+        }
+        for (provider, read) in keyReadTasks where !session.allows(read.session, enabled: true) {
+            read.task.cancel()
+            keyReadTasks.removeValue(forKey: provider)
         }
     }
 
@@ -144,19 +157,36 @@ final class AIAssistantManager: ObservableObject {
         guard isCurrentSession(token) else { return [] }
         if let cached = authorizedKeys[provider] { return cached }
         let version = keyVersions[provider, default: 0]
-        let task = keyReadTasks[provider] ?? Task.detached(priority: .utility) {
-            AIAssistantCredential.readResult(provider: provider)
+        let read: KeyRead
+        if let pending = keyReadTasks[provider], pending.session == token, pending.version == version {
+            read = pending
+        } else {
+            keyReadTasks[provider]?.task.cancel()
+            read = KeyRead(session: token, version: version,
+                           task: readCredentials(for: provider, session: token))
+            keyReadTasks[provider] = read
         }
-        keyReadTasks[provider] = task
-        let result = await task.value
-        keyReadTasks[provider] = nil
-        guard isCurrentSession(token) else { return [] }
+        let result = await read.task.value
+        if keyReadTasks[provider]?.id == read.id {
+            keyReadTasks.removeValue(forKey: provider)
+        }
+        guard isCurrentSession(token), let result else { return [] }
         if keyVersions[provider, default: 0] == version {
             authorizedKeys[provider] = result.keys
             if result.requiresAuthorization { keyAccessRequired.insert(provider) }
             else { keyAccessRequired.remove(provider) }
         }
         return authorizedKeys[provider] ?? []
+    }
+
+    private func readCredentials(for provider: AIProvider, session token: UInt64,
+                                 allowAuthentication: Bool = false) -> Task<AIAssistantCredential.ReadResult?, Never> {
+        let session = self.session
+        return Task.detached(priority: allowAuthentication ? .userInitiated : .utility) {
+            guard !Task.isCancelled,
+                  session.allows(token, enabled: Defaults[.enableAIAssistant]) else { return nil }
+            return AIAssistantCredential.readResult(provider: provider, allowAuthentication: allowAuthentication)
+        }
     }
 
     /// Only an explicit Settings action may ask macOS for saved-key access.
@@ -170,15 +200,16 @@ final class AIAssistantManager: ObservableObject {
         let version = keyVersions[provider, default: 0]
         savedKeySession = token
         isLoadingSavedKeys = true
+        let read = readCredentials(for: provider, session: token, allowAuthentication: true)
+        savedKeyRead = read
         Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) {
-                AIAssistantCredential.readResult(provider: provider, allowAuthentication: true)
-            }.value
+            let result = await read.value
             guard let self else { return }
             guard self.savedKeySession == token else { return }
+            self.savedKeyRead = nil
             self.savedKeySession = nil
             self.isLoadingSavedKeys = false
-            guard self.isCurrentSession(token), self.keyCheckRevision == revision,
+            guard let result, self.isCurrentSession(token), self.keyCheckRevision == revision,
                   self.keyVersions[provider, default: 0] == version else { return }
             if result.requiresAuthorization { self.keyAccessRequired.insert(provider) }
             else {
@@ -190,7 +221,7 @@ final class AIAssistantManager: ObservableObject {
     }
 
     func setKeys(_ keys: [String], for provider: AIProvider) -> Bool {
-        guard !isCheckingKeys, !needsSavedKeyAccess(for: provider) else { return false }
+        guard currentSession() != nil, !isCheckingKeys, !needsSavedKeyAccess(for: provider) else { return false }
         let ok = AIAssistantCredential.write(keys, provider: provider)
         if ok {
             keyCheckRevision += 1
@@ -204,6 +235,7 @@ final class AIAssistantManager: ObservableObject {
     }
 
     func clearKeys(for provider: AIProvider) {
+        guard currentSession() != nil else { return }
         if AIAssistantCredential.delete(provider: provider) {
             keyCheckRevision += 1
             keyVersions[provider, default: 0] += 1
