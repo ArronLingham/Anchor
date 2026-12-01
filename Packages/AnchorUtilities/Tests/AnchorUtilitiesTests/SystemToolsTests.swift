@@ -62,6 +62,50 @@ final class SystemToolsTests: XCTestCase {
     }
 
     @MainActor
+    func testRetiringInFlightSampleSkipsLaterReadsAndRunsPendingPlan() async throws {
+        let domain = "Anchor.monitor-in-flight-test." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(true, forKey: AppFeature.monitorNetwork.availabilityKey)
+        defaults.set(true, forKey: AppFeature.connectedDevices.availabilityKey)
+
+        let oldNetworkReadStarted = expectation(description: "Old batch enters the network sampler")
+        let finishOldNetworkRead = DispatchSemaphore(value: 0)
+        let networkSampler = NetworkSampler(counterReader: {
+            oldNetworkReadStarted.fulfill()
+            _ = finishOldNetworkRead.wait(timeout: .now() + 10)
+            return NetworkCounters(received: 1_000, sent: 500)
+        }, processReader: { nil })
+        var deviceReadCount = 0 // Accessed on the monitor's serial hardware queue.
+        let monitor = SystemMonitor(preferences: defaults, observePower: false,
+                                    networkSampler: networkSampler, readConnectedDevices: {
+            deviceReadCount += 1
+            return [ConnectedUSBDevice(id: String(deviceReadCount), name: "Test device",
+                                       vendorName: nil, vendorId: 1, productId: 1, locationId: 0)]
+        })
+        monitor.setInterval(seconds: 60)
+        let currentDevicesPublished = expectation(description: "Replacement plan publishes its device sample")
+        var publishedDeviceIDs: [String] = []
+        let observation = monitor.$snapshot.dropFirst().sink { snapshot in
+            publishedDeviceIDs.append(contentsOf: snapshot.connectedDevices.map(\.id))
+            currentDevicesPublished.fulfill()
+        }
+        defer {
+            observation.cancel()
+            monitor.setMenuPanelNeeds(.none)
+        }
+
+        monitor.setMenuPanelNeeds(SystemMonitorPanelNeeds(network: true, connectedDevices: true))
+        await fulfillment(of: [oldNetworkReadStarted], timeout: 3)
+        monitor.setMenuPanelNeeds(.none)
+        monitor.setMenuPanelNeeds(SystemMonitorPanelNeeds(connectedDevices: true))
+        finishOldNetworkRead.signal()
+
+        await fulfillment(of: [currentDevicesPublished], timeout: 3)
+        XCTAssertEqual(publishedDeviceIDs, ["1"], "Only the replacement batch may enter the device sampler")
+    }
+
+    @MainActor
     func testConnectedDeviceDemandResyncsWithoutStoppingOtherMetrics() {
         let domain = "Anchor.monitor-device-test." + UUID().uuidString
         let defaults = UserDefaults(suiteName: domain)!
@@ -100,6 +144,88 @@ final class SystemToolsTests: XCTestCase {
         monitor.planDidChange()
         XCTAssertTrue(monitor.hasScheduledSampling, "The saved pin must resume without being recreated")
         monitor.setMenuBarActive(false)
+        XCTAssertFalse(monitor.hasScheduledSampling)
+    }
+
+    @MainActor
+    func testAnOpenMonitorDoesNotResumeInactivePinsOrAlerts() {
+        let domain = "Anchor.monitor-owners-test." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: domain)!
+        defer { defaults.removePersistentDomain(forName: domain) }
+        for feature in [AppFeature.monitorCPU, .monitorDisk, .monitorMemory] {
+            defaults.set(true, forKey: feature.availabilityKey)
+        }
+        defaults.set(true, forKey: DefaultsKey.monitorBackgroundSampling)
+        defaults.set(true, forKey: DefaultsKey.menuBarDiskUsage)
+        defaults.set(true, forKey: DefaultsKey.monitorAlertMemory)
+        let monitor = SystemMonitor(preferences: defaults, observePower: false)
+        monitor.setMenuPanelNeeds(SystemMonitorPanelNeeds(cpu: true))
+        func kinds() -> Set<String> { Set(monitor.requestedSamplingKinds(defaults: defaults)) }
+        XCTAssertEqual(kinds(), ["cpu"])
+
+        monitor.setMenuBarActive(true)
+        XCTAssertEqual(kinds(), ["cpu", "disk"])
+        monitor.setAlertsActive(true)
+        XCTAssertEqual(kinds(), ["cpu", "disk", "memory"])
+        monitor.setMenuBarActive(false)
+        XCTAssertEqual(kinds(), ["cpu", "memory"])
+        defaults.set(false, forKey: DefaultsKey.monitorBackgroundSampling)
+        monitor.planDidChange()
+        XCTAssertEqual(kinds(), ["cpu"])
+        XCTAssertTrue(monitor.hasScheduledSampling)
+        monitor.setMenuPanelNeeds(.none)
+        XCTAssertFalse(monitor.hasScheduledSampling)
+    }
+
+    @MainActor
+    func testRemovingGPUOwnerCancelsDeferredReadWhileCPUStaysActive() {
+        let domain = "Anchor.monitor-gpu-test." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: domain)!
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(true, forKey: AppFeature.monitorCPU.availabilityKey)
+        defaults.set(true, forKey: AppFeature.monitorGPU.availabilityKey)
+        let monitor = SystemMonitor(preferences: defaults, observePower: false)
+        monitor.setMenuPanelNeeds(SystemMonitorPanelNeeds(cpu: true))
+        monitor.setNotchDetailNeeds(SystemMonitorPanelNeeds(gpu: true))
+        XCTAssertTrue(monitor.hasDeferredGPURefresh)
+
+        defaults.set(false, forKey: AppFeature.monitorGPU.availabilityKey)
+        monitor.planDidChange()
+        XCTAssertFalse(monitor.hasDeferredGPURefresh)
+        XCTAssertTrue(monitor.hasScheduledSampling)
+        defaults.set(true, forKey: AppFeature.monitorGPU.availabilityKey)
+        monitor.planDidChange()
+        XCTAssertFalse(monitor.hasDeferredGPURefresh, "Re-enabling GPU does not revive the old deferred read")
+        monitor.suppressGPUReadsForTransientUI()
+        XCTAssertTrue(monitor.hasDeferredGPURefresh)
+        monitor.setNotchDetailNeeds(.none)
+        XCTAssertFalse(monitor.hasDeferredGPURefresh)
+        monitor.setMenuPanelNeeds(.none)
+        XCTAssertFalse(monitor.hasScheduledSampling)
+    }
+
+    @MainActor
+    func testPowerSourceObserverFollowsLastPowerConsumer() throws {
+        try XCTSkipUnless(PowerSampler.hasInternalBattery, "Requires a Mac with an internal battery")
+        let domain = "Anchor.monitor-power-source-test." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: domain)!
+        defer { defaults.removePersistentDomain(forName: domain) }
+        defaults.set(true, forKey: AppFeature.monitorCPU.availabilityKey)
+        defaults.set(true, forKey: AppFeature.monitorPower.availabilityKey)
+        let monitor = SystemMonitor(preferences: defaults)
+        XCTAssertFalse(monitor.hasPowerSourceObservation)
+        monitor.setMenuPanelNeeds(SystemMonitorPanelNeeds(power: true, cpu: true))
+        XCTAssertTrue(monitor.hasPowerSourceObservation)
+        let nativeStats = UUID()
+        monitor.acquireAnchorStats(nativeStats)
+
+        defaults.set(false, forKey: AppFeature.monitorPower.availabilityKey)
+        monitor.planDidChange()
+        XCTAssertTrue(monitor.hasPowerSourceObservation, "Native Stats still owns power observation")
+        monitor.releaseAnchorStats(nativeStats)
+        XCTAssertFalse(monitor.hasPowerSourceObservation)
+        XCTAssertTrue(monitor.hasScheduledSampling, "CPU remains an independent consumer")
+        monitor.setMenuPanelNeeds(.none)
         XCTAssertFalse(monitor.hasScheduledSampling)
     }
 

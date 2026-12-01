@@ -9,7 +9,7 @@ import IOKit.ps
 
 /// Retires queued monitor work when its demand or foreground mode changes.
 /// The hardware queue cannot cancel a synchronous read already in progress,
-/// but it can avoid starting an obsolete batch and must never publish one.
+/// but it can stop admitting new reads and must never publish an obsolete batch.
 final class SystemMonitorSamplingGate {
     private let lock = NSLock()
     private var generation: UInt64 = 0
@@ -149,6 +149,7 @@ final class SystemMonitor: ObservableObject {
     @Published private(set) var snapshot = SystemSnapshot()
 
     private let preferences: UserDefaults
+    private let observePower: Bool
     private let queue = DispatchQueue(label: "com.vorssaint.utils.system-monitor", qos: .utility)
     private var timer: Timer?
     private var intervalSeconds = 2
@@ -164,6 +165,7 @@ final class SystemMonitor: ObservableObject {
     private var pendingRefresh = false
     private var pendingRefreshSuppressesGPU = false
     private var suppressGPUReadsUntil: TimeInterval = 0
+    private var deferredGPURefresh: DispatchWorkItem?
 
     // SMC sensors
     private var smc: SMCClient?
@@ -183,12 +185,12 @@ final class SystemMonitor: ObservableObject {
     private var cpuTemperaturePlatform: CPUTemperaturePlatform = .generic
 
     // Samplers
-    private let networkSampler = NetworkSampler()
+    private let networkSampler: NetworkSampler
     private let diskSampler = DiskSampler()
     private let peripheralBatterySampler = PeripheralBatterySampler()
     private let cpuCoreSampler = CPUCoreSampler()
     private var powerSampler: PowerSampler?
-    private let usbSampler = USBDeviceSampler()
+    private let readConnectedDevices: () -> [ConnectedUSBDevice]
 
     // Running state
     private var previousCPUTicks: (busy: UInt64, total: UInt64, time: TimeInterval)?
@@ -233,9 +235,16 @@ final class SystemMonitor: ObservableObject {
     private var powerHistory: MetricHistory
     private var batteryHistory: MetricHistory
     private var powerSourceRunLoopSource: CFRunLoopSource?
+    private var powerObservationRequested = false
 
-    init(preferences: UserDefaults = UtilityPreferences.standard, observePower: Bool = true) {
+    init(preferences: UserDefaults = UtilityPreferences.standard,
+         observePower: Bool = true,
+         networkSampler: NetworkSampler = NetworkSampler(),
+         readConnectedDevices: @escaping () -> [ConnectedUSBDevice] = USBDeviceSampler().sample) {
         self.preferences = preferences
+        self.observePower = observePower
+        self.networkSampler = networkSampler
+        self.readConnectedDevices = readConnectedDevices
         cpuHistory = MetricHistory(capacity: historyCapacity)
         gpuHistory = MetricHistory(capacity: historyCapacity)
         memoryHistory = MetricHistory(capacity: historyCapacity)
@@ -246,14 +255,12 @@ final class SystemMonitor: ObservableObject {
         diskWriteHistory = MetricHistory(capacity: historyCapacity)
         powerHistory = MetricHistory(capacity: historyCapacity)
         batteryHistory = MetricHistory(capacity: historyCapacity)
-        if observePower && PowerSampler.hasInternalBattery {
-            installPowerSourceObserver()
-        }
     }
 
     deinit {
+        deferredGPURefresh?.cancel()
         if let powerSourceRunLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSourceRunLoopSource, .defaultMode)
+            CFRunLoopSourceInvalidate(powerSourceRunLoopSource)
         }
     }
 
@@ -267,11 +274,11 @@ final class SystemMonitor: ObservableObject {
         powerSourceRunLoopSource = IOPSNotificationCreateRunLoopSource({ context in
             guard let context else { return }
             let monitor = Unmanaged<SystemMonitor>.fromOpaque(context).takeUnretainedValue()
-            DispatchQueue.main.async {
-                guard monitor.shouldRun,
-                      monitor.currentPlan(defaults: monitor.preferences).needPower else { return }
-                monitor.refresh()
-            }
+            // The main run loop delivers this source. Do not queue a callback
+            // that can survive removal and enter a new observation session.
+            guard monitor.powerObservationRequested, monitor.shouldRun,
+                  monitor.currentPlan(defaults: monitor.preferences).needPower else { return }
+            monitor.refresh()
         }, context)?.takeRetainedValue()
         if let powerSourceRunLoopSource {
             CFRunLoopAddSource(CFRunLoopGetMain(), powerSourceRunLoopSource, .defaultMode)
@@ -431,9 +438,9 @@ final class SystemMonitor: ObservableObject {
     /// would sit on its placeholder until the next wake (up to 60 s), so a
     /// changed plan resamples right away.
     private func resyncIfPlanChanged() {
-        syncPeripheralBatterySampling()
-        guard shouldSample() else { stopTimerIfIdle(); return }
         let plan = currentPlan(defaults: preferences)
+        guard shouldRun, plan.any else { stopTimerIfIdle(); return }
+        syncSamplingResources(plan: plan)
         let planChanged = plan != lastSyncedPlan
             || foregroundVisible != lastSyncedForeground
         let timerStopped = timer == nil
@@ -472,12 +479,18 @@ final class SystemMonitor: ObservableObject {
     }
 
     private func scheduleDeferredGPURefreshIfNeeded() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
-            guard let self,
-                  self.shouldRun,
+        guard shouldRun, currentPlan(defaults: preferences).needGPUUsage else { return }
+        deferredGPURefresh?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.deferredGPURefresh = nil
+            guard self.shouldRun,
                   self.currentPlan(defaults: self.preferences).needGPUUsage else { return }
             self.refresh()
         }
+        deferredGPURefresh = work
+        let delay = max(0.9, suppressGPUReadsUntil - ProcessInfo.processInfo.systemUptime)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     /// True while at least one full monitor surface (Settings or onboarding) is
@@ -568,54 +581,61 @@ final class SystemMonitor: ObservableObject {
         let panelBattery = hasInternalBattery
             && ((panelNeedsPower && defaults.bool(forKey: DefaultsKey.monitorSysBattery)) || menuPanelNeeds.battery)
         let panelTemps = panelNeedsSystem && defaults.bool(forKey: DefaultsKey.monitorSysTemps)
-        let alertCPU = defaults.bool(forKey: DefaultsKey.monitorAlertCPU)
-        let alertCPUTemperature = defaults.bool(forKey: DefaultsKey.monitorAlertCPUTemperature)
+        let background = defaults.bool(forKey: DefaultsKey.monitorBackgroundSampling)
+        func pinned(_ key: String) -> Bool {
+            background && menuBarActive && defaults.bool(forKey: key)
+        }
+        func alert(_ key: String) -> Bool {
+            background && alertsActive && defaults.bool(forKey: key)
+        }
+        let alertCPU = alert(DefaultsKey.monitorAlertCPU)
+        let alertCPUTemperature = alert(DefaultsKey.monitorAlertCPUTemperature)
         let alertBatteryTemperature = hasInternalBattery
-            && defaults.bool(forKey: DefaultsKey.monitorAlertBatteryTemperature)
-        let alertMemory = defaults.bool(forKey: DefaultsKey.monitorAlertMemory)
-        let alertDisk = defaults.bool(forKey: DefaultsKey.monitorAlertDisk)
-        let alertBattery = hasInternalBattery && defaults.bool(forKey: DefaultsKey.monitorAlertBattery)
+            && alert(DefaultsKey.monitorAlertBatteryTemperature)
+        let alertMemory = alert(DefaultsKey.monitorAlertMemory)
+        let alertDisk = alert(DefaultsKey.monitorAlertDisk)
+        let alertBattery = hasInternalBattery && alert(DefaultsKey.monitorAlertBattery)
 
-        plan.needCPU = panelCPU || defaults.bool(forKey: DefaultsKey.menuBarCPU) || alertCPU
+        plan.needCPU = panelCPU || pinned(DefaultsKey.menuBarCPU) || alertCPU
         // Per-core bars live under the panel's CPU row only: a CPU shown in the
         // menu bar or watched by an alert never reads every core.
         plan.needCPUCores = menuPanelNeeds.system
             && defaults.bool(forKey: DefaultsKey.monitorSysCPU)
             && defaults.bool(forKey: DefaultsKey.monitorSysCPUCores)
-        plan.needMemory = panelMemory || defaults.bool(forKey: DefaultsKey.menuBarMemory) || alertMemory
-        plan.needNetwork = panelNeedsNetwork || defaults.bool(forKey: DefaultsKey.menuBarNetwork)
+        plan.needMemory = panelMemory || pinned(DefaultsKey.menuBarMemory) || alertMemory
+        plan.needNetwork = panelNeedsNetwork || pinned(DefaultsKey.menuBarNetwork)
         plan.needDisk = panelNeedsDisk
-            || defaults.bool(forKey: DefaultsKey.menuBarDiskUsage)
-            || defaults.bool(forKey: DefaultsKey.menuBarDiskActivity)
+            || pinned(DefaultsKey.menuBarDiskUsage)
+            || pinned(DefaultsKey.menuBarDiskActivity)
             || alertDisk
         plan.needPower = panelNeedsPower || panelBattery
-            || defaults.bool(forKey: DefaultsKey.menuBarPower)
-            || (hasInternalBattery && defaults.bool(forKey: DefaultsKey.menuBarBattery))
-            || (hasInternalBattery && defaults.bool(forKey: DefaultsKey.menuBarBatteryTime))
+            || pinned(DefaultsKey.menuBarPower)
+            || (hasInternalBattery && pinned(DefaultsKey.menuBarBattery))
+            || (hasInternalBattery && pinned(DefaultsKey.menuBarBatteryTime))
             || alertBattery
-        plan.needPowerDraw = defaults.bool(forKey: DefaultsKey.menuBarPower)
-        plan.needPeripheralBattery = menuPanelNeeds.peripheralBattery || notchAccessoryMonitoring
-            || defaults.bool(forKey: DefaultsKey.menuBarPeripheralBattery)
-        plan.needGPUUsage = panelGPU || defaults.bool(forKey: DefaultsKey.menuBarGPU)
+        plan.needPowerDraw = pinned(DefaultsKey.menuBarPower)
+        plan.needPeripheralBattery = menuPanelNeeds.peripheralBattery || (background && notchAccessoryMonitoring)
+            || pinned(DefaultsKey.menuBarPeripheralBattery)
+        plan.needGPUUsage = panelGPU || pinned(DefaultsKey.menuBarGPU)
         plan.needCPUTemperature = panelTemps || menuPanelNeeds.cpuTemperature ||
-            defaults.bool(forKey: DefaultsKey.menuBarCPUTemperature) || alertCPUTemperature
+            pinned(DefaultsKey.menuBarCPUTemperature) || alertCPUTemperature
         plan.needGPUTemperature = panelTemps || menuPanelNeeds.gpuTemperature ||
-            defaults.bool(forKey: DefaultsKey.menuBarGPUTemperature)
+            pinned(DefaultsKey.menuBarGPUTemperature)
         plan.needBatteryTemperature = hasInternalBattery && (
             (panelNeedsPower && defaults.bool(forKey: DefaultsKey.monitorPwrTemperature))
                 || menuPanelNeeds.batteryTemperature
-                || defaults.bool(forKey: DefaultsKey.menuBarBatteryTemperature) || alertBatteryTemperature)
+                || pinned(DefaultsKey.menuBarBatteryTemperature) || alertBatteryTemperature)
         if defaults.bool(forKey: AppFeature.fanControl.availabilityKey),
            Self.fanTelemetryAvailable {
             plan.needFanSpeed = fullMonitorVisible || menuPanelNeeds.fanSpeed
-                || defaults.bool(forKey: DefaultsKey.menuBarFanSpeed)
+                || pinned(DefaultsKey.menuBarFanSpeed)
         }
         // The island preview in Settings shows the device card too; the
         // panel's System card reads USB only for its device row's count.
         plan.needConnectedDevices = fullMonitorVisible
             || (menuPanelNeeds.system && defaults.bool(forKey: DefaultsKey.monitorSysConnectedDevices))
             || menuPanelNeeds.connectedDevices
-            || defaults.bool(forKey: DefaultsKey.menuBarConnectedDevices)
+            || pinned(DefaultsKey.menuBarConnectedDevices)
 
         // The hub gates whole metric families: an unavailable metric never
         // samples, no matter what is pinned, shown or alerting.
@@ -654,50 +674,51 @@ final class SystemMonitor: ObservableObject {
             plan.needPower = hasInternalBattery
             plan.needBatteryTemperature = hasInternalBattery
         }
-        if !defaults.bool(forKey: DefaultsKey.monitorBackgroundSampling) {
-            // Saved pins and alerts must not widen the demand of a visible page.
-            plan.needCPU = plan.needCPU && (panelCPU || !anchorStatsClients.isEmpty)
-            plan.needMemory = plan.needMemory && (panelMemory || !anchorStatsClients.isEmpty)
-            plan.needGPUUsage = plan.needGPUUsage && (panelGPU || !anchorStatsClients.isEmpty)
-            plan.needCPUTemperature = plan.needCPUTemperature && (panelTemps || menuPanelNeeds.cpuTemperature || !anchorStatsClients.isEmpty)
-            plan.needGPUTemperature = plan.needGPUTemperature && (panelTemps || menuPanelNeeds.gpuTemperature || !anchorStatsClients.isEmpty)
-            plan.needBatteryTemperature = plan.needBatteryTemperature && ((panelNeedsPower && defaults.bool(forKey: DefaultsKey.monitorPwrTemperature)) || menuPanelNeeds.batteryTemperature || !anchorStatsClients.isEmpty)
-            plan.needNetwork = plan.needNetwork && (panelNeedsNetwork || !anchorStatsClients.isEmpty)
-            plan.needDisk = plan.needDisk && panelNeedsDisk
-            plan.needPower = plan.needPower && (panelNeedsPower || panelBattery || !anchorStatsClients.isEmpty)
-            plan.needPowerDraw = false
-            plan.needPeripheralBattery = plan.needPeripheralBattery && menuPanelNeeds.peripheralBattery
-            plan.needFanSpeed = plan.needFanSpeed && (fullMonitorVisible || menuPanelNeeds.fanSpeed)
-            plan.needConnectedDevices = plan.needConnectedDevices && (fullMonitorVisible || menuPanelNeeds.connectedDevices || (menuPanelNeeds.system && defaults.bool(forKey: DefaultsKey.monitorSysConnectedDevices)))
-        }
         return plan
     }
 
     // Read-only diagnostics also exercise the actual plan in lifecycle tests.
     var hasScheduledSampling: Bool { timer != nil }
+    var hasDeferredGPURefresh: Bool { deferredGPURefresh != nil }
+    var hasPowerSourceObservation: Bool { powerSourceRunLoopSource != nil }
     func requestedSamplingKinds(defaults: UserDefaults) -> [String] {
         Self.neededKinds(of: currentPlan(defaults: defaults)).map(\.rawValue)
     }
 
-    private func syncPeripheralBatterySampling() {
-        peripheralBatterySampler.setEnabled(shouldRun && currentPlan(defaults: preferences).needPeripheralBattery)
+    private func syncSamplingResources(plan: SamplingPlan) {
+        let active = shouldRun
+        peripheralBatterySampler.setEnabled(active && plan.needPeripheralBattery)
+        if !active || !plan.needGPUUsage {
+            deferredGPURefresh?.cancel()
+            deferredGPURefresh = nil
+        }
+        let wantsPowerObservation = observePower && PowerSampler.hasInternalBattery && active && plan.needPower
+        guard wantsPowerObservation != powerObservationRequested else { return }
+        powerObservationRequested = wantsPowerObservation
+        if wantsPowerObservation {
+            installPowerSourceObserver()
+        } else if let source = powerSourceRunLoopSource {
+            powerSourceRunLoopSource = nil
+            CFRunLoopSourceInvalidate(source)
+        }
     }
 
     private func ensureTimer() {
-        syncPeripheralBatterySampling()
-        guard shouldSample() else { return }
-        syncTimerCadence(plan: currentPlan(defaults: preferences))
+        let plan = currentPlan(defaults: preferences)
+        syncSamplingResources(plan: plan)
+        guard shouldRun, plan.any else { return }
+        syncTimerCadence(plan: plan)
         guard timer == nil else { return }
         startTimer()
     }
 
     private func stopTimerIfIdle() {
-        syncPeripheralBatterySampling()
-        guard !shouldSample() else {
+        let plan = currentPlan(defaults: preferences)
+        syncSamplingResources(plan: plan)
+        guard !shouldRun || !plan.any else {
             // One consumer went away, but another still owns the sampler.
             // Contract its plan/mode immediately instead of leaving the old
             // foreground or broader read batch alive until the next timer.
-            let plan = currentPlan(defaults: preferences)
             guard plan != lastSyncedPlan
                     || foregroundVisible != lastSyncedForeground else { return }
             syncTimerCadence(plan: plan)
@@ -781,11 +802,11 @@ final class SystemMonitor: ObservableObject {
         }
         let defaults = preferences
         let plan = currentPlan(defaults: defaults)
-        syncPeripheralBatterySampling()
         guard shouldRun, plan.any else {
             stopTimerIfIdle()
             return
         }
+        syncSamplingResources(plan: plan)
         if refreshInFlight {
             pendingRefresh = true
             pendingRefreshSuppressesGPU = pendingRefreshSuppressesGPU || suppressImmediateGPU
@@ -820,17 +841,24 @@ final class SystemMonitor: ObservableObject {
             // was stride-skipped the values are pure carry-over, so the publish
             // is skipped below to save that work.
             var sampledAnything = false
+            func isCurrent() -> Bool {
+                self.samplingGate.accepts(samplingTicket)
+            }
+
+            // Plan changes may arrive while a preceding synchronous sampler
+            // is running. Check again before admitting each subsequent read.
             func take(_ kind: MonitorSamplingKind) -> Bool {
-                let sample = MonitorSamplingPolicy.shouldSample(kind,
-                                                                tick: tick,
-                                                                intervalSeconds: intervalSeconds,
-                                                                foreground: foregroundSampling)
-                if sample { sampledAnything = true }
-                return sample
+                guard MonitorSamplingPolicy.shouldSample(kind,
+                                                         tick: tick,
+                                                         intervalSeconds: intervalSeconds,
+                                                         foreground: foregroundSampling),
+                      isCurrent() else { return false }
+                sampledAnything = true
+                return true
             }
 
             // Per-core reads that pause restart from a fresh baseline.
-            if !plan.needCPUCores {
+            if !plan.needCPUCores, isCurrent() {
                 self.cpuCoreSampler.reset()
             }
             if plan.needCPU {
@@ -838,17 +866,19 @@ final class SystemMonitor: ObservableObject {
                 if readsCPU, plan.needCPUCores {
                     next.cpuCoreUsage = self.cpuCoreSampler.sample(now: now)
                 }
-                if readsCPU,
+                if readsCPU, isCurrent(),
                    let cpu = self.readCPUUsage(now: now) {
                     self.lastCPUUsage = cpu
                     self.lastCPUUsageReadAt = now
                     self.missedCPUUsageSamples = 0
                     self.cpuHistory.push(cpu)
-                } else if self.missedCPUUsageSamples < 3 {
-                    self.missedCPUUsageSamples += 1
-                } else {
-                    self.lastCPUUsage = nil
-                    self.lastCPUUsageReadAt = nil
+                } else if isCurrent() {
+                    if self.missedCPUUsageSamples < 3 {
+                        self.missedCPUUsageSamples += 1
+                    } else {
+                        self.lastCPUUsage = nil
+                        self.lastCPUUsageReadAt = nil
+                    }
                 }
                 next.cpuUsage = self.lastCPUUsage
                 next.cpuUsageReadAt = self.lastCPUUsageReadAt
@@ -1005,7 +1035,7 @@ final class SystemMonitor: ObservableObject {
 
             if plan.needConnectedDevices {
                 if take(.connectedDevices) {
-                    self.lastConnectedDevices = self.usbSampler.sample()
+                    self.lastConnectedDevices = self.readConnectedDevices()
                 }
                 next.connectedDevices = self.lastConnectedDevices
             }
