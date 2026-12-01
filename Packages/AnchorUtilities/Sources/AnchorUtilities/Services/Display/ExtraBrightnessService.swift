@@ -45,6 +45,7 @@ final class ExtraBrightnessService: ObservableObject {
     private var pollTimer: Timer?
     private var screenObserver: NSObjectProtocol?
     private var workspaceObservers: [NSObjectProtocol] = []
+    private var observerID: UUID?
     /// While the screens sleep the compositor stops recycling drawables and
     /// nextDrawable would stall the main thread, so presents pause and a
     /// fresh render happens on wake.
@@ -138,8 +139,9 @@ final class ExtraBrightnessService: ObservableObject {
     private func start() {
         guard pollTimer == nil else { return }
         guard let screen = Self.builtInXDRScreen() else { return }
-        showOverlay(on: screen)
+        let overlayReady = showOverlay(on: screen)
         installObserver()
+        guard overlayReady else { return }
         // Four presents a second: the headroom grant follows recent extended
         // range presents and macOS revokes it about a second after they stop,
         // so this heartbeat keeps a comfortable margin while costing nothing.
@@ -180,30 +182,38 @@ final class ExtraBrightnessService: ObservableObject {
 
     private func installObserver() {
         guard screenObserver == nil else { return }
+        let id = UUID()
+        observerID = id
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil, queue: .main) { [weak self] _ in
-            self?.handleScreenChange()
+            guard let self, self.observerID == id else { return }
+            self.handleScreenChange()
         }
         let workspace = NSWorkspace.shared.notificationCenter
         workspaceObservers = [
             workspace.addObserver(forName: NSWorkspace.screensDidSleepNotification,
                                   object: nil, queue: .main) { [weak self] _ in
-                self?.screensAsleep = true
+                guard let self, self.observerID == id else { return }
+                self.screensAsleep = true
             },
             workspace.addObserver(forName: NSWorkspace.screensDidWakeNotification,
                                   object: nil, queue: .main) { [weak self] _ in
-                self?.screensAsleep = false
-                self?.renderIfNeeded()
+                guard let self, self.observerID == id else { return }
+                self.screensAsleep = false
+                if self.pollTimer == nil { self.handleScreenChange() }
+                else { self.renderIfNeeded() }
             },
             workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
                                   object: nil, queue: .main) { [weak self] _ in
-                self?.handleActiveSpaceChange()
+                guard let self, self.observerID == id else { return }
+                self.handleActiveSpaceChange()
             },
         ]
     }
 
     private func removeObserver() {
+        observerID = nil
         if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         screenObserver = nil
         let workspace = NSWorkspace.shared.notificationCenter
@@ -230,7 +240,7 @@ final class ExtraBrightnessService: ObservableObject {
             renderIfNeeded()
             return
         }
-        showOverlay(on: screen)
+        guard showOverlay(on: screen) else { return }
         renderIfNeeded()
     }
 
@@ -265,7 +275,7 @@ final class ExtraBrightnessService: ObservableObject {
                 renderIfNeeded()
             }
         } else {
-            showOverlay(on: screen)
+            guard showOverlay(on: screen) else { return }
             renderIfNeeded()
         }
     }
@@ -319,7 +329,13 @@ final class ExtraBrightnessService: ObservableObject {
 
     // MARK: - Overlay
 
-    private func showOverlay(on screen: NSScreen) {
+    private func showOverlay(on screen: NSScreen) -> Bool {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let queue = device.makeCommandQueue() else {
+            stop(preservingObservers: true)
+            return false
+        }
+
         overlayWindow?.orderOut(nil)
         overlayWindow = nil
         overlayLayer = nil
@@ -340,8 +356,6 @@ final class ExtraBrightnessService: ObservableObject {
         window.sharingType = .none
         window.collectionBehavior = Self.overlayCollectionBehavior
 
-        guard let device = MTLCreateSystemDefaultDevice(),
-              let queue = device.makeCommandQueue() else { return }
         let layer = CAMetalLayer()
         layer.device = device
         layer.pixelFormat = .rgba16Float
@@ -369,6 +383,7 @@ final class ExtraBrightnessService: ObservableObject {
         render(factor: renderedFactor, waitUntilScheduled: true)
         window.orderFrontRegardless()
         showTrigger(on: screen, device: device, queue: queue)
+        return true
     }
 
     /// The one-pixel plain extended range window that makes macOS engage the
