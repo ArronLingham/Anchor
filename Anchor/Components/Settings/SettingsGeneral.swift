@@ -339,7 +339,7 @@ struct GeneralSettings: View {
                     Text("System stats")
                 }
                 .settingsHighlight(id: highlightID("System stats"))
-                .settingsInfo("Adds CPU and GPU load, temperatures, battery power, memory pressure and network speeds. Sampling pauses when panels close unless you explicitly enable closed-panel monitoring in Monitor settings.")
+                .settingsInfo("Shows system stats in the notch and on Dashboard. Menu bar and Monitor settings control their own stats.")
             } header: {
                 Text("Stats")
             }

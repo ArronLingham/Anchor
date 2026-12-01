@@ -13,6 +13,7 @@ struct DashboardView: View {
     @State private var section: DashboardSection = .overview
     @Default(.enableTodoFeature) private var tasksEnabled
     @Default(.enableClipboardManager) private var clipboardEnabled
+    @Default(.enableSystemStats) private var statsEnabled
     @Environment(\.dashboardIsActive) private var isActive
     var onSectionChange: (DashboardSection) -> Void = { _ in }
 
@@ -120,6 +121,7 @@ struct DashboardView: View {
     @ViewBuilder private func sectionContent(isWide: Bool) -> some View {
         let rows = layout.rows(in: section) {
             ($0 != .tasks || tasksEnabled) && ($0 != .clipboard || clipboardEnabled)
+                && ($0 != .systemStatus || statsEnabled)
         }
         if rows.isEmpty {
             VStack(spacing: 12) {
@@ -650,6 +652,7 @@ private struct DashboardQuicklinksCard: View {
 }
 
 struct DashboardCustomizationView: View {
+    @Default(.enableSystemStats) private var statsEnabled
     let section: DashboardSection
     @Binding var savedLayout: Data
     let onDone: () -> Void
@@ -663,7 +666,7 @@ struct DashboardCustomizationView: View {
                 Button("Done") { onDone() }.buttonStyle(.borderless)
             }
             Text("Choose the cards shown in this tab.").font(.caption).foregroundStyle(.secondary)
-            ForEach(DashboardCard.allCases) { card in
+            ForEach(DashboardCard.allCases.filter { $0 != .systemStatus || statsEnabled }) { card in
                 Toggle(isOn: Binding(
                     get: { layout.cards(in: section).contains(card) },
                     set: { visible in
