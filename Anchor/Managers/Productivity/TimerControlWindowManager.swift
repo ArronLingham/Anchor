@@ -218,7 +218,7 @@ final class TimerControlWindowManager {
     private func frame(for size: CGSize, viewModel: AnchorViewModel, screen: NSScreen, metrics: TimerControlWindowMetrics) -> NSRect {
         let screenFrame = screen.frame
         let notchOriginX = screenFrame.midX - (metrics.notchWidth / 2)
-        let originY = screenFrame.maxY - size.height
+        let originY = screenFrame.maxY - screen.anchorNotchContentInset - size.height
 
         let rightEdge = notchOriginX + metrics.notchWidth + metrics.rightWingWidth
         let rawOriginX = rightEdge + metrics.spacing

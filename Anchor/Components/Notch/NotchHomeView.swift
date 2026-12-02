@@ -1039,6 +1039,7 @@ struct CustomSlider: View {
 }
 
 private struct MediaOutputPickerButton: View {
+    @Environment(\.notchPopoverArrowEdge) private var popoverArrowEdge
     @ObservedObject private var routeManager = AudioRouteManager.shared
     @StateObject private var volumeModel = MediaOutputVolumeViewModel()
     @State private var isPopoverPresented = false
@@ -1053,7 +1054,7 @@ private struct MediaOutputPickerButton: View {
             }
         }
         .accessibilityLabel("Media output")
-        .popover(isPresented: $isPopoverPresented, arrowEdge: .bottom) {
+        .popover(isPresented: $isPopoverPresented, arrowEdge: popoverArrowEdge) {
             MediaOutputSelectorPopover(
                 routeManager: routeManager,
                 volumeModel: volumeModel,
@@ -1091,6 +1092,7 @@ private struct MediaOutputPickerButton: View {
 }
 
 private struct AirPlayPickerButton: View {
+    @Environment(\.notchPopoverArrowEdge) private var popoverArrowEdge
     @ObservedObject private var musicManager = MusicManager.shared
     @ObservedObject private var airPlayManager = AppleMusicAirPlayManager.shared
     @State private var isPopoverPresented = false
@@ -1109,7 +1111,7 @@ private struct AirPlayPickerButton: View {
             }
         }
         .accessibilityLabel("AirPlay")
-        .popover(isPresented: $isPopoverPresented, arrowEdge: .bottom) {
+        .popover(isPresented: $isPopoverPresented, arrowEdge: popoverArrowEdge) {
             AirPlaySelectorPopover(
                 airPlayManager: airPlayManager,
                 onHoverChanged: { hovering in

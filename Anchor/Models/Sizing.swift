@@ -385,6 +385,15 @@ func getScreenFrame(_ screen: String? = nil) -> CGRect? {
     return nil
 }
 
+extension NSScreen {
+    /// Anchor's window starts at the full display edge, including the camera
+    /// area. Leave a small gap below the hardware before drawing controls.
+    var anchorNotchContentInset: CGFloat {
+        let cutoutHeight = safeAreaInsets.top
+        return cutoutHeight > 0 ? cutoutHeight + 4 : 0
+    }
+}
+
 func getClosedNotchSize(screen: String? = nil) -> CGSize {
     // Default notch size, to avoid using optionals
     var notchHeight: CGFloat = Defaults[.nonNotchHeight]

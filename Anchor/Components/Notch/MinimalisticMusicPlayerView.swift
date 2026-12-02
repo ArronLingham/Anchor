@@ -1091,6 +1091,7 @@ private struct MinimalisticReminderDetailsView: View {
         }
     }
     private struct MinimalisticMediaOutputButton: View {
+        @Environment(\.notchPopoverArrowEdge) private var popoverArrowEdge
         @ObservedObject private var routeManager = AudioRouteManager.shared
         @StateObject private var volumeModel = MediaOutputVolumeViewModel()
         @EnvironmentObject private var vm: AnchorViewModel
@@ -1113,7 +1114,7 @@ private struct MinimalisticReminderDetailsView: View {
                 }
             }
             .accessibilityLabel("Media output")
-            .popover(isPresented: $isPopoverPresented, arrowEdge: .bottom) {
+            .popover(isPresented: $isPopoverPresented, arrowEdge: popoverArrowEdge) {
                 MediaOutputSelectorPopover(
                     routeManager: routeManager,
                     volumeModel: volumeModel,
@@ -1147,6 +1148,7 @@ private struct MinimalisticReminderDetailsView: View {
     }
 
     private struct MinimalisticAirPlayButton: View {
+        @Environment(\.notchPopoverArrowEdge) private var popoverArrowEdge
         @ObservedObject private var musicManager = MusicManager.shared
         @ObservedObject private var airPlayManager = AppleMusicAirPlayManager.shared
         @EnvironmentObject private var vm: AnchorViewModel
@@ -1173,7 +1175,7 @@ private struct MinimalisticReminderDetailsView: View {
                 }
             }
             .accessibilityLabel("AirPlay")
-            .popover(isPresented: $isPopoverPresented, arrowEdge: .bottom) {
+            .popover(isPresented: $isPopoverPresented, arrowEdge: popoverArrowEdge) {
                 AirPlaySelectorPopover(
                     airPlayManager: airPlayManager,
                     onHoverChanged: { hovering in

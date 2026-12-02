@@ -248,7 +248,7 @@ final class MusicControlWindowManager {
     private func frame(for size: CGSize, viewModel: AnchorViewModel, screen: NSScreen, metrics: MusicControlWindowMetrics) -> NSRect {
         let screenFrame = screen.frame
         let notchOriginX = screenFrame.midX - (metrics.notchWidth / 2)
-        let originY = screenFrame.maxY - size.height
+        let originY = screenFrame.maxY - screen.anchorNotchContentInset - size.height
 
         let rightEdge = notchOriginX + metrics.notchWidth + metrics.rightWingWidth
         let rawOriginX = rightEdge + metrics.spacing

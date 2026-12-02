@@ -20,7 +20,13 @@
 import Defaults
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var notchPopoverArrowEdge: Edge = .bottom
+}
+
 struct AnchorHeader: View {
+    let showsCenterGap: Bool
+    @Environment(\.notchPopoverArrowEdge) private var popoverArrowEdge
     @Default(.notchPinnedOpen) private var pinnedOpen
     @EnvironmentObject var vm: AnchorViewModel
     @ObservedObject var batteryModel = BatteryStatusViewModel.shared
@@ -38,6 +44,10 @@ struct AnchorHeader: View {
     @Default(.showBatteryPercentInside) var showBatteryPercentInside
     @Default(.showMinimalisticBatteryIndicator) var showMinimalisticBatteryIndicator
     @Default(.enableMinimalisticUI) var enableMinimalisticUI
+
+    init(showsCenterGap: Bool = true) {
+        self.showsCenterGap = showsCenterGap
+    }
     
     var body: some View {
         HStack(spacing: 0) {
@@ -56,11 +66,10 @@ struct AnchorHeader: View {
             .zIndex(2)
             .padding(8)
 
-            if vm.notchState == .open {
+            if vm.notchState == .open && showsCenterGap {
                 let spacerWidth = min(vm.closedNotchSize.width, 300)
                 Rectangle()
-                    .fill(enableMinimalisticUI ? .clear : (NSScreen.screens
-                        .first(where: { $0.localizedName == coordinator.selectedScreen })?.safeAreaInsets.top ?? 0 > 0 ? .black : .clear))
+                    .fill(.clear)
                     .frame(width: spacerWidth)
                     .mask {
                         NotchShape()
@@ -100,7 +109,7 @@ struct AnchorHeader: View {
                                 }
                         }
                         .buttonStyle(PlainButtonStyle())
-                        .popover(isPresented: $showClipboardPopover, arrowEdge: .bottom) {
+                        .popover(isPresented: $showClipboardPopover, arrowEdge: popoverArrowEdge) {
                             ClipboardPopover()
                         }
                         .onChange(of: showClipboardPopover) { _, isActive in
@@ -136,7 +145,7 @@ struct AnchorHeader: View {
                                 }
                         }
                         .buttonStyle(PlainButtonStyle())
-                        .popover(isPresented: $showTimerPopover, arrowEdge: .bottom) {
+                        .popover(isPresented: $showTimerPopover, arrowEdge: popoverArrowEdge) {
                             TimerPopover()
                         }
                         .onChange(of: showTimerPopover) { _, isActive in

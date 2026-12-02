@@ -643,10 +643,11 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return result
     }
 
-    /// Adjusts a base notch size for a specific screen by adding Dynamic Island
-    /// shadow insets and top-offset only when the screen lacks a physical notch
-    /// and the user has chosen the Dynamic Island style.
+    /// Reserves extra window space for the hardware cutout or floating pill.
     private func adjustedSizeForScreen(_ baseSize: CGSize, screen: NSScreen) -> CGSize {
+        if screen.anchorNotchContentInset > 0 {
+            return CGSize(width: baseSize.width, height: baseSize.height + screen.anchorNotchContentInset)
+        }
         guard shouldUseDynamicIslandMode(for: screen.localizedName) else {
             return baseSize
         }

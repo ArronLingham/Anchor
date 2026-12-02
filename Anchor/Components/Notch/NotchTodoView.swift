@@ -24,6 +24,7 @@ import SwiftUI
 
 /// The to-do tab: type a line, tick it off.
 struct NotchTodoView: View {
+    @Environment(\.notchPopoverArrowEdge) private var popoverArrowEdge
     @EnvironmentObject private var vm: AnchorViewModel
     @ObservedObject private var todo = TodoManager.shared
     @Default(.enableTodoFeature) private var featureEnabled
@@ -259,7 +260,7 @@ struct NotchTodoView: View {
             }
             .buttonStyle(.plain)
             .help(draftDueDate != nil ? "Change due date" : "Add custom due date")
-            .popover(isPresented: $isDraftCalendarOpen, arrowEdge: .bottom) {
+            .popover(isPresented: $isDraftCalendarOpen, arrowEdge: popoverArrowEdge) {
                 TodoCalendarPopover(
                     dueDate: $draftDueDate,
                     itemTitle: draft.isEmpty ? nil : draft
@@ -408,7 +409,7 @@ struct NotchTodoView: View {
                             }
                         }
                     ),
-                    arrowEdge: .bottom
+                    arrowEdge: popoverArrowEdge
                 ) {
                     TodoCalendarPopover(
                         dueDate: Binding(

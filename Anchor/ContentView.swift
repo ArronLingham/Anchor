@@ -360,10 +360,11 @@ struct ContentView: View {
 
     /// Whether the current screen lacks a physical notch.
     private var isNonNotchScreen: Bool {
-        guard let screen = NSScreen.screens.first(where: { $0.localizedName == currentScreenName }) else {
-            return true
-        }
-        return screen.safeAreaInsets.top <= 0
+        physicalNotchContentInset == 0
+    }
+
+    private var physicalNotchContentInset: CGFloat {
+        NSScreen.screens.first(where: { $0.localizedName == currentScreenName })?.anchorNotchContentInset ?? 0
     }
 
     /// Whether the global sneak peek is visible on this specific screen.
@@ -481,6 +482,7 @@ struct ContentView: View {
 
     private var notchContent: some View {
         NotchLayout()
+            .padding(.top, physicalNotchContentInset)
             .frame(
                 minWidth: alwaysShowOnExternalDisplays && isNonNotchScreen && vm.notchState == .closed ? max(0, vm.closedNotchSize.width - 2 * notchHorizontalPadding) : nil,
                 minHeight: alwaysShowOnExternalDisplays && isNonNotchScreen && vm.notchState == .closed ? vm.effectiveClosedNotchHeight : nil,
@@ -729,13 +731,17 @@ struct ContentView: View {
             }
     }
 
+    @ViewBuilder
     private var rootBodyView: some View {
+        let shadowHeight = isDynamicIslandMode ? dynamicIslandTopOffset + dynamicIslandShadowInset * 2 : currentShadowPadding
+        let openPadding: CGFloat = vm.notchState == .open ? 12 : 0
+        let maxHeight = dynamicNotchSize.height + physicalNotchContentInset + openPadding + shadowHeight
         ZStack(alignment: .top) {
             configuredMainLayout
         }
         .frame(
             maxWidth: (dynamicNotchSize.width + (vm.notchState == .open ? 24 : 0) + (isDynamicIslandMode ? dynamicIslandShadowInset * 2 : 0)).rounded(),
-            maxHeight: (dynamicNotchSize.height + (vm.notchState == .open ? 12 : 0) + (isDynamicIslandMode ? dynamicIslandTopOffset + dynamicIslandShadowInset * 2 : currentShadowPadding)).rounded(),
+            maxHeight: maxHeight.rounded(),
             alignment: .top
         )
         // Without this the 24pt maxWidth change above lands in a single frame
@@ -744,6 +750,7 @@ struct ContentView: View {
         .animation(.smooth(duration: 0.35), value: dynamicNotchSize)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environmentObject(privacyManager)
+        .environment(\.notchPopoverArrowEdge, physicalNotchContentInset > 0 ? .top : .bottom)
         .background(dragDetector)
         .environmentObject(vm)
     }
@@ -983,10 +990,11 @@ struct ContentView: View {
                       } else if !isCurrentScreenExpansionVisible && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && Defaults[.showNotHumanFace] && !vm.hideOnClosed  {
                           AnchorFaceAnimation().animation(.interactiveSpring, value: musicManager.isPlayerIdle)
                       } else if vm.notchState == .open {
-                          AnchorHeader()
+                          AnchorHeader(showsCenterGap: physicalNotchContentInset == 0)
                               .frame(height: (Defaults[.enableMinimalisticUI] && isDynamicIslandMode) ? nil : max(24, vm.effectiveClosedNotchHeight))
                        } else {
-                           Rectangle().fill(.clear).frame(width: vm.closedNotchSize.width - 20, height: vm.effectiveClosedNotchHeight)
+                           Rectangle().fill(.clear).frame(width: max(0, vm.closedNotchSize.width - 20),
+                                                         height: max(0, vm.effectiveClosedNotchHeight - physicalNotchContentInset))
                        }
                       
                       if isSneakPeekVisibleOnCurrentScreen {
@@ -1245,7 +1253,7 @@ struct ContentView: View {
                                 .foregroundStyle(timerManager.timerColor)
                                 .padding(.trailing, 8)
                                 .opacity((coordinator.expandingView.show && coordinator.expandingView.type == .timer && Defaults[.enableSneakPeek] && Defaults[.sneakPeekStyles] == .inline) ? 1 : 0)
-                        } else if Defaults[.showSongMetadataInClosedNotch] && isNonNotchScreen && !musicManager.songTitle.isEmpty {
+                        } else if Defaults[.showSongMetadataInClosedNotch] && !musicManager.songTitle.isEmpty {
                             MarqueeText(
                                 .constant("\(musicManager.songTitle) • \(musicManager.artistName)"),
                                 textColor: Defaults[.coloredSpectrogram] ? Color(nsColor: musicManager.avgColor) : Color.gray,
