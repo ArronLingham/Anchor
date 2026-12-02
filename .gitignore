@@ -91,6 +91,8 @@ __pycache__/
 !/tests/run_precise_volume_lifecycle_tests.sh
 !/tests/VolumeFeedbackLifecycleTests.swift
 !/tests/run_volume_feedback_lifecycle_tests.sh
+!/tests/MouseNavigationLifecycleTests.swift
+!/tests/run_mouse_navigation_lifecycle_tests.sh
 !/tests/CleanerSchedulerDisablementTests.swift
 !/tests/run_cleaner_scheduler_disablement_tests.sh
 !/tests/NativeShelfTests.swift

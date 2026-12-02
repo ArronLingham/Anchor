@@ -14,15 +14,34 @@ import UniformTypeIdentifiers
 /// `MouseNavigationKeys`); other apps keep working when they provide the same
 /// menu command.
 /// Apps that handle the side buttons themselves (some browsers, virtual
-/// machines, remote screens) receive the untouched events instead. Nothing is installed
-/// while the opt-in feature is off. Requires Accessibility for the modifying
-/// event tap and menu action.
+/// machines, remote screens) receive the untouched events instead. The tap
+/// can briefly outlive the feature to finish a consumed press. Requires
+/// Accessibility for the modifying event tap and menu action.
 final class MouseNavigationService: ObservableObject {
     static let shared = MouseNavigationService()
 
     @Published private(set) var isRunning = false
 
+    private final class TapRegistration {
+        weak var service: MouseNavigationService?
+
+        init(service: MouseNavigationService) { self.service = service }
+    }
+
+    private final class WebHandlerRefresh {
+        private let lock = NSLock()
+        private var cancelled = false
+
+        var isCurrent: Bool { lock.withLock { !cancelled } }
+
+        func cancel() { lock.withLock { cancelled = true } }
+    }
+
     private var tap: CFMachPort?
+    private var registration: TapRegistration?
+    private var sessionObserver: UUID?
+    private var drainTimer: Timer?
+    private var releasedButtons: Set<Int64> = []
     private var runLoopSource: CFRunLoopSource?
     /// Buttons whose Down was replaced with navigation. Keep the tap alive
     /// after disable until their Up arrives, so an unmatched release cannot
@@ -31,53 +50,61 @@ final class MouseNavigationService: ObservableObject {
     private var isDraining = false
     /// Revokes accessibility work queued by an earlier tap lifetime.
     private var actionGeneration: UInt = 0
-    /// Alive only while the tap is, like every other resource here.
+    /// These observers follow active routing and are removed during drain.
     private var keyboardObserver: NSObjectProtocol?
     /// Registered web handlers that should keep their native side-button events.
     /// Resolved outside the tap callback so its hot path only reads memory.
     private var webURLHandlers: Set<String> = []
     private var webHandlerObservers: [NSObjectProtocol] = []
     private var webHandlerRefreshWork: DispatchWorkItem?
-    private var webHandlerRefreshGeneration = 0
+    private var webHandlerRefresh: WebHandlerRefresh?
 
-    private init() {
-        // A filter tap owned by a switched-away login session stalls input in
-        // the session on screen. Hand it back on resign and rebuild it from
-        // preferences when this session becomes active again.
-        SessionActivity.shared.onChange { [weak self] _ in
-            self?.syncWithPreferences()
-        }
+    private init() {}
+
+    private var isRequested: Bool {
+        AppFeature.mouseNavigation.isAvailable
+            && UtilityPreferences.standard.bool(forKey: DefaultsKey.mouseNavigationEnabled)
+    }
+
+    private var canHandleInput: Bool {
+        SessionActivity.shared.isActive && AXIsProcessTrusted()
     }
 
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
-        let wanted = AppFeature.mouseNavigation.isAvailable
-            && UtilityPreferences.standard.bool(forKey: DefaultsKey.mouseNavigationEnabled)
-        let shouldRun = SessionActivitySupport.tapShouldRun(
-            featureWanted: wanted,
-            accessibilityGranted: AXIsProcessTrusted(),
-            sessionIsActive: SessionActivity.shared.isActive
-        )
-        if shouldRun {
-            start()
-        } else if SessionActivity.shared.isActive, AXIsProcessTrusted() {
-            stop()
-        } else {
-            // A switched-away or untrusted session cannot retain an input tap
-            // indefinitely to drain a release it may never receive.
-            tearDownTap()
+        let requested = isRequested
+        if requested || registration != nil {
+            if !canHandleInput {
+                tearDownTap()
+            } else if requested {
+                start()
+            } else {
+                stop()
+            }
+        }
+        observeSession(whileRequested: requested || isDraining)
+    }
+
+    func suspend() {
+        tearDownTap()
+        observeSession(whileRequested: false)
+    }
+
+    private func observeSession(whileRequested requested: Bool) {
+        if requested {
+            guard sessionObserver == nil else { return }
+            sessionObserver = SessionActivity.shared.onChange { [weak self] _ in
+                self?.syncWithPreferences()
+            }
+        } else if let sessionObserver {
+            SessionActivity.shared.removeChangeHandler(sessionObserver)
+            self.sessionObserver = nil
         }
     }
 
-    func suspend() { tearDownTap() }
-
     private func start() {
-        guard !isDraining else { return }
-        guard tap == nil else {
-            isRunning = true
-            return
-        }
-        webURLHandlers = Self.registeredWebURLHandlers()
+        guard !isDraining, tap == nil else { return }
+        let registration = TapRegistration(service: self)
         let mask = CGEventMask(1 << CGEventType.otherMouseDown.rawValue)
             | CGEventMask(1 << CGEventType.otherMouseUp.rawValue)
             | CGEventMask(1 << CGEventType.otherMouseDragged.rawValue)
@@ -88,22 +115,25 @@ final class MouseNavigationService: ObservableObject {
             eventsOfInterest: mask,
             callback: { _, type, event, userInfo in
                 guard let userInfo else { return Unmanaged.passUnretained(event) }
-                let service = Unmanaged<MouseNavigationService>.fromOpaque(userInfo).takeUnretainedValue()
-                return service.handle(type: type, event: event)
+                let registration = Unmanaged<TapRegistration>.fromOpaque(userInfo).takeUnretainedValue()
+                guard let service = registration.service else { return Unmanaged.passUnretained(event) }
+                return service.handle(type: type, event: event, registration: registration)
             },
-            userInfo: Unmanaged.passUnretained(self).toOpaque()
+            userInfo: Unmanaged.passUnretained(registration).toOpaque()
         ) else {
             webURLHandlers.removeAll()
             isRunning = false
             return
         }
 
+        self.registration = registration
         self.tap = tap
+        webURLHandlers = Self.registeredWebURLHandlers() ?? []
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         runLoopSource = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
-        observeWebHandlerChanges()
+        observeWebHandlerChanges(for: registration)
         // Which keys carry Back and Forward depends on the keyboard in use.
         // The Go menu answers on every click; without it the answer is asked
         // for now and again on every keyboard change.
@@ -112,41 +142,41 @@ final class MouseNavigationService: ObservableObject {
             forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String),
             object: nil,
             queue: .main
-        ) { _ in MouseNavigationKeys.refresh() }
+        ) { [weak self, weak registration] _ in
+            guard let self, let registration, self.isRouting(registration) else { return }
+            MouseNavigationKeys.refresh()
+        }
         isRunning = true
     }
 
     private func stop() {
-        actionGeneration &+= 1
-        if !consumedButtons.isEmpty, tap != nil {
-            isDraining = true
-            isRunning = false
+        guard let registration else { return }
+        guard !isDraining else { return }
+        guard !consumedButtons.isEmpty else {
+            tearDownTap()
             return
         }
-        tearDownTap()
+        isDraining = true
+        retireRouting()
+        armDrainWatchdog(for: registration)
+        isRunning = false
     }
 
     private func tearDownTap() {
-        actionGeneration &+= 1
+        // Keep the callback context alive through port invalidation.
+        guard let retiredRegistration = registration else { return }
+        registration = nil
+        retiredRegistration.service = nil
+        drainTimer?.invalidate()
+        drainTimer = nil
+        releasedButtons.removeAll()
         if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
         if let runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
         }
-        if let tap {
-            CFMachPortInvalidate(tap)
-        }
-        if let keyboardObserver {
-            DistributedNotificationCenter.default().removeObserver(keyboardObserver)
-        }
-        keyboardObserver = nil
-        webHandlerRefreshGeneration += 1
-        webHandlerRefreshWork?.cancel()
-        webHandlerRefreshWork = nil
-        let workspaceCenter = NSWorkspace.shared.notificationCenter
-        for observer in webHandlerObservers { workspaceCenter.removeObserver(observer) }
-        webHandlerObservers.removeAll()
-        MouseNavigationKeys.reset()
-        webURLHandlers.removeAll()
+        if let tap { CFMachPortInvalidate(tap) }
+        withExtendedLifetime(retiredRegistration) {}
+        retireRouting()
         tap = nil
         runLoopSource = nil
         consumedButtons.removeAll()
@@ -154,7 +184,62 @@ final class MouseNavigationService: ObservableObject {
         isRunning = false
     }
 
-    private func observeWebHandlerChanges() {
+    private func retireRouting() {
+        actionGeneration &+= 1
+        if let keyboardObserver {
+            DistributedNotificationCenter.default().removeObserver(keyboardObserver)
+        }
+        keyboardObserver = nil
+        webHandlerRefresh?.cancel()
+        webHandlerRefresh = nil
+        webHandlerRefreshWork?.cancel()
+        webHandlerRefreshWork = nil
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for observer in webHandlerObservers { workspaceCenter.removeObserver(observer) }
+        webHandlerObservers.removeAll()
+        MouseNavigationKeys.reset()
+        webURLHandlers.removeAll()
+    }
+
+    private func isRouting(_ registration: TapRegistration) -> Bool {
+        self.registration === registration && !isDraining && isRequested && canHandleInput
+    }
+
+    private func armDrainWatchdog(for registration: TapRegistration) {
+        let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self, weak registration] _ in
+            guard let self, let registration else { return }
+            self.reconcileDrain(for: registration)
+        }
+        timer.tolerance = 0.03
+        drainTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func reconcileDrain(for registration: TapRegistration) {
+        guard self.registration === registration, isDraining else { return }
+        guard canHandleInput else {
+            tearDownTap()
+            syncWithPreferences()
+            return
+        }
+        // Two consecutive released HID samples let queued events reach the tap
+        // before declaring an Up missing. A held side button keeps its debt.
+        let released = consumedButtons.filter { number in
+            guard let button = CGMouseButton(rawValue: UInt32(number)) else { return false }
+            return !CGEventSource.buttonState(.hidSystemState, button: button)
+        }
+        consumedButtons.subtract(releasedButtons.intersection(released))
+        releasedButtons = released.intersection(consumedButtons)
+        finishDrain(for: registration)
+    }
+
+    private func finishDrain(for registration: TapRegistration) {
+        guard self.registration === registration, isDraining, consumedButtons.isEmpty else { return }
+        tearDownTap()
+        syncWithPreferences()
+    }
+
+    private func observeWebHandlerChanges(for registration: TapRegistration) {
         let center = NSWorkspace.shared.notificationCenter
         let names: [Notification.Name] = [
             NSWorkspace.didLaunchApplicationNotification,
@@ -164,7 +249,8 @@ final class MouseNavigationService: ObservableObject {
             NSWorkspace.didUnmountNotification,
         ]
         webHandlerObservers = names.map { name in
-            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] notification in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self, weak registration] notification in
+                guard let self, let registration, self.isRouting(registration) else { return }
                 let activatedPID = (notification.userInfo?[NSWorkspace.applicationUserInfoKey]
                     as? NSRunningApplication)?.processIdentifier
                 guard MouseNavigationSupport.shouldRefreshWebHandlers(
@@ -173,24 +259,28 @@ final class MouseNavigationService: ObservableObject {
                     activatedPID: activatedPID,
                     ownPID: ProcessInfo.processInfo.processIdentifier
                 ) else { return }
-                self?.scheduleWebHandlerRefresh()
+                self.scheduleWebHandlerRefresh(for: registration)
             }
         }
     }
 
-    private func scheduleWebHandlerRefresh() {
-        webHandlerRefreshGeneration += 1
-        let generation = webHandlerRefreshGeneration
+    private func scheduleWebHandlerRefresh(for registration: TapRegistration) {
+        webHandlerRefresh?.cancel()
         webHandlerRefreshWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, self.tap != nil,
-                  self.webHandlerRefreshGeneration == generation else { return }
+        let refresh = WebHandlerRefresh()
+        webHandlerRefresh = refresh
+        let work = DispatchWorkItem { [weak self, weak registration] in
+            guard let self, let registration, self.isRouting(registration),
+                  self.webHandlerRefresh === refresh else { return }
             self.webHandlerRefreshWork = nil
-            DispatchQueue.global(qos: .utility).async { [weak self] in
-                let handlers = MouseNavigationService.registeredWebURLHandlers()
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, self.tap != nil,
-                          self.webHandlerRefreshGeneration == generation else { return }
+            DispatchQueue.global(qos: .utility).async { [weak self, weak registration] in
+                guard let handlers = MouseNavigationService.registeredWebURLHandlers(whileCurrent: {
+                    refresh.isCurrent
+                }) else { return }
+                DispatchQueue.main.async { [weak self, weak registration] in
+                    guard let self, let registration, self.isRouting(registration),
+                          self.webHandlerRefresh === refresh else { return }
+                    self.webHandlerRefresh = nil
                     self.webURLHandlers = handlers
                 }
             }
@@ -199,28 +289,20 @@ final class MouseNavigationService: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
-    private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+    private func handle(type: CGEventType, event: CGEvent, registration: TapRegistration) -> Unmanaged<CGEvent>? {
+        guard self.registration === registration else { return Unmanaged.passUnretained(event) }
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             actionGeneration &+= 1
-            let wanted = AppFeature.mouseNavigation.isAvailable
-                && UtilityPreferences.standard.bool(forKey: DefaultsKey.mouseNavigationEnabled)
-            let shouldRearm = SessionActivitySupport.tapShouldRun(
-                featureWanted: wanted || !consumedButtons.isEmpty,
-                accessibilityGranted: AXIsProcessTrusted(),
-                sessionIsActive: SessionActivity.shared.isActive
-            )
-            if shouldRearm, let tap {
-                if !wanted {
-                    isDraining = true
-                    isRunning = false
-                }
-                CGEvent.tapEnable(tap: tap, enable: true)
+            let requested = isRequested
+            if canHandleInput, requested || !consumedButtons.isEmpty, let tap {
+                if !requested { stop() }
+                if self.registration === registration { CGEvent.tapEnable(tap: tap, enable: true) }
             } else {
-                // Invalidating the port from its own callback stack is unsafe;
-                // finish this callback fail-open, then release the tap.
-                DispatchQueue.main.async { [weak self] in
-                    self?.tearDownTap()
-                    self?.syncWithPreferences()
+                // Invalidating the port from its own callback stack is unsafe.
+                DispatchQueue.main.async { [weak self, weak registration] in
+                    guard let self, let registration, self.registration === registration else { return }
+                    self.tearDownTap()
+                    self.syncWithPreferences()
                 }
             }
             return Unmanaged.passUnretained(event)
@@ -228,6 +310,16 @@ final class MouseNavigationService: ObservableObject {
         let buttonNumber = event.getIntegerValueField(.mouseEventButtonNumber)
         guard type == .otherMouseDown || type == .otherMouseUp || type == .otherMouseDragged,
               let direction = MouseNavigationSupport.direction(forButtonNumber: buttonNumber) else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        if type == .otherMouseDown && !isRouting(registration) {
+            // A fresh Down proves an earlier Up was missed. Give the new
+            // press and all of its follow-up events to downstream owners.
+            if consumedButtons.remove(buttonNumber) != nil {
+                releasedButtons.remove(buttonNumber)
+                if isDraining { scheduleDrainCompletion(for: registration) }
+            }
             return Unmanaged.passUnretained(event)
         }
 
@@ -247,9 +339,6 @@ final class MouseNavigationService: ObservableObject {
         }
 
         if type == .otherMouseDown {
-            if isDraining {
-                return Unmanaged.passUnretained(event)
-            }
             // Apps that consume the side buttons themselves keep the raw
             // event; replacing it would drop navigation the user already had,
             // and none of them has a menu command the AX path could press.
@@ -270,11 +359,9 @@ final class MouseNavigationService: ObservableObject {
             // Leave the event-tap callback immediately; AX menu traversal can
             // take a few milliseconds and must never let the tap time out.
             let generation = actionGeneration
-            DispatchQueue.main.async { [weak self] in
-                guard let self, !self.isDraining, self.tap != nil,
-                      self.actionGeneration == generation,
-                      AppFeature.mouseNavigation.isAvailable,
-                      UtilityPreferences.standard.bool(forKey: DefaultsKey.mouseNavigationEnabled) else { return }
+            DispatchQueue.main.async { [weak self, weak registration] in
+                guard let self, let registration, self.isRouting(registration),
+                      self.actionGeneration == generation else { return }
                 self.perform(direction)
             }
             return nil
@@ -283,25 +370,28 @@ final class MouseNavigationService: ObservableObject {
         if consumedButtons.contains(buttonNumber) {
             if type == .otherMouseUp {
                 consumedButtons.remove(buttonNumber)
-                if isDraining, consumedButtons.isEmpty {
-                    DispatchQueue.main.async { [weak self] in
-                        guard let self, self.isDraining,
-                              self.consumedButtons.isEmpty else { return }
-                        self.tearDownTap()
-                        self.syncWithPreferences()
-                    }
-                }
+                releasedButtons.remove(buttonNumber)
+                if isDraining { scheduleDrainCompletion(for: registration) }
             }
             return nil
         }
         return Unmanaged.passUnretained(event)
     }
 
-    private static func registeredWebURLHandlers() -> Set<String> {
-        guard let url = URL(string: "https://example.invalid") else { return [] }
+    private func scheduleDrainCompletion(for registration: TapRegistration) {
+        guard consumedButtons.isEmpty else { return }
+        DispatchQueue.main.async { [weak self, weak registration] in
+            guard let registration else { return }
+            self?.finishDrain(for: registration)
+        }
+    }
+
+    private static func registeredWebURLHandlers(whileCurrent isCurrent: () -> Bool = { true }) -> Set<String>? {
+        guard isCurrent(), let url = URL(string: "https://example.invalid") else { return nil }
         let urlHandlers = Set(NSWorkspace.shared.urlsForApplications(toOpen: url).compactMap {
             Bundle(url: $0)?.bundleIdentifier
         })
+        guard isCurrent() else { return nil }
         let documentHandlers = Set(NSWorkspace.shared.urlsForApplications(toOpen: UTType.html).compactMap {
             Bundle(url: $0)?.bundleIdentifier
         })

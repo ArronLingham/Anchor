@@ -26,6 +26,7 @@ enum MouseNavigationKeys {
         var menuModifiers: UInt32
     }
 
+    private static var pendingProbe: (menu: NSMenu, host: NSMenuItem)?
     private static var resolved: [MouseNavigationDirection: Shortcut] = [:]
 
     /// What to look for in the menu of the app in front. The Go item is read
@@ -47,6 +48,7 @@ enum MouseNavigationKeys {
     /// it is asked once when the feature starts and again whenever the keyboard
     /// changes, both far ahead of any click.
     static func refresh() {
+        removePendingProbe()
         guard let mainMenu = NSApp?.mainMenu else { return }
         // macOS gives a shortcut only to the first item that declares it, so a
         // hidden pair beside the Go menu would come back with no key at all.
@@ -68,13 +70,15 @@ enum MouseNavigationKeys {
             return (direction, item)
         }
         host.submenu = menu
+        pendingProbe = (mainMenu, host)
         mainMenu.addItem(host)
 
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [weak host] in
+            guard let host, pendingProbe?.host === host else { return }
             for (direction, item) in probes {
                 resolved[direction] = shortcut(of: item)
             }
-            mainMenu.removeItem(host)
+            removePendingProbe()
         }
     }
 
@@ -107,7 +111,16 @@ enum MouseNavigationKeys {
 
     /// Forgets the answer, so the declared brackets stand in again until the
     /// next one arrives.
-    static func reset() { resolved.removeAll() }
+    static func reset() {
+        removePendingProbe()
+        resolved.removeAll()
+    }
+
+    private static func removePendingProbe() {
+        guard let probe = pendingProbe else { return }
+        pendingProbe = nil
+        if probe.host.menu === probe.menu { probe.menu.removeItem(probe.host) }
+    }
 
     /// The key a finger would press for a character on the current keyboard,
     /// for the rare fallback that has to type the shortcut instead of pressing
