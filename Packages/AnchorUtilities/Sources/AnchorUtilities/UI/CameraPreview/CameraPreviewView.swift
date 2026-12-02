@@ -8,13 +8,14 @@ import SwiftUI
 /// appears on hover when more than one camera is around. Esc, a click
 /// anywhere else or switching to the meeting app closes it.
 struct CameraPreviewView: View {
+    let presentationID: UUID
+    @ObservedObject var service: CameraPreviewService
     var size = CGSize(width: 320, height: 240)
     var showsCameraMenu = false
     /// The island stops its mirror from a button over the image, beside the
     /// camera picker, so the preview can take the whole page.
     var onStop: (() -> Void)? = nil
     @ObservedObject private var l10n = L10n.shared
-    @ObservedObject private var service = CameraPreviewService.shared
     @State private var hovering = false
 
     private var strings: CameraPreviewFeatureStrings {
@@ -55,14 +56,17 @@ struct CameraPreviewView: View {
         case .denied:
             statusMessage(icon: "video.slash", text: strings.deniedMessage) {
                 Button(l10n.s.permissionOpenSettings) {
+                    guard service.acceptsPresentation(presentationID) else { return }
                     Permissions.shared.openCameraSettings()
                 }
                 .controlSize(.small)
             }
         case .unavailable:
             statusMessage(icon: "video.slash", text: FeatureStrings.notchActivities(l10n.language).cameraUnavailable) {
-                Button(FeatureStrings.notchActivities(l10n.language).startCamera, action: service.retryCapture)
-                    .controlSize(.small)
+                Button(FeatureStrings.notchActivities(l10n.language).startCamera) {
+                    service.retryCapture(presentationID: presentationID)
+                }
+                .controlSize(.small)
             }
         case .noCamera:
             statusMessage(icon: "web.camera", text: strings.noCameraMessage) { EmptyView() }
@@ -93,7 +97,10 @@ struct CameraPreviewView: View {
                 cameraMenu(showsName: showsCameraName).transition(.opacity)
             }
             if let onStop {
-                Button(action: onStop) {
+                Button {
+                    guard service.acceptsPresentation(presentationID) else { return }
+                    onStop()
+                } label: {
                     Text(FeatureStrings.notchActivities(l10n.language).stopCamera)
                         .font(.caption)
                         .lineLimit(1)
@@ -115,7 +122,7 @@ struct CameraPreviewView: View {
         Menu {
             ForEach(service.devices, id: \.uniqueID) { device in
                 Button {
-                    service.selectCamera(device)
+                    service.selectCamera(device.uniqueID, presentationID: presentationID)
                 } label: {
                     if device.uniqueID == service.selectedDeviceID {
                         Label(device.localizedName, systemImage: "checkmark")

@@ -13,7 +13,8 @@ struct NotchCameraView: View {
         Group {
             if service.isEmbeddedPresented {
                 // The preview takes the whole page, with its stop button over the image.
-                CameraPreviewView(size: NotchLayout.cameraPreviewSize(in: size), showsCameraMenu: true,
+                CameraPreviewView(presentationID: service.presentationID, service: service,
+                                  size: NotchLayout.cameraPreviewSize(in: size), showsCameraMenu: true,
                                   onStop: service.hideEmbedded)
             } else {
                 HStack(spacing: 16) {

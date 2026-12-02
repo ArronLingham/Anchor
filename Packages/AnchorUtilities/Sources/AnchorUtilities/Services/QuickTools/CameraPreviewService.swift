@@ -18,7 +18,6 @@ final class CameraPreviewService: ObservableObject {
     @discardableResult
     func releaseResources() -> Bool {
         suspend()
-        panel?.contentViewController = nil
         panel = nil
         return true
     }
@@ -33,7 +32,7 @@ final class CameraPreviewService: ObservableObject {
     @Published private(set) var devices: [AVCaptureDevice] = []
     @Published private(set) var selectedDeviceID: String?
     @Published private(set) var isEmbeddedPresented = false
-    private var captureGeneration = UUID()
+    private(set) var presentationID = UUID()
     private var sessionRequest: CameraPreviewRequest?
     private var sessionObservers: [NSObjectProtocol] = []
 
@@ -122,8 +121,11 @@ final class CameraPreviewService: ObservableObject {
         guard AppFeature.cameraPreview.isAvailable, SessionActivity.shared.isActive else { return }
         if showInNotchIfEnabled() { return }
         guard !isVisible else { return }
-        hideEmbedded()
+        hide()
         let panel = ensurePanel()
+        let host = NSHostingController(rootView: CameraPreviewView(presentationID: presentationID, service: self))
+        host.sizingOptions = .preferredContentSize
+        panel.contentViewController = host
         installMonitors(for: panel)
         position(panel)
         panel.alphaValue = 0
@@ -148,13 +150,14 @@ final class CameraPreviewService: ObservableObject {
     }
 
     func hide() {
-        captureGeneration = UUID()
+        presentationID = UUID()
         isEmbeddedPresented = false
         permissionResolvedAt = nil
         removeMonitors()
         removeDeviceObservers()
         stopSession()
         panel?.orderOut(nil)
+        panel?.contentViewController = nil
         state = .idle
         devices = []
         selectedDeviceID = nil
@@ -162,9 +165,14 @@ final class CameraPreviewService: ObservableObject {
 
     // MARK: - Capture
 
+    func acceptsPresentation(_ id: UUID) -> Bool {
+        presentationID == id && isPresented
+            && AppFeature.cameraPreview.isAvailable && SessionActivity.shared.isActive
+    }
+
     private func beginCapture() {
-        captureGeneration = UUID()
-        let generation = captureGeneration
+        let id = presentationID
+        guard acceptsPresentation(id) else { return }
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized:
             startSession()
@@ -173,7 +181,7 @@ final class CameraPreviewService: ObservableObject {
             AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
                 DispatchQueue.main.async {
                     Permissions.shared.refresh()
-                    guard let self, self.isPresented, self.captureGeneration == generation else { return }
+                    guard let self, self.acceptsPresentation(id) else { return }
                     self.permissionResolvedAt = Date()
                     // The system dialog appears mid fade-in and was observed
                     // leaving the panel stuck transparent; the resolution is
@@ -194,7 +202,8 @@ final class CameraPreviewService: ObservableObject {
     }
 
     private func startSession() {
-        guard isPresented else { return }
+        let id = presentationID
+        guard acceptsPresentation(id) else { return }
         // A session may still be alive when a queued permission callback or
         // a device replug lands here; two running sessions would fight over
         // the camera, so the old one always stops first.
@@ -214,7 +223,7 @@ final class CameraPreviewService: ObservableObject {
         for name in [AVCaptureSession.runtimeErrorNotification, AVCaptureSession.wasInterruptedNotification] {
             sessionObservers.append(NotificationCenter.default.addObserver(forName: name, object: session,
                 queue: .main) { [weak self] _ in
-                    guard let self, self.isPresented, self.session === session else { return }
+                    guard let self, self.acceptsPresentation(id), self.session === session else { return }
                     self.stopSession()
                     self.state = .unavailable
                 })
@@ -234,7 +243,7 @@ final class CameraPreviewService: ObservableObject {
             }
             let isRunning = hasInput && session.isRunning
             DispatchQueue.main.async {
-                guard let self, self.isPresented, self.session === session else { return }
+                guard let self, self.acceptsPresentation(id), self.session === session else { return }
                 self.state = isRunning ? .running : .unavailable
                 if !isRunning { self.stopSession() }
             }
@@ -257,26 +266,27 @@ final class CameraPreviewService: ObservableObject {
         }
     }
 
-    func retryCapture() {
-        guard isPresented, state == .unavailable else { return }
+    func retryCapture(presentationID: UUID) {
+        guard acceptsPresentation(presentationID), state == .unavailable else { return }
         beginCapture()
     }
 
-    func selectCamera(_ device: AVCaptureDevice) {
+    func selectCamera(_ deviceID: String, presentationID: UUID) {
+        guard acceptsPresentation(presentationID), state == .running,
+              let device = devices.first(where: { $0.uniqueID == deviceID }) else { return }
         activateCamera(device, rememberChoice: true)
     }
 
     private func activateCamera(_ device: AVCaptureDevice, rememberChoice: Bool) {
-        guard device.uniqueID != selectedDeviceID else { return }
-        selectedDeviceID = device.uniqueID
+        let id = presentationID
+        guard let session, let request = sessionRequest, !request.isCancelled else { return }
         if rememberChoice {
-            // The system remembers this choice per app, so the next preview
-            // opens on the same camera without a key of our own. Only an
-            // explicit pick may land here: a fallback after a disconnect
-            // would overwrite the remembered camera with a stand-in.
+            // An explicit pick can promote the current fallback. Automatic
+            // changes must preserve the camera the user previously chose.
             AVCaptureDevice.userPreferredCamera = device
         }
-        guard let session, let request = sessionRequest else { return }
+        guard device.uniqueID != selectedDeviceID else { return }
+        selectedDeviceID = device.uniqueID
         sessionQueue.async { [weak self] in
             guard !request.isCancelled else { return }
             session.beginConfiguration()
@@ -291,7 +301,7 @@ final class CameraPreviewService: ObservableObject {
             let hasInput = !session.inputs.isEmpty
             let isRunning = hasInput && session.isRunning
             DispatchQueue.main.async {
-                guard let self, self.isPresented, self.session === session else { return }
+                guard let self, self.acceptsPresentation(id), self.session === session else { return }
                 self.state = isRunning ? .running : .unavailable
                 if !isRunning { self.stopSession() }
             }
@@ -320,12 +330,13 @@ final class CameraPreviewService: ObservableObject {
     /// exactly as long as it does.
     private func installDeviceObservers() {
         guard deviceObservers.isEmpty else { return }
+        let id = presentationID
         let center = NotificationCenter.default
         for name in [NSNotification.Name.AVCaptureDeviceWasConnected,
                      NSNotification.Name.AVCaptureDeviceWasDisconnected] {
             deviceObservers.append(center.addObserver(forName: name, object: nil,
                                                       queue: .main) { [weak self] _ in
-                self?.handleDevicesChanged()
+                self?.handleDevicesChanged(presentationID: id)
             })
         }
     }
@@ -337,8 +348,8 @@ final class CameraPreviewService: ObservableObject {
         deviceObservers = []
     }
 
-    private func handleDevicesChanged() {
-        guard isPresented else { return }
+    private func handleDevicesChanged(presentationID: UUID) {
+        guard acceptsPresentation(presentationID) else { return }
         refreshDevices()
         let selectedStillHere = devices.contains { $0.uniqueID == selectedDeviceID }
         switch state {
@@ -384,9 +395,6 @@ final class CameraPreviewService: ObservableObject {
         panel.isOpaque = false
         panel.hasShadow = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-        let host = NSHostingController(rootView: CameraPreviewView())
-        host.sizingOptions = .preferredContentSize
-        panel.contentViewController = host
         self.panel = panel
         return panel
     }
@@ -417,8 +425,9 @@ final class CameraPreviewService: ObservableObject {
 
     private func installMonitors(for panel: NSPanel) {
         removeMonitors()
+        let id = presentationID
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, weak panel] event in
-            guard let self, let panel, event.window === panel else { return event }
+            guard let self, self.acceptsPresentation(id), let panel, event.window === panel else { return event }
             if event.keyCode == UInt16(kVK_Escape) {
                 self.hide()
                 return nil
@@ -427,14 +436,16 @@ final class CameraPreviewService: ObservableObject {
         }
         let mouseEvents: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: mouseEvents) { [weak self, weak panel] event in
-            guard let self, let panel, panel.isVisible, self.dismissesOnOutsideInteraction else { return event }
+            guard let self, self.acceptsPresentation(id), let panel,
+                  panel.isVisible, self.dismissesOnOutsideInteraction else { return event }
             if event.window !== panel, !Self.mouseIsInside(panel) {
                 self.hide()
             }
             return event
         }
         outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: mouseEvents) { [weak self, weak panel] event in
-            guard let self, let panel, panel.isVisible, self.dismissesOnOutsideInteraction else { return }
+            guard let self, self.acceptsPresentation(id), let panel,
+                  panel.isVisible, self.dismissesOnOutsideInteraction else { return }
             if event.windowNumber != panel.windowNumber, !Self.mouseIsInside(panel),
                // Every key on the Accessibility Keyboard is a click outside this
                // panel. Dismissing on those makes the panel impossible to type into.
@@ -449,7 +460,7 @@ final class CameraPreviewService: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] notification in
-            guard let self,
+            guard let self, self.acceptsPresentation(id),
                   self.dismissesOnOutsideInteraction,
                   let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                   app.bundleIdentifier != Bundle.main.bundleIdentifier,
