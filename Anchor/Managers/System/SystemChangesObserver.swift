@@ -23,13 +23,14 @@ import Defaults
 import AppKit
 import AVFoundation
 import AnchorUtilities
+import Combine
 
 final class SystemChangesObserver: MediaKeyInterceptorDelegate {
     private var volumeController: SystemVolumeController { .shared }
     private var brightnessController: SystemBrightnessController { .shared }
     private var keyboardBacklightController: SystemKeyboardBacklightController { .shared }
     private let mediaKeyInterceptor = MediaKeyInterceptor.shared
-    private let volumeFeedbackPlayer = VolumeFeedbackPlayer.shared
+    private let volumeFeedbackPlayer = VolumeFeedbackPlayer()
 
     private static let headsetIconSymbols: Set<String> = [
         "airpods",
@@ -62,6 +63,7 @@ final class SystemChangesObserver: MediaKeyInterceptorDelegate {
 
     func invalidatePendingDeliveries() {
         deliveriesValid = false
+        volumeFeedbackPlayer.setRouteActive(false)
         mediaKeyInterceptor.invalidatePendingCommands()
     }
 
@@ -69,6 +71,7 @@ final class SystemChangesObserver: MediaKeyInterceptorDelegate {
         let oldControls = self.controls
         self.controls = controls
         deliveriesValid = true
+        volumeFeedbackPlayer.setRouteActive(controls.contains(.volume))
 
         if oldControls.contains(.volume) != controls.contains(.volume) {
             if controls.contains(.volume) {
@@ -251,27 +254,74 @@ private extension SystemChangesObserver {
 }
 
 private final class VolumeFeedbackPlayer {
-    static let shared = VolumeFeedbackPlayer()
-
     private let queue = DispatchQueue(label: "com.dynamicisland.volume-feedback-player")
+    private let lock = NSLock()
+    private var routeID: UUID?
+    private var revision = UUID()
+    private var enabled = false
+    private var preferenceObservation: AnyCancellable?
     private var player: AVAudioPlayer?
     private var lastPlayDate: Date = .distantPast
     private let minimumInterval: TimeInterval = 0.08
     private var didLogMissingAsset = false
 
-    private init() {}
+    func setRouteActive(_ active: Bool) {
+        if active {
+            guard preferenceObservation == nil else { return }
+            let routeID = UUID()
+            lock.withLock { self.routeID = routeID }
+            preferenceObservation = Defaults.publisher(.playVolumeChangeFeedback)
+                .sink { [weak self] change in
+                    self?.updatePreference(change.newValue, routeID: routeID)
+                }
+        } else {
+            lock.withLock {
+                guard routeID != nil else { return }
+                routeID = nil
+                setEnabled(false)
+            }
+            preferenceObservation = nil
+        }
+    }
+
+    private func updatePreference(_ enabled: Bool, routeID: UUID) {
+        lock.withLock {
+            guard self.routeID == routeID else { return }
+            setEnabled(enabled)
+        }
+    }
+
+    // Invoked under lock so teardown is enqueued before a new session's plays.
+    private func setEnabled(_ enabled: Bool) {
+        guard self.enabled != enabled else { return }
+        self.enabled = enabled
+        revision = UUID()
+        guard !enabled else { return }
+        queue.async { [self] in
+            player?.stop()
+            player = nil
+            lastPlayDate = .distantPast
+        }
+    }
+
+    private func accepts(_ revision: UUID) -> Bool {
+        Defaults[.playVolumeChangeFeedback] && lock.withLock { enabled && self.revision == revision }
+    }
 
     func playIfNeeded() {
-        guard Defaults[.playVolumeChangeFeedback] else { return }
+        guard let revision = lock.withLock({ enabled ? self.revision : nil }) else { return }
         queue.async { [weak self] in
-            guard let self else { return }
+            guard let self, self.accepts(revision) else { return }
             let now = Date()
             guard now.timeIntervalSince(self.lastPlayDate) >= self.minimumInterval else { return }
             self.lastPlayDate = now
             self.preparePlayerIfNeeded()
-            guard let player = self.player else { return }
-            player.currentTime = 0
-            player.play()
+            guard Defaults[.playVolumeChangeFeedback], let player = self.player else { return }
+            self.lock.withLock {
+                guard self.enabled, self.revision == revision else { return }
+                player.currentTime = 0
+                player.play()
+            }
         }
     }
 
