@@ -98,7 +98,11 @@ final class AppSwitcher: ObservableObject {
     }
 
     private var panel: NSPanel?
-    private var sessionItems: [SwitcherItem] = []
+    private var sessionItems: [SwitcherItem] = [] {
+        didSet {
+            WindowPreviewProvider.existing?.updateRetainedWindows(for: .switcher, items: sessionItems)
+        }
+    }
 
     // The tap lives on a dedicated thread: an active keyDown tap makes the
     // window server hold every keystroke in the login session until this
@@ -257,7 +261,10 @@ final class AppSwitcher: ObservableObject {
             let panel = ensurePanel()
             panel.contentViewController?.view.layoutSubtreeIfNeeded()
             if !capturesPreviews {
-                WindowPreviewProvider.shared.stopWarming()
+                WindowPreviewProvider.existing?.stopWarming()
+                WindowPreviewProvider.existing?.close(.switcher)
+                cancelPendingPreviewBatch()
+                previews = [:]
             } else {
                 WindowPreviewProvider.shared.startWarming()
             }
@@ -294,7 +301,7 @@ final class AppSwitcher: ObservableObject {
         stopObservingKeyboardLayout()
         stopObservingWake()
         removeTap()
-        WindowPreviewProvider.shared.stopWarming()
+        WindowPreviewProvider.existing?.stopWarming()
     }
 
     /// While a shortcut field is listening, every key has to reach it, even
@@ -1121,7 +1128,8 @@ final class AppSwitcher: ObservableObject {
         if pending.commitWhenReady {
             commitSession()
         } else if capturesPreviews {
-            WindowPreviewProvider.shared.refreshPreviews(for: list, maxPixelSize: 640 * PreviewSizing.switcherScale,
+            WindowPreviewProvider.shared.refreshPreviews(for: list, owner: .switcher,
+                                                          maxPixelSize: 640 * PreviewSizing.switcherScale,
                                                           excludedAppsKey: DefaultsKey.switcherPreviewExcludedApps) { [weak self] windowID, image in
                 guard let self,
                       self.sessionActive,
@@ -1649,7 +1657,7 @@ final class AppSwitcher: ObservableObject {
         sessionActive = false
         pendingShow?.cancel()
         pendingShow = nil
-        WindowPreviewProvider.shared.cancel()
+        WindowPreviewProvider.existing?.close(.switcher)
         cancelPendingPreviewBatch()
         panel?.orderOut(nil)
         sessionItems = []

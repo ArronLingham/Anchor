@@ -762,7 +762,8 @@ final class DockPreviewService: ObservableObject {
         })
         selectedWindowID = nil
 
-        WindowPreviewProvider.shared.refreshPreviews(for: list, maxPixelSize: 420 * PreviewSizing.scale,
+        WindowPreviewProvider.shared.refreshPreviews(for: list, owner: .dockHover,
+                                                     maxPixelSize: 420 * PreviewSizing.scale,
                                                      excludedAppsKey: DefaultsKey.windowPreviewExcludedApps) { [weak self] windowID, image in
             guard let self, self.isVisible, self.windows.contains(where: { $0.previewWindowID == windowID }) else { return }
             self.previews[windowID] = image
@@ -781,7 +782,7 @@ final class DockPreviewService: ObservableObject {
         DockPreviewDragGhost.shared.end()
         cancelPendingHover()
         cancelPendingHide()
-        WindowPreviewProvider.shared.cancel()
+        WindowPreviewProvider.existing?.close(.dockHover)
         // Remove the surface before publishing empty content. During a Space
         // transition, an animated dismissal can otherwise carry a blank panel.
         panel?.orderOut(nil)
@@ -1170,7 +1171,7 @@ final class DockPreviewService: ObservableObject {
             panel.orderOut(nil)
             panel.contentViewController = nil
         }
-        pinnedPanels.removeValue(forKey: id)
+        pinnedPanels.removeValue(forKey: id)?.stop()
     }
 
     private func closeAllPinnedPanels() {
@@ -1500,7 +1501,8 @@ final class DockPreviewPinnedPanel: ObservableObject, Identifiable {
 
     private let appPID: pid_t
     private let onClose: (UUID) -> Void
-    private let previewProvider = WindowPreviewProvider()
+    private var isStopped = false
+    private var previewOwner: WindowPreviewProvider.Owner { .dockPin(id) }
     private var refreshTimer: Timer?
     private var pendingMinimizeConfirmations: [CGWindowID: UUID] = [:]
 
@@ -1516,13 +1518,14 @@ final class DockPreviewPinnedPanel: ObservableObject, Identifiable {
         self.selectedWindowID = selectedWindowID
         self.currentAppName = currentAppName
         self.onClose = onClose
+        WindowPreviewProvider.shared.keepPreviews(for: previewOwner, items: windows)
         startRefreshTimer()
     }
 
     deinit {
         refreshTimer?.invalidate()
         pendingMinimizeConfirmations.removeAll()
-        previewProvider.cancel()
+        if !isStopped { WindowPreviewProvider.existing?.close(previewOwner) }
     }
 
     func preview(_ item: SwitcherItem) {
@@ -1535,7 +1538,7 @@ final class DockPreviewPinnedPanel: ObservableObject, Identifiable {
     }
 
     func commit(_ item: SwitcherItem) {
-        guard windows.contains(item) else { return }
+        guard !isStopped, windows.contains(item) else { return }
         guard WindowEnumerator.dockPreviewMayActivate(item) else {
             refreshWindows()
             return
@@ -1556,7 +1559,7 @@ final class DockPreviewPinnedPanel: ObservableObject, Identifiable {
     }
 
     private func close(_ item: SwitcherItem, quitAppOnClose: Bool) {
-        guard windows.contains(item),
+        guard !isStopped, windows.contains(item),
               let windowID = item.windowID
         else { return }
 
@@ -1579,7 +1582,7 @@ final class DockPreviewPinnedPanel: ObservableObject, Identifiable {
     }
 
     func toggleMinimized(_ item: SwitcherItem) {
-        guard windows.contains(item),
+        guard !isStopped, windows.contains(item),
               let windowID = item.windowID,
               !item.isFullscreen
         else { return }
@@ -1595,10 +1598,19 @@ final class DockPreviewPinnedPanel: ObservableObject, Identifiable {
     }
 
     func closePreviewPanel() {
-        refreshTimer?.invalidate()
-        pendingMinimizeConfirmations.removeAll()
-        previewProvider.cancel()
+        guard !isStopped else { return }
         onClose(id)
+        stop()
+    }
+
+    func stop() {
+        guard !isStopped else { return }
+        isStopped = true
+        refreshTimer?.invalidate()
+        refreshTimer = nil
+        pendingMinimizeConfirmations.removeAll()
+        WindowPreviewProvider.existing?.close(previewOwner)
+        previews.removeAll()
     }
 
     func selectPreviousWindow() {
@@ -1679,6 +1691,7 @@ final class DockPreviewPinnedPanel: ObservableObject, Identifiable {
     }
 
     private func refreshWindows() {
+        guard !isStopped else { return }
         let previousIDs = windows.compactMap(\.windowID)
         let refreshed = DockPreviewSupport.orderedWindows(
             WindowEnumerator.listWindowsForDockPreview(for: appPID, maximumCount: Self.maximumWindowCount)
@@ -1701,6 +1714,7 @@ final class DockPreviewPinnedPanel: ObservableObject, Identifiable {
         guard windowIDsChanged || windowsChanged || missingPreview else { return }
 
         windows = refreshed
+        WindowPreviewProvider.existing?.keepPreviews(for: previewOwner, items: refreshed)
         previews = previews.filter { refreshedIDs.contains($0.key) }
         for item in refreshed {
             guard let windowID = item.previewWindowID,
@@ -1729,15 +1743,18 @@ final class DockPreviewPinnedPanel: ObservableObject, Identifiable {
                                         missingPreview: Bool) {
         guard windowIDsChanged || missingPreview else { return }
 
-        previewProvider.refreshPreviews(for: items, maxPixelSize: 420 * PreviewSizing.scale,
-                                        excludedAppsKey: DefaultsKey.windowPreviewExcludedApps) { [weak self] windowID, image in
-            guard let self, self.windows.contains(where: { $0.previewWindowID == windowID }) else { return }
+        WindowPreviewProvider.shared.refreshPreviews(for: items, owner: previewOwner,
+                                                     maxPixelSize: 420 * PreviewSizing.scale,
+                                                     excludedAppsKey: DefaultsKey.windowPreviewExcludedApps,
+                                                     coalesce: !windowIDsChanged) { [weak self] windowID, image in
+            guard let self, !self.isStopped,
+                  self.windows.contains(where: { $0.previewWindowID == windowID }) else { return }
             self.previews[windowID] = image
         }
     }
 
     private func finishClosing(_ item: SwitcherItem, windowID: CGWindowID, attempt: Int) {
-        guard windows.contains(where: { $0.windowID == windowID }) else { return }
+        guard !isStopped, windows.contains(where: { $0.windowID == windowID }) else { return }
 
         let refreshed = WindowEnumerator.listWindows(for: item.pid, maximumCount: 12)
         guard !refreshed.contains(where: { $0.windowID == windowID }) else {

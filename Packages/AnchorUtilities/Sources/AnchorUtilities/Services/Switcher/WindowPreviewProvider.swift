@@ -15,36 +15,57 @@ import ScreenCaptureKit
 /// Without Screen Recording permission the provider stays silent and the
 /// switcher falls back to app icons.
 final class WindowPreviewProvider {
-    static let shared = WindowPreviewProvider()
+    static let shared: WindowPreviewProvider = {
+        let provider = WindowPreviewProvider()
+        existing = provider
+        return provider
+    }()
+    private(set) static weak var existing: WindowPreviewProvider?
+
+    enum Owner: Hashable {
+        case switcher, dockHover, dockPin(UUID)
+
+        var requestsPreviews: Bool {
+            let preferences = UtilityPreferences.standard
+            switch self {
+            case .switcher:
+                return AppFeature.switcher.isAvailable && preferences.bool(forKey: DefaultsKey.switcherEnabled)
+                    && SwitcherSupport.capturesPreviews(simpleMode: preferences.bool(forKey: DefaultsKey.switcherSimpleMode))
+            case .dockHover, .dockPin:
+                return AppFeature.dockPreview.isAvailable && preferences.bool(forKey: DefaultsKey.dockPreviewEnabled)
+            }
+        }
+    }
+
+    private struct Capture {
+        let id: UUID
+        let targets: [PreviewTarget]
+        let task: Task<Void, Never>
+    }
 
     /// Longest thumbnail edge, in pixels (2x for Retina sharpness).
     private static let defaultMaxPixelSize: CGFloat = 640
 
     private var cache: [CGWindowID: CGImage] = [:]
     private var lastTouched: [CGWindowID: TimeInterval] = [:]
+    private var cacheBytes = 0
     private static let cacheLimit = 48
     /// Upper bound on the bytes the thumbnail cache may hold; the count limit
     /// alone would allow ~160 MB of big-window thumbnails.
     private static let cacheByteBudget = 64 * 1024 * 1024
-    private var captureTask: Task<Void, Never>?
+    // Visibility outlives capture completion. Every visible surface gets
+    // its own request and contributes to the shared cache's retention.
+    private var activeWindowIDs: [Owner: Set<CGWindowID>] = [:]
+    private var captures: [Owner: Capture] = [:]
     private var warmTask: Task<Void, Never>?
     private var activationToken: NSObjectProtocol?
-    private var pendingWarmPid: pid_t?
+    private var activationID: UUID?
+    private var warmWork: DispatchWorkItem?
+    private var warmRequest: WarmRequest?
     private var pressureSource: DispatchSourceMemoryPressure?
+    private var pressureID: UUID?
 
-    init() {
-        // Thumbnails are pure convenience; when the system runs out of memory
-        // they are the first thing this app sheds. They re-capture on the next
-        // invocation (Stage Manager parked windows fall back to app icons
-        // until their window becomes active again).
-        let source = DispatchSource.makeMemoryPressureSource(eventMask: .critical, queue: .main)
-        source.setEventHandler { [weak self] in
-            self?.cache.removeAll()
-            self?.lastTouched.removeAll()
-        }
-        source.resume()
-        pressureSource = source
-    }
+    private init() {}
 
     deinit {
         pressureSource?.cancel()
@@ -57,16 +78,32 @@ final class WindowPreviewProvider {
         return cache[windowID]
     }
 
+    func keepPreviews(for owner: Owner, items: [SwitcherItem]) {
+        activeWindowIDs[owner] = Set(items.compactMap(\.previewWindowID))
+    }
+
+    func updateRetainedWindows(for owner: Owner, items: [SwitcherItem]) {
+        guard activeWindowIDs[owner] != nil else { return }
+        keepPreviews(for: owner, items: items)
+    }
+
     /// Refreshes thumbnails for the previewable `items`, invoking `onUpdate`
     /// on the main thread as each capture lands. Earlier entries are captured
     /// first, so pass items in display order. Tab entries share their host
     /// window's capture, so each backing window is captured once.
-    func refreshPreviews(for items: [SwitcherItem],
+    func refreshPreviews(for items: [SwitcherItem], owner: Owner,
                          maxPixelSize: CGFloat = defaultMaxPixelSize,
                          excludedAppsKey: String,
+                         coalesce: Bool = false,
                          onUpdate: @escaping (CGWindowID, CGImage) -> Void) {
-        guard Permissions.shared.screenRecording, !Self.captureIsPaused(excludedAppsKey: excludedAppsKey) else {
-            cancel()
+        guard owner.requestsPreviews else {
+            close(owner)
+            return
+        }
+        keepPreviews(for: owner, items: items)
+        guard Permissions.shared.screenRecording,
+              !Self.captureIsPaused(excludedAppsKey: excludedAppsKey) else {
+            cancelCapture(for: owner)
             return
         }
 
@@ -82,16 +119,25 @@ final class WindowPreviewProvider {
                                  isMinimized: item.isMinimized)
         }
 
-        captureTask?.cancel()
+        if coalesce, captures[owner]?.targets == targets { return }
+        cancelCapture(for: owner)
+        guard !targets.isEmpty else { return }
         // Never prune to the caller's subset: Dock preview refreshes a single
         // app through this same provider, and under Stage Manager a parked
         // window cannot be recaptured — an evicted preview is gone until that
         // window becomes active again. Drop only windows that no longer exist,
         // then bound memory by dropping the least recently used extras.
-        pruneCache(keeping: seen)
+        pruneCache()
 
-        captureTask = Task(priority: .userInitiated) { [weak self] in
+        let id = UUID()
+        let task = Task(priority: .userInitiated) { [weak self] in
             guard let self else { return }
+            defer {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.captures[owner]?.id == id else { return }
+                    self.captures.removeValue(forKey: owner)
+                }
+            }
             // Primary path: window-server captures are synchronous, full
             // resolution and cover minimized/other-Space windows. Verified on
             // macOS 27: for windows parked in the Stage Manager strip EVERY
@@ -102,9 +148,10 @@ final class WindowPreviewProvider {
             // below is the fallback for when the private call is unavailable.
             var pending: [PreviewTarget] = []
             for target in targets {
-                guard !Task.isCancelled else { return }
-                let captureIsPaused = await MainActor.run { Self.captureIsPaused(excludedAppsKey: excludedAppsKey) }
-                guard !captureIsPaused else { return }
+                guard await MainActor.run(body: { self.accepts(owner, id: id, excludedAppsKey: excludedAppsKey) })
+                else { return }
+                guard await MainActor.run(body: { self.activeWindowIDs[owner]?.contains(target.id) == true })
+                else { continue }
                 let capturedImage = await Self.captureViaWindowServer(target.id)
                 guard !Task.isCancelled else { return }
                 guard let image = capturedImage else {
@@ -121,7 +168,8 @@ final class WindowPreviewProvider {
                     if let rectified = Self.rectifiedStripCapture(image) {
                         let copy = Self.bitmapCopy(rectified)
                         await MainActor.run {
-                            guard !Task.isCancelled, self.cache[target.id] == nil else { return }
+                            guard self.accepts(owner, id: id, excludedAppsKey: excludedAppsKey, windowID: target.id),
+                                  self.cache[target.id] == nil else { return }
                             self.store(copy, for: target.id)
                             onUpdate(target.id, copy)
                         }
@@ -144,25 +192,29 @@ final class WindowPreviewProvider {
                 }
                 let scaled = Self.bitmapCopy(image, maxPixelSize: maxPixelSize)
                 await MainActor.run {
-                    guard !Task.isCancelled else { return }
+                    guard self.accepts(owner, id: id, excludedAppsKey: excludedAppsKey, windowID: target.id) else { return }
                     self.store(scaled, for: target.id)
                     onUpdate(target.id, scaled)
                 }
             }
             guard !pending.isEmpty else { return }
 
-            let captureIsPaused = await MainActor.run { Self.captureIsPaused(excludedAppsKey: excludedAppsKey) }
-            guard !captureIsPaused else { return }
-
-            guard let content = try? await SCShareableContent.excludingDesktopWindows(false,
-                                                                                      onScreenWindowsOnly: false)
+            guard await MainActor.run(body: { self.accepts(owner, id: id, excludedAppsKey: excludedAppsKey) })
             else { return }
+
+            guard let content: SCShareableContent = await self.captureFallback(
+                owner: owner, id: id, excludedAppsKey: excludedAppsKey,
+                operation: { finish in
+                    SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { content, _ in
+                        finish(content)
+                    }
+                }
+            ) else { return }
             let scWindows = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
 
             for target in pending {
-                guard !Task.isCancelled else { return }
-                let captureIsPaused = await MainActor.run { Self.captureIsPaused(excludedAppsKey: excludedAppsKey) }
-                guard !captureIsPaused else { return }
+                guard await MainActor.run(body: { self.accepts(owner, id: id, excludedAppsKey: excludedAppsKey) })
+                else { return }
                 guard let scWindow = scWindows[target.id]
                     ?? Self.bestWindowMatch(for: target, in: content.windows) else { continue }
 
@@ -180,9 +232,14 @@ final class WindowPreviewProvider {
                 configuration.showsCursor = false
 
                 let filter = SCContentFilter(desktopIndependentWindow: scWindow)
-                guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter,
-                                                                              configuration: configuration)
-                else { continue }
+                guard let image: CGImage = await self.captureFallback(
+                    owner: owner, id: id, excludedAppsKey: excludedAppsKey, windowID: target.id,
+                    operation: { finish in
+                        SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration) { image, _ in
+                            finish(image)
+                        }
+                    }
+                ) else { continue }
                 guard !Task.isCancelled else { return }
 
                 // Stage Manager renders strip-parked windows as a small sheared
@@ -196,7 +253,8 @@ final class WindowPreviewProvider {
                     if let rectified = Self.rectifiedStripCapture(image) {
                         let copy = Self.bitmapCopy(rectified)
                         await MainActor.run {
-                            guard !Task.isCancelled, self.cache[target.id] == nil else { return }
+                            guard self.accepts(owner, id: id, excludedAppsKey: excludedAppsKey, windowID: target.id),
+                                  self.cache[target.id] == nil else { return }
                             self.store(copy, for: target.id)
                             onUpdate(target.id, copy)
                         }
@@ -206,10 +264,34 @@ final class WindowPreviewProvider {
 
                 let copy = Self.bitmapCopy(image, maxPixelSize: maxPixelSize)
                 await MainActor.run {
-                    guard !Task.isCancelled else { return }
+                    guard self.accepts(owner, id: id, excludedAppsKey: excludedAppsKey, windowID: target.id) else { return }
                     self.store(copy, for: target.id)
                     onUpdate(target.id, copy)
                 }
+            }
+        }
+        captures[owner] = Capture(id: id, targets: targets, task: task)
+    }
+
+    private func accepts(_ owner: Owner, id: UUID, excludedAppsKey: String, windowID: CGWindowID? = nil) -> Bool {
+        !Task.isCancelled && captures[owner]?.id == id && owner.requestsPreviews
+            && (windowID.map { activeWindowIDs[owner]?.contains($0) == true } ?? true)
+            && Permissions.shared.screenRecording && !Self.captureIsPaused(excludedAppsKey: excludedAppsKey)
+    }
+
+    private static let fallbackCaptures = ScreenCaptureRequestQueue()
+
+    private func captureFallback<Value>(
+        owner: Owner, id: UUID, excludedAppsKey: String, windowID: CGWindowID? = nil,
+        operation: @escaping (@escaping (Value?) -> Void) -> Void
+    ) async -> Value? {
+        await Self.fallbackCaptures.capture { [weak self] finish in
+            DispatchQueue.main.async {
+                guard let self, self.accepts(owner, id: id, excludedAppsKey: excludedAppsKey, windowID: windowID) else {
+                    finish(nil)
+                    return
+                }
+                operation(finish)
             }
         }
     }
@@ -356,34 +438,89 @@ final class WindowPreviewProvider {
         return context.makeImage() ?? image
     }
 
-    func cancel() {
-        captureTask?.cancel()
-        captureTask = nil
+    func close(_ owner: Owner) {
+        cancelCapture(for: owner)
+        activeWindowIDs.removeValue(forKey: owner)
+        releaseCacheIfUnused()
+    }
+
+    private func cancelCapture(for owner: Owner) {
+        captures.removeValue(forKey: owner)?.task.cancel()
     }
 
     // MARK: - Cache lifetime
 
-    private func pruneCache(keeping active: Set<CGWindowID>) {
-        let existing = Self.existingWindowIDs() ?? Set(cache.keys)
-        cache = cache.filter { existing.contains($0.key) }
-        lastTouched = lastTouched.filter { cache[$0.key] != nil }
+    private func pruneCache() {
+        guard !cache.isEmpty else { return }
+        if let existing = Self.existingWindowIDs() {
+            for id in Array(cache.keys) where !existing.contains(id) { evict(id) }
+        }
+        enforceCacheLimits()
+    }
+
+    private func enforceCacheLimits() {
+        guard cache.count > Self.cacheLimit || cacheBytes > Self.cacheByteBudget else { return }
+        let active = activeWindowIDs.values.reduce(into: Set<CGWindowID>()) { $0.formUnion($1) }
+        evictOverflow(keeping: active)
+        if cache.count > Self.cacheLimit || cacheBytes > Self.cacheByteBudget {
+            // Each panel already holds the thumbnails it displays. The
+            // shared cache remains bounded even with many visible panels.
+            evictOverflow(keeping: [])
+        }
+    }
+
+    private func evictOverflow(keeping active: Set<CGWindowID>) {
         let victims = SwitcherSupport.staleCacheVictims(ids: Set(cache.keys),
                                                         active: active,
                                                         lastTouched: lastTouched,
                                                         limit: Self.cacheLimit)
-        for id in victims {
-            cache[id] = nil
-            lastTouched[id] = nil
-        }
+        for id in victims { evict(id) }
         let byteVictims = SwitcherSupport.cacheByteBudgetVictims(
             sizes: cache.mapValues { $0.bytesPerRow * $0.height },
             active: active,
             lastTouched: lastTouched,
             budget: Self.cacheByteBudget)
-        for id in byteVictims {
-            cache[id] = nil
-            lastTouched[id] = nil
+        for id in byteVictims { evict(id) }
+    }
+
+    private func evict(_ id: CGWindowID) {
+        if let image = cache.removeValue(forKey: id) {
+            cacheBytes -= image.bytesPerRow * image.height
         }
+        lastTouched.removeValue(forKey: id)
+        if cache.isEmpty { stopObservingMemoryPressure() }
+    }
+
+    private func releaseCacheIfUnused() {
+        guard activeWindowIDs.isEmpty, !Owner.switcher.requestsPreviews, !Owner.dockHover.requestsPreviews
+        else { return }
+        clearCache()
+    }
+
+    private func clearCache() {
+        cache.removeAll()
+        lastTouched.removeAll()
+        cacheBytes = 0
+        stopObservingMemoryPressure()
+    }
+
+    private func observeMemoryPressureIfNeeded() {
+        guard pressureSource == nil, !cache.isEmpty else { return }
+        let id = UUID()
+        pressureID = id
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: .critical, queue: .main)
+        source.setEventHandler { [weak self] in
+            guard let self, self.pressureID == id else { return }
+            self.clearCache()
+        }
+        pressureSource = source
+        source.resume()
+    }
+
+    private func stopObservingMemoryPressure() {
+        pressureID = nil
+        pressureSource?.cancel()
+        pressureSource = nil
     }
 
     private static func existingWindowIDs() -> Set<CGWindowID>? {
@@ -394,8 +531,13 @@ final class WindowPreviewProvider {
     }
 
     private func store(_ image: CGImage, for id: CGWindowID) {
-        cache[id] = image
+        if let previous = cache.updateValue(image, forKey: id) {
+            cacheBytes -= previous.bytesPerRow * previous.height
+        }
+        cacheBytes += image.bytesPerRow * image.height
         lastTouched[id] = ProcessInfo.processInfo.systemUptime
+        enforceCacheLimits()
+        observeMemoryPressureIfNeeded()
     }
 
     // MARK: - Opportunistic warming
@@ -407,13 +549,16 @@ final class WindowPreviewProvider {
     /// if their window is parked again.
     func startWarming() {
         guard activationToken == nil else { return }
+        let id = UUID()
+        activationID = id
         activationToken = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil, queue: .main
         ) { [weak self] note in
-            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            guard let self, self.activationID == id,
+                  let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
             else { return }
-            self?.scheduleWarm(pid: app.processIdentifier)
+            self.scheduleWarm(pid: app.processIdentifier)
         }
         if let front = NSWorkspace.shared.frontmostApplication {
             scheduleWarm(pid: front.processIdentifier)
@@ -421,13 +566,29 @@ final class WindowPreviewProvider {
     }
 
     func stopWarming() {
+        activationID = nil
         if let activationToken {
             NSWorkspace.shared.notificationCenter.removeObserver(activationToken)
         }
         activationToken = nil
-        pendingWarmPid = nil
+        cancelWarmRequest()
+        releaseCacheIfUnused()
+    }
+
+    private func cancelWarmRequest() {
+        warmWork?.cancel()
+        warmWork = nil
+        warmRequest?.cancel()
+        warmRequest = nil
         warmTask?.cancel()
         warmTask = nil
+    }
+
+    private final class WarmRequest: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cancelled = false
+        var isCancelled: Bool { lock.withLock { cancelled } }
+        func cancel() { lock.withLock { cancelled = true } }
     }
 
     /// The activated app's windows are listed here, off the main thread. A
@@ -437,20 +598,24 @@ final class WindowPreviewProvider {
                                                             qos: .utility)
 
     /// Waits for the stage/space transition to settle, then captures the
-    /// activated app's windows. Never prunes: warming only adds fresh entries.
+    /// activated app's windows while the current warm request is admitted.
     private func scheduleWarm(pid: pid_t) {
         // Only the switcher warms, so its own paused apps apply.
         let excludedAppsKey = DefaultsKey.switcherPreviewExcludedApps
-        guard Permissions.shared.screenRecording, !Self.captureIsPaused(excludedAppsKey: excludedAppsKey) else { return }
-        pendingWarmPid = pid
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
-            guard let self,
-                  self.pendingWarmPid == pid,
-                  self.activationToken != nil,
-                  !Self.captureIsPaused(excludedAppsKey: excludedAppsKey)
-            else { return }
-            self.pendingWarmPid = nil
-            warmTask?.cancel()
+        cancelWarmRequest()
+        let request = WarmRequest()
+        warmRequest = request
+        guard acceptsWarm(request, excludedAppsKey: excludedAppsKey) else {
+            warmRequest = nil
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.warmRequest === request else { return }
+            self.warmWork = nil
+            guard self.acceptsWarm(request, excludedAppsKey: excludedAppsKey) else {
+                self.warmRequest = nil
+                return
+            }
             // Taken here, on the main queue, before the task starts.
             let snapshot = WindowEnumerator.snapshot()
             // Detached: this closure runs on the main queue, so a plain Task
@@ -460,16 +625,24 @@ final class WindowPreviewProvider {
             // The listing itself stays on the warm enumeration queue.
             warmTask = Task.detached(priority: .utility) { [weak self] in
                 guard let self else { return }
+                defer {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.warmRequest === request else { return }
+                        self.warmRequest = nil
+                        self.warmTask = nil
+                    }
+                }
                 let items = await withCheckedContinuation { continuation in
                     Self.warmEnumerationQueue.async {
-                        continuation.resume(returning: WindowEnumerator.listWindows(for: pid, snapshot: snapshot))
+                        let items = request.isCancelled ? [] : WindowEnumerator.listWindows(for: pid, snapshot: snapshot)
+                        continuation.resume(returning: items)
                     }
                 }
                 guard !items.isEmpty, !Task.isCancelled else { return }
                 for item in items {
                     guard !Task.isCancelled, let id = item.previewWindowID else { continue }
-                    let captureIsPaused = await MainActor.run { Self.captureIsPaused(excludedAppsKey: excludedAppsKey) }
-                    guard !captureIsPaused else { return }
+                    guard await MainActor.run(body: { self.acceptsWarm(request, excludedAppsKey: excludedAppsKey) })
+                    else { return }
                     let capturedImage = await Self.captureViaWindowServer(id, waitingForOtherCaptures: false)
                     guard !Task.isCancelled else { return }
                     guard let image = capturedImage else { continue }
@@ -480,7 +653,8 @@ final class WindowPreviewProvider {
                         if let rectified = Self.rectifiedStripCapture(image) {
                             let copy = Self.bitmapCopy(rectified)
                             await MainActor.run {
-                                guard !Task.isCancelled, self.cache[id] == nil else { return }
+                                guard self.acceptsWarm(request, excludedAppsKey: excludedAppsKey),
+                                      !Task.isCancelled, self.cache[id] == nil else { return }
                                 self.store(copy, for: id)
                             }
                         }
@@ -497,13 +671,26 @@ final class WindowPreviewProvider {
                     }
                     let scaled = Self.bitmapCopy(image, maxPixelSize: Self.defaultMaxPixelSize)
                     await MainActor.run {
-                        guard !Task.isCancelled else { return }
+                        guard self.acceptsWarm(request, excludedAppsKey: excludedAppsKey),
+                              !Task.isCancelled else { return }
                         self.store(scaled, for: id)
                     }
                 }
-                await MainActor.run { self.pruneCache(keeping: []) }
+                await MainActor.run {
+                    guard self.acceptsWarm(request, excludedAppsKey: excludedAppsKey),
+                          !Task.isCancelled else { return }
+                    self.pruneCache()
+                }
             }
         }
+        warmWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: work)
+    }
+
+    private func acceptsWarm(_ request: WarmRequest, excludedAppsKey: String) -> Bool {
+        warmRequest === request && !request.isCancelled && activationID != nil
+            && Owner.switcher.requestsPreviews && Permissions.shared.screenRecording
+            && !Self.captureIsPaused(excludedAppsKey: excludedAppsKey)
     }
 
     private static func captureIsPaused(excludedAppsKey: String) -> Bool {
@@ -514,7 +701,7 @@ final class WindowPreviewProvider {
             excludedBundleIdentifiers: excluded)
     }
 
-    private struct PreviewTarget {
+    private struct PreviewTarget: Equatable {
         let id: CGWindowID
         let pid: pid_t
         let title: String
