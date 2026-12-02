@@ -160,8 +160,10 @@ final class AppSwitcher: ObservableObject {
     /// A protected Q or W waiting for its second press. Tied to the item that
     /// was selected when it started, so moving on never confirms by surprise.
     private struct PendingLetterConfirmation {
+        let id: UUID
         let action: SwitcherLetterAction
         let itemID: String
+        let deadline: DispatchTime
         let expiry: DispatchWorkItem
     }
     private var pendingLetterConfirmation: PendingLetterConfirmation?
@@ -1380,26 +1382,31 @@ final class AppSwitcher: ObservableObject {
             for: shortcut,
             bundleIdentifier: NSRunningApplication(processIdentifier: item.pid)?.bundleIdentifier
         ) else {
+            cancelLetterConfirmation()
             performLetterAction(action)
             return
         }
 
         let pending = pendingLetterConfirmation
         cancelLetterConfirmation()
-        if let pending, pending.action == action, pending.itemID == item.id {
+        if let pending, pending.action == action, pending.itemID == item.id,
+           DispatchTime.now() < pending.deadline {
             performLetterAction(action)
             return
         }
 
-        let expiry = DispatchWorkItem { [weak self] in self?.cancelLetterConfirmation() }
-        pendingLetterConfirmation = PendingLetterConfirmation(action: action,
+        let id = UUID()
+        let deadline = DispatchTime.now() + confirmation.intervalMilliseconds / 1_000
+        let expiry = DispatchWorkItem { [weak self] in self?.cancelLetterConfirmation(id: id) }
+        pendingLetterConfirmation = PendingLetterConfirmation(id: id,
+                                                             action: action,
                                                              itemID: item.id,
+                                                             deadline: deadline,
                                                              expiry: expiry)
         if confirmation.showsFeedback {
             QuitProtectionService.shared.showSelectionHUD(for: shortcut, on: placementScreen)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + confirmation.intervalMilliseconds / 1_000,
-                                      execute: expiry)
+        DispatchQueue.main.asyncAfter(deadline: deadline, execute: expiry)
     }
 
     private func performLetterAction(_ action: SwitcherLetterAction) {
@@ -1410,8 +1417,8 @@ final class AppSwitcher: ObservableObject {
         }
     }
 
-    private func cancelLetterConfirmation() {
-        guard let pending = pendingLetterConfirmation else { return }
+    func cancelLetterConfirmation(id: UUID? = nil) {
+        guard let pending = pendingLetterConfirmation, id == nil || id == pending.id else { return }
         pending.expiry.cancel()
         pendingLetterConfirmation = nil
         QuitProtectionService.shared.hideSelectionHUD()

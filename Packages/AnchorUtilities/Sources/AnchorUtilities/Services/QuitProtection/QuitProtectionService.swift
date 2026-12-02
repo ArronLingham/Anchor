@@ -26,6 +26,7 @@ final class QuitProtectionService: ObservableObject {
     private var tap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var activationObserver: NSObjectProtocol?
+    private var sessionObservation: UUID?
     private var holdTimer: Timer?
     private var pendingExpiry: DispatchWorkItem?
     private var pending: Pending?
@@ -36,21 +37,24 @@ final class QuitProtectionService: ObservableObject {
     private var frontmostProcessIdentifier: pid_t?
     private let hud = QuitProtectionHUD()
 
-    private init() {
-        SessionActivity.shared.onChange { [weak self] _ in
-            self?.syncWithPreferences()
-        }
-    }
+    private init() {}
 
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
+        // The Switcher owns its pending prompt even when the global tap is unavailable.
+        AppSwitcher.existing?.cancelLetterConfirmation()
         let enabled = AppFeature.quitWindowProtection.isAvailable
             && isEnabledForAnyShortcut
-        let canDrain = AXIsProcessTrusted() && SessionActivity.shared.isActive
+        let canDrain = (enabled || tap != nil)
+            && SessionActivity.shared.isActive && AXIsProcessTrusted()
         guard enabled, canDrain else {
             stop(drain: canDrain)
+            // Enabled shortcuts can resume on login return. An off feature
+            // only needs the callback while its tap owes a release.
+            observeSession(whileRequested: enabled || presses.hasRetiredKeys)
             return
         }
+        observeSession(whileRequested: true)
         if let pending, !acceptsConfirmation(pending.shortcut, mode: pending.mode) {
             presses.retire(pending.event.getIntegerValueField(.keyboardEventKeycode))
             cancelPending()
@@ -86,6 +90,17 @@ final class QuitProtectionService: ObservableObject {
     }
 
     // MARK: Lifecycle
+
+    private func observeSession(whileRequested requested: Bool) {
+        if requested, sessionObservation == nil {
+            sessionObservation = SessionActivity.shared.onChange { [weak self] _ in
+                self?.syncWithPreferences()
+            }
+        } else if !requested, let sessionObservation {
+            self.sessionObservation = nil
+            SessionActivity.shared.removeChangeHandler(sessionObservation)
+        }
+    }
 
     private func start() {
         guard !isRunning else { return }
@@ -144,7 +159,10 @@ final class QuitProtectionService: ObservableObject {
         guard !presses.hasRetiredKeys else { return }
         drainTimer?.invalidate()
         drainTimer = nil
-        if !isRunning { removeTap() }
+        if !isRunning, tap != nil {
+            removeTap()
+            observeSession(whileRequested: false)
+        }
     }
 
     private func removeTap() {
@@ -164,7 +182,11 @@ final class QuitProtectionService: ObservableObject {
 
     /// Releases the tap, its observer and any press in flight, for callers
     /// outside this type.
-    func suspend() { stop() }
+    func suspend() {
+        AppSwitcher.existing?.cancelLetterConfirmation()
+        observeSession(whileRequested: false)
+        stop()
+    }
 
     private func installTap() -> Bool {
         let mask = CGEventMask(1 << CGEventType.keyDown.rawValue)
@@ -211,10 +233,11 @@ final class QuitProtectionService: ObservableObject {
             )
             if shouldRearm, let tap {
                 CGEvent.tapEnable(tap: tap, enable: true)
-            } else {
+            } else if let disabledTap = tap {
                 DispatchQueue.main.async { [weak self] in
-                    self?.stop()
-                    self?.syncWithPreferences()
+                    guard let self, self.tap === disabledTap else { return }
+                    self.stop()
+                    self.syncWithPreferences()
                 }
             }
             return Unmanaged.passUnretained(event)
