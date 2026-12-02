@@ -15,8 +15,13 @@ final class WindowMaximizer: ObservableObject {
     @Published private(set) var isRunning = false
 
     private var tap: CFMachPort?
+    private var tapID: UUID?
     private var runLoopSource: CFRunLoopSource?
+    private var sessionObservation: UUID?
+    private var isRequested = false
     private var pendingClick: ClickTarget?
+    private var drainTimer: Timer?
+    private var sawReleasedButton = false
     private var originalFrames: [CGWindowID: AXFrame] = [:]
     private var frameAnimations: [CGWindowID: Timer] = [:]
     private var assistiveModeSuspensions: [CGWindowID: EnhancedUserInterfaceSuspension] = [:]
@@ -25,31 +30,68 @@ final class WindowMaximizer: ObservableObject {
     private let frameTolerance: CGFloat = 4
     private let zoomAnimationDuration: TimeInterval = 0.22
 
-    private init() {
-        SessionActivity.shared.onChange { [weak self] _ in self?.syncWithPreferences() }
-    }
+    private init() {}
 
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
-        let wanted = AppFeature.windowMaximizer.isAvailable
+        isRequested = AppFeature.windowMaximizer.isAvailable
             && UtilityPreferences.standard.bool(forKey: DefaultsKey.windowMaximizeEnabled)
-        if SessionActivitySupport.tapShouldRun(featureWanted: wanted,
-                                               accessibilityGranted: AXIsProcessTrusted(),
-                                               sessionIsActive: SessionActivity.shared.isActive) {
+        let canHandleInput = (isRequested || tapID != nil || !frameAnimations.isEmpty)
+            && AXIsProcessTrusted() && SessionActivity.shared.isActive
+        if isRequested, canHandleInput {
             start()
         } else {
-            stop(finishAcceptedChanges: AXIsProcessTrusted() && SessionActivity.shared.isActive)
+            stopActivity(finishAcceptedChanges: canHandleInput, drainPendingClick: canHandleInput)
         }
+        updateSessionObservation()
     }
 
     func stop(finishAcceptedChanges: Bool = true) {
-        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
-        if let runLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
+        isRequested = false
+        stopActivity(finishAcceptedChanges: finishAcceptedChanges, drainPendingClick: false)
+        updateSessionObservation()
+    }
+
+    private func updateSessionObservation() {
+        let wanted = isRequested || drainTimer != nil || !frameAnimations.isEmpty
+        if wanted, sessionObservation == nil {
+            sessionObservation = SessionActivity.shared.onChange { [weak self] active in
+                guard let self else { return }
+                if self.isRequested {
+                    self.syncWithPreferences()
+                } else if !active {
+                    self.stop(finishAcceptedChanges: false)
+                }
+            }
+        } else if !wanted, let sessionObservation {
+            SessionActivity.shared.removeChangeHandler(sessionObservation)
+            self.sessionObservation = nil
         }
-        if let tap { CFMachPortInvalidate(tap) }
-        tap = nil
-        runLoopSource = nil
+    }
+
+    private func stopActivity(finishAcceptedChanges: Bool, drainPendingClick: Bool) {
+        if drainPendingClick, let tapID, pendingClick != nil || drainTimer != nil {
+            if drainTimer == nil {
+                let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+                    guard let self, self.tapID == tapID else { return }
+                    if !SessionActivity.shared.isActive || !AXIsProcessTrusted() {
+                        self.syncWithPreferences()
+                        return
+                    }
+                    let buttonIsReleased = !CGEventSource.buttonState(.hidSystemState, button: .left)
+                    // The physical state can change just before the event arrives.
+                    if buttonIsReleased, self.sawReleasedButton {
+                        self.finishClickDrain()
+                    } else {
+                        self.sawReleasedButton = buttonIsReleased
+                    }
+                }
+                drainTimer = timer
+                RunLoop.main.add(timer, forMode: .common)
+            }
+        } else {
+            removeTap()
+        }
         pendingClick = nil
         // A click already accepted owns its bounded animation and settle.
         // Dropping its timer here strands the window at an intermediate frame.
@@ -66,8 +108,37 @@ final class WindowMaximizer: ObservableObject {
         isRunning = false
     }
 
+    private func removeTap() {
+        cancelClickDrain()
+        tapID = nil
+        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+        if let runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
+        }
+        if let tap { CFMachPortInvalidate(tap) }
+        tap = nil
+        runLoopSource = nil
+    }
+
+    private func finishClickDrain() {
+        cancelClickDrain()
+        updateSessionObservation()
+        guard !isRunning, let tapID else { return }
+        // Leave the event-tap callback before invalidating its port.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.tapID == tapID, !self.isRunning, self.drainTimer == nil else { return }
+            self.removeTap()
+        }
+    }
+
+    private func cancelClickDrain() {
+        drainTimer?.invalidate()
+        drainTimer = nil
+        sawReleasedButton = false
+    }
+
     private func start() {
-        guard tap == nil else {
+        guard tapID == nil else {
             isRunning = true
             return
         }
@@ -91,6 +162,7 @@ final class WindowMaximizer: ObservableObject {
         }
 
         self.tap = tap
+        tapID = UUID()
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
         runLoopSource = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
@@ -102,8 +174,11 @@ final class WindowMaximizer: ObservableObject {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if SessionActivity.shared.isActive, AXIsProcessTrusted(), let tap {
                 CGEvent.tapEnable(tap: tap, enable: true)
-            } else {
-                DispatchQueue.main.async { [weak self] in self?.syncWithPreferences() }
+            } else if let tapID {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.tapID == tapID else { return }
+                    self.syncWithPreferences()
+                }
             }
             return Unmanaged.passUnretained(event)
         }
@@ -112,6 +187,12 @@ final class WindowMaximizer: ObservableObject {
         // a revoked permission (System Settings, or the app's own "Clear all
         // permissions") would make the AX hit-test below hang and freeze input.
         guard AXIsProcessTrusted() else { return Unmanaged.passUnretained(event) }
+
+        if type == .leftMouseUp, drainTimer != nil {
+            finishClickDrain()
+            return nil
+        }
+        guard isRunning, drainTimer == nil else { return Unmanaged.passUnretained(event) }
 
         switch type {
         case .leftMouseDown:
@@ -211,6 +292,7 @@ final class WindowMaximizer: ObservableObject {
             self?.assistiveModeSuspensions.removeValue(forKey: target.windowID)?.resume()
             completion(success)
             if self?.isRunning == false { self?.originalFrames.removeValue(forKey: target.windowID) }
+            self?.updateSessionObservation()
         }
         if !started {
             assistiveModeSuspensions.removeValue(forKey: target.windowID)?.resume()

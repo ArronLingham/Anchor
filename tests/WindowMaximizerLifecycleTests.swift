@@ -1,16 +1,25 @@
 import AppKit
 import ApplicationServices
 import Foundation
+import CoreGraphics
+
+func AXIsProcessTrusted() -> Bool { true }
 
 final class SessionActivity {
   static let shared = SessionActivity()
   var isActive = true
-  func onChange(_ action: @escaping (Bool) -> Void) {}
-}
-enum SessionActivitySupport {
-  static func tapShouldRun(featureWanted: Bool, accessibilityGranted: Bool, sessionIsActive: Bool)
-    -> Bool
-  { false }
+  private var handlers: [UUID: (Bool) -> Void] = [:]
+  var handlerCount: Int { handlers.count }
+  func onChange(_ action: @escaping (Bool) -> Void) -> UUID {
+    let id = UUID()
+    handlers[id] = action
+    return id
+  }
+  func removeChangeHandler(_ id: UUID) { handlers.removeValue(forKey: id) }
+  func update(isActive: Bool) {
+    self.isActive = isActive
+    for id in Array(handlers.keys) { handlers[id]?(isActive) }
+  }
 }
 final class UtilityWorkspace {
   static let shared = UtilityWorkspace()
@@ -18,10 +27,15 @@ final class UtilityWorkspace {
 }
 enum AppFeature {
   case windowMaximizer
-  var isAvailable: Bool { false }
+  static var available = false
+  var isAvailable: Bool { Self.available }
 }
 enum UtilityPreferences {
-  static let standard = UserDefaults(suiteName: "Anchor.maximizer.fixture")!
+  static let standard = UtilityPreferencesFixture()
+}
+final class UtilityPreferencesFixture {
+  func bool(forKey: String) -> Bool { true }
+  func stringArray(forKey: String) -> [String]? { nil }
 }
 enum DefaultsKey {
   static let windowMaximizeEnabled = "enabled"
@@ -45,6 +59,8 @@ enum AXWindowResolver { static func windowID(for: AXUIElement) -> CGWindowID? { 
 @main struct MaximizerTests {
   static func main() {
     let manager = WindowMaximizer.shared
+    let session = SessionActivity.shared
+    precondition(session.handlerCount == 0)
     manager.fixtureBegin()
     manager.fixtureAdvance(0.05)
     let deadline = Date().addingTimeInterval(1)
@@ -55,6 +71,7 @@ enum AXWindowResolver { static func windowID(for: AXUIElement) -> CGWindowID? { 
     precondition(!manager.isRunning)
     precondition(manager.fixtureOriginals == 1)
     precondition(EnhancedUserInterfaceSuspension.suspended == 1)
+    precondition(session.handlerCount == 1)
     manager.fixtureAdvance(0.3)
     let end = Date().addingTimeInterval(1)
     while Date() < end && manager.fixtureTimers > 0 { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
@@ -62,11 +79,67 @@ enum AXWindowResolver { static func windowID(for: AXUIElement) -> CGWindowID? { 
     precondition(EnhancedUserInterfaceSuspension.suspended == 0)
     precondition(manager.fixtureTimers == 0)
     precondition(manager.fixtureOriginals == 0)
+    precondition(session.handlerCount == 0)
     manager.fixtureBegin()
     manager.stop(finishAcceptedChanges: false)
     precondition(manager.fixtureTimers == 0)
     precondition(manager.fixtureOriginals == 0)
     precondition(EnhancedUserInterfaceSuspension.suspended == 0)
-    print("Window Maximizer: interrupted animation finishes, releases suspension and drains timers")
+
+    manager.fixtureAcceptMouseDown()
+    manager.syncWithPreferences()
+    precondition(!manager.isRunning && manager.fixtureDrainingClick)
+    precondition(session.handlerCount == 1)
+    precondition(manager.fixtureTapID != nil)
+    precondition(!manager.fixtureDeliverMouseEvent(.leftMouseDown))
+    precondition(manager.fixtureDeliverMouseEvent(.leftMouseUp))
+    precondition(!manager.fixtureDrainingClick && manager.fixtureTimers == 0)
+    precondition(session.handlerCount == 0)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    precondition(manager.fixtureTapID == nil)
+
+    manager.fixtureAcceptMouseDown()
+    manager.syncWithPreferences()
+    let resumed = manager.fixtureTapID
+    manager.fixtureResume()
+    precondition(manager.isRunning && manager.fixtureDrainingClick)
+    precondition(manager.fixtureDeliverMouseEvent(.leftMouseUp))
+    precondition(manager.isRunning && manager.fixtureTapID == resumed && !manager.fixtureDrainingClick)
+    manager.stop()
+
+    manager.fixtureAcceptMouseDown()
+    manager.syncWithPreferences()
+    precondition(manager.fixtureDeliverMouseEvent(.leftMouseUp))
+    manager.stop()
+    manager.fixtureAcceptMouseDown()
+    manager.syncWithPreferences()
+    let replacement = manager.fixtureTapID
+    RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+    precondition(manager.fixtureTapID == replacement && manager.fixtureDrainingClick)
+    session.update(isActive: false)
+    precondition(manager.fixtureTapID == nil && !manager.fixtureDrainingClick)
+    precondition(session.handlerCount == 0)
+    session.update(isActive: true)
+
+    manager.fixtureAcceptMouseDown()
+    manager.syncWithPreferences()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.55))
+    precondition(manager.fixtureDrainingClick)
+    manager.fixtureHoldButton(false)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+    precondition(manager.fixtureTapID == nil && !manager.fixtureDrainingClick)
+    precondition(session.handlerCount == 0)
+
+    AppFeature.available = true
+    manager.syncWithPreferences()
+    precondition(manager.isRunning && session.handlerCount == 1)
+    session.update(isActive: false)
+    precondition(!manager.isRunning && session.handlerCount == 1)
+    session.update(isActive: true)
+    precondition(manager.isRunning && session.handlerCount == 1)
+    AppFeature.available = false
+    manager.syncWithPreferences()
+    precondition(!manager.isRunning && session.handlerCount == 0)
+    print("Window Maximizer animation, held release, replacement, missing release and scoped session observation checks passed")
   }
 }
