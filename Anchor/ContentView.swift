@@ -259,6 +259,10 @@ struct ContentView: View {
         isDynamicIslandMode
     }
 
+    private var usesClosedHoverGrowth: Bool {
+        isHovering && !isDynamicIslandMode
+    }
+
     private var notchHorizontalPadding: CGFloat {
         guard vm.notchState == .open else {
             return activeCornerRadiusInsets.closed.bottom
@@ -390,6 +394,8 @@ struct ContentView: View {
             radius = enableMinimalisticUI
                 ? minimalisticCornerRadiusInsets.opened.top
                 : dynamicIslandPillCornerRadiusInsets.opened
+        } else if isBatteryHUDVisibleOnCurrentScreen {
+            radius = dynamicIslandPillCornerRadiusInsets.opened
         } else {
             // Use half the closed height for a true capsule shape
             radius = max(vm.closedNotchSize.height / 2, dynamicIslandPillCornerRadiusInsets.closed.standard)
@@ -434,21 +440,16 @@ struct ContentView: View {
         guard isBatteryHUDVisibleOnCurrentScreen else { return nil }
         guard let kind = batteryModel.activeTemporaryHUDKind else { return nil }
 
-        if isDynamicIslandMode {
-            let radius = dynamicIslandPillCornerRadiusInsets.opened
-            return AnyShape(AnchorPillShape(cornerRadius: radius))
-        } else {
-            let topRadius = activeCornerRadiusInsets.closed.top
-            let bottomRadius: CGFloat = {
-                switch resolvedBatteryNotificationStyle(for: kind) {
-                case .compact:
-                    return activeCornerRadiusInsets.closed.bottom
-                case .standard:
-                    return kind == .fullBattery ? 36 : 40
-                }
-            }()
-            return AnyShape(NotchShape(topCornerRadius: topRadius, bottomCornerRadius: bottomRadius))
-        }
+        let topRadius = activeCornerRadiusInsets.closed.top
+        let bottomRadius: CGFloat = {
+            switch resolvedBatteryNotificationStyle(for: kind) {
+            case .compact:
+                return activeCornerRadiusInsets.closed.bottom
+            case .standard:
+                return kind == .fullBattery ? 36 : 40
+            }
+        }()
+        return AnyShape(NotchShape(topCornerRadius: topRadius, bottomCornerRadius: bottomRadius))
     }
 
     private func resolvedBatteryNotificationStyle(for kind: BatteryTemporaryHUDKind) -> BatteryNotificationStyle {
@@ -463,16 +464,12 @@ struct ContentView: View {
     }
 
 
-    /// Resolves the clip/content shape per-screen: pill on non-notch screens
-    /// when dynamic island mode is active, standard notch shape otherwise.
+    /// Resolves the interaction outline and the standard notch mask.
     private var resolvedClipShape: AnyShape {
-        if let activeClosedBatterySurfaceShape {
-            return activeClosedBatterySurfaceShape
-        }
         if isDynamicIslandMode {
             return AnyShape(currentPillShape)
         }
-        return AnyShape(currentNotchShape)
+        return activeClosedBatterySurfaceShape ?? AnyShape(currentNotchShape)
     }
 
     var body: some View {
@@ -482,7 +479,7 @@ struct ContentView: View {
         .anchorTheme()
     }
 
-    private var mainLayoutBase: some View {
+    private var notchContent: some View {
         NotchLayout()
             .frame(
                 minWidth: alwaysShowOnExternalDisplays && isNonNotchScreen && vm.notchState == .closed ? max(0, vm.closedNotchSize.width - 2 * notchHorizontalPadding) : nil,
@@ -491,13 +488,40 @@ struct ContentView: View {
             )
             .padding(.horizontal, notchHorizontalPadding)
             .padding([.horizontal, .bottom], vm.notchState == .open ? 12 : 0)
-            .background {
-                if vm.notchState == .open { AnchorSurface(radius: 24) }
-                else { Color.black }
-            }
-            .overlay(resolvedClipShape.stroke(AnchorDesign.edge.opacity(vm.notchState == .open ? 1 : 0), lineWidth: 1))
-            .clipShape(resolvedClipShape)
-            .anchorCornerContainer(radius: vm.notchState == .open ? 24 : 0)
+    }
+
+    @ViewBuilder
+    private var clippedNotch: some View {
+        if isDynamicIslandMode {
+            // Use the same animatable outline and backing in both states so
+            // the mask stays attached as the surface changes size.
+            let shape = currentPillShape
+            notchContent
+                .background {
+                    Color.black.overlay {
+                        LinearGradient(colors: [.white.opacity(0.045), .clear],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                            .background(AnchorDesign.surface)
+                            .opacity(vm.notchState == .open ? 1 : 0)
+                    }
+                }
+                .overlay(shape.stroke(AnchorDesign.edge.opacity(vm.notchState == .open ? 1 : 0), lineWidth: 1))
+                .clipShape(shape)
+                .anchorCornerContainer(radius: shape.cornerRadius)
+        } else {
+            notchContent
+                .background {
+                    if vm.notchState == .open { AnchorSurface(radius: 24) }
+                    else { Color.black }
+                }
+                .overlay(resolvedClipShape.stroke(AnchorDesign.edge.opacity(vm.notchState == .open ? 1 : 0), lineWidth: 1))
+                .clipShape(resolvedClipShape)
+                .anchorCornerContainer(radius: vm.notchState == .open ? 24 : 0)
+        }
+    }
+
+    private var mainLayoutBase: some View {
+        clippedNotch
             .background {
                 NotchInteractionSurfaceReader(shape: resolvedClipShape, enabled: interactionsEnabled,
                                                onHover: updateSurfaceHover)
@@ -505,7 +529,7 @@ struct ContentView: View {
             }
             .compositingGroup()
             .shadow(
-                color: ((vm.notchState == .open || isHovering) && Defaults[.enableShadow])
+                color: ((vm.notchState == .open || usesClosedHoverGrowth) && Defaults[.enableShadow])
                     ? .black.opacity(0.6)
                     : .clear,
                 radius: Defaults[.cornerRadiusScaling] ? 10 : 5
@@ -887,8 +911,8 @@ struct ContentView: View {
                             kind: batteryModel.activeTemporaryHUDKind ?? .charging,
                             batteryLevel: displayedBatteryHUDLevel,
                             isLowPowerMode: displayedBatteryHUDUsesLowPowerMode,
-                            closedNotchWidth: vm.closedNotchSize.width + (isHovering ? 8 : 0),
-                            baseHeight: vm.effectiveClosedNotchHeight + (isHovering ? 8 : 0),
+                            closedNotchWidth: vm.closedNotchSize.width + (usesClosedHoverGrowth ? 8 : 0),
+                            baseHeight: vm.effectiveClosedNotchHeight + (usesClosedHoverGrowth ? 8 : 0),
                             isDynamicIslandMode: isDynamicIslandMode,
                             topCornerRadius: activeCornerRadiusInsets.closed.top,
                             bottomCornerRadius: activeCornerRadiusInsets.closed.bottom,
@@ -896,7 +920,7 @@ struct ContentView: View {
                         )
                         .id(batteryModel.activeTemporaryHUDToken)
                       } else if isSneakPeekVisibleOnCurrentScreen && (Defaults[.inlineHUD] || isAirPodsListeningModeSneak) && (coordinator.sneakPeek.type != .music) && (coordinator.sneakPeek.type != .battery) && (coordinator.sneakPeek.type != .timer) && (coordinator.sneakPeek.type != .reminder) && (coordinator.sneakPeek.type != .claudeUsage) && ((coordinator.sneakPeek.type != .volume && coordinator.sneakPeek.type != .brightness && coordinator.sneakPeek.type != .backlight) || vm.notchState == .closed) {
-                          InlineHUD(type: $coordinator.sneakPeek.type, value: $coordinator.sneakPeek.value, icon: $coordinator.sneakPeek.icon, hoverAnimation: $isHovering, gestureProgress: $gestureProgress)
+                          InlineHUD(type: $coordinator.sneakPeek.type, value: $coordinator.sneakPeek.value, icon: $coordinator.sneakPeek.icon, hoverAnimation: isDynamicIslandMode ? .constant(false) : $isHovering, gestureProgress: $gestureProgress)
                               .transition(
                                   coordinator.sneakPeek.type == .capsLock
                                       ? AnyTransition.move(edge: .trailing).combined(with: .opacity)
@@ -907,7 +931,7 @@ struct ContentView: View {
                               .id("dictation-live-activity")
                               .transition(closedLiveActivitySwapTransition)
                       } else if vm.notchState == .closed && capsLockManager.isCapsLockActive && Defaults[.enableCapsLockIndicator] && !vm.hideOnClosed && !lockScreenManager.isLocked {
-                          InlineHUD(type: .constant(.capsLock), value: .constant(1.0), icon: .constant(""), hoverAnimation: $isHovering, gestureProgress: $gestureProgress)
+                          InlineHUD(type: .constant(.capsLock), value: .constant(1.0), icon: .constant(""), hoverAnimation: isDynamicIslandMode ? .constant(false) : $isHovering, gestureProgress: $gestureProgress)
                               .transition(AnyTransition.move(edge: .trailing).combined(with: .opacity))
                       } else if canShowMusicDuringExpansion && musicPairingEligible {
                           MusicLiveActivity(secondary: musicSecondary)
@@ -1133,15 +1157,15 @@ struct ContentView: View {
                 IdleAnimationView()
                     .frame(width: sideSize, height: sideSize)
             }
-        }.frame(height: vm.effectiveClosedNotchHeight + (isHovering ? 8 : 0), alignment: .center)
+        }.frame(height: vm.effectiveClosedNotchHeight + (usesClosedHoverGrowth ? 8 : 0), alignment: .center)
     }
 
     @ViewBuilder
     private func MusicLiveActivity(secondary preResolvedSecondary: MusicSecondaryLiveActivity? = nil) -> some View {
         let secondary = preResolvedSecondary ?? resolveMusicSecondaryLiveActivity()
-        let notchContentHeight = max(0, vm.effectiveClosedNotchHeight - (isHovering ? 0 : 12))
-        let wingBaseWidth = max(0, vm.effectiveClosedNotchHeight - (isHovering ? 0 : 12) + gestureProgress / 2)
-        let rawCenterBaseWidth = vm.closedNotchSize.width + (isHovering ? 8 : 0)
+        let notchContentHeight = max(0, vm.effectiveClosedNotchHeight - (usesClosedHoverGrowth ? 0 : 12))
+        let wingBaseWidth = max(0, vm.effectiveClosedNotchHeight - (usesClosedHoverGrowth ? 0 : 12) + gestureProgress / 2)
+        let rawCenterBaseWidth = vm.closedNotchSize.width + (usesClosedHoverGrowth ? 8 : 0)
         let centerBaseWidth = max(rawCenterBaseWidth, 96)
         let inlineSneakPeekActive = (
             coordinator.expandingView.show &&
@@ -1252,7 +1276,7 @@ struct ContentView: View {
                 .contentTransition(.symbolEffect(.replace))
         }
         .frame(width: notchWidth, height: notchContentHeight)
-        .frame(height: vm.effectiveClosedNotchHeight + (isHovering ? 8 : 0), alignment: .center)
+        .frame(height: vm.effectiveClosedNotchHeight + (usesClosedHoverGrowth ? 8 : 0), alignment: .center)
         .animation(.smooth(duration: 0.25), value: secondary?.id)
     }
 
