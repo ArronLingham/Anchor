@@ -13,6 +13,10 @@ final class PreciseVolumeRollerService: ObservableObject {
 
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
+    private var tapID: UUID?
+    private var sessionObservation: UUID?
+    private var notchRouteActive = false
+    private var notchRouteGeneration = UUID()
     private var gate = PreciseVolumeRollerGate()
     private var keyOwnership = PreciseVolumeKeyOwnership()
     private var notchKeyGate = NotchVolumeKeyGate()
@@ -25,22 +29,54 @@ final class PreciseVolumeRollerService: ObservableObject {
         contentsOfFile: "/System/Library/LoginPlugins/BezelServices.loginPlugin/Contents/Resources/volume.aiff",
         byReference: true)
 
-    private init() {
-        SessionActivity.shared.onChange { [weak self] _ in self?.syncWithPreferences() }
+    private init() {}
+
+    private var preciseVolumeWanted: Bool {
+        AppFeature.mixer.isAvailable
+            && UtilityPreferences.standard.bool(forKey: DefaultsKey.preciseVolumeRollerEnabled)
+    }
+
+    private var notchVolumeWanted: Bool {
+        NotchSupport.routes(.volume) && NotchService.shared.acceptsSystemFeedback
     }
 
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
-        let wanted = AppFeature.mixer.isAvailable
-            && (UtilityPreferences.standard.bool(forKey: DefaultsKey.preciseVolumeRollerEnabled)
-                || (NotchSupport.routes(.volume) && NotchService.shared.acceptsSystemFeedback))
+        let notchWanted = notchVolumeWanted
+        let wanted = preciseVolumeWanted || notchWanted
+        observeSession(whileRequested: wanted)
         if SessionActivitySupport.tapShouldRun(featureWanted: wanted,
                                                accessibilityGranted: AXIsProcessTrusted(),
                                                sessionIsActive: SessionActivity.shared.isActive) {
+            updateNotchRoute(active: notchWanted)
             start()
         } else {
-            stop()
+            removeTap()
+            tapFailed = false
         }
+    }
+
+    private func observeSession(whileRequested requested: Bool) {
+        if requested, sessionObservation == nil {
+            sessionObservation = SessionActivity.shared.onChange { [weak self] _ in
+                self?.syncWithPreferences()
+            }
+        } else if !requested, let sessionObservation {
+            SessionActivity.shared.removeChangeHandler(sessionObservation)
+            self.sessionObservation = nil
+        }
+    }
+
+    private func updateNotchRoute(active: Bool) {
+        guard notchRouteActive != active else { return }
+        notchRouteActive = active
+        notchRouteGeneration = UUID()
+        feedback = nil
+    }
+
+    private func acceptsNotchWork(tapID: UUID, routeGeneration: UUID) -> Bool {
+        self.tapID == tapID && notchRouteGeneration == routeGeneration && notchRouteActive
+            && SessionActivity.shared.isActive && notchVolumeWanted
     }
 
     func suspend() {
@@ -48,11 +84,14 @@ final class PreciseVolumeRollerService: ObservableObject {
     }
 
     func stop() {
+        observeSession(whileRequested: false)
         removeTap()
         tapFailed = false
     }
 
     private func removeTap() {
+        tapID = nil
+        updateNotchRoute(active: false)
         if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
         if let source {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
@@ -98,6 +137,7 @@ final class PreciseVolumeRollerService: ObservableObject {
         }
 
         tap = created
+        tapID = UUID()
         source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, created, 0)
         if let source {
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
@@ -108,21 +148,29 @@ final class PreciseVolumeRollerService: ObservableObject {
 
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if SessionActivity.shared.isActive, AXIsProcessTrusted(), let tap {
+            guard let tapID, let tap else { return Unmanaged.passUnretained(event) }
+            if SessionActivitySupport.tapShouldRun(
+                featureWanted: preciseVolumeWanted || notchVolumeWanted,
+                accessibilityGranted: AXIsProcessTrusted(),
+                sessionIsActive: SessionActivity.shared.isActive
+            ) {
                 CGEvent.tapEnable(tap: tap, enable: true)
             } else {
-                DispatchQueue.main.async { [weak self] in self?.syncWithPreferences() }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.tapID == tapID else { return }
+                    self.syncWithPreferences()
+                }
             }
             return Unmanaged.passUnretained(event)
         }
-        guard type.rawValue == CleaningSystemKeyEvent.systemDefinedEventTypeRawValue,
+        guard SessionActivity.shared.isActive, type.rawValue == CleaningSystemKeyEvent.systemDefinedEventTypeRawValue,
               let nsEvent = NSEvent(cgEvent: event),
               nsEvent.subtype.rawValue == 8 else { return Unmanaged.passUnretained(event) }
         if PreciseVolumeKeyEvents.isPosted(event) {
             return Unmanaged.passUnretained(event)
         }
         if routeNotchVolume(nsEvent, event: event) { return nil }
-        guard UtilityPreferences.standard.bool(forKey: DefaultsKey.preciseVolumeRollerEnabled),
+        guard preciseVolumeWanted,
               let volumePress = Self.volumePress(fromData1: nsEvent.data1) else {
             return Unmanaged.passUnretained(event)
         }
@@ -145,12 +193,13 @@ final class PreciseVolumeRollerService: ObservableObject {
     private func routeNotchVolume(_ nsEvent: NSEvent, event: CGEvent) -> Bool {
         let code = Int32((nsEvent.data1 >> 16) & 0xffff)
         let state = (nsEvent.data1 >> 8) & 0xff
-        guard let key = PreciseVolumeMediaKey(rawValue: code), key != .play else { return false }
+        guard let tapID, let key = PreciseVolumeMediaKey(rawValue: code), key != .play else { return false }
+        let notchWanted = notchRouteActive && notchVolumeWanted
         let mixer = AppVolumeMixer.shared
         let action = notchKeyGate.handle(
             keyCode: code, state: state, isRepeat: nsEvent.data1 & 1 != 0,
-            enabled: NotchSupport.routes(.volume) && NotchService.shared.acceptsSystemFeedback,
-            acceptsNewPress: NotchService.shared.showsSystemFeedback,
+            enabled: notchWanted,
+            acceptsNewPress: notchWanted && NotchService.shared.showsSystemFeedback,
             hasVolume: mixer.systemOutputVolume != nil, hasMute: mixer.systemOutputMuted != nil,
             option: event.flags.contains(.maskAlternate), shift: event.flags.contains(.maskShift),
             commandOrControl: event.flags.contains(.maskCommand) || event.flags.contains(.maskControl))
@@ -162,7 +211,8 @@ final class PreciseVolumeRollerService: ObservableObject {
             }
             return true
         }
-        let precise = UtilityPreferences.standard.bool(forKey: DefaultsKey.preciseVolumeRollerEnabled)
+        let routeGeneration = notchRouteGeneration
+        let precise = preciseVolumeWanted
         if precise, let direction = key.rollerDirection,
            !gate.accepts(direction, at: ProcessInfo.processInfo.systemUptime) { return true }
         feedbackStep &+= 1
@@ -178,13 +228,21 @@ final class PreciseVolumeRollerService: ObservableObject {
         // CoreAudio can wait for a reconnecting device. Never hold the event
         // tap's reply while reading or writing the audio driver.
         DispatchQueue.main.async { [weak self] in
-            let completion: (Bool) -> Void = { applied in
-                if let self, self.feedback?.step == step {
-                    // The forwarded native press plays its own feedback.
-                    if applied { self.feedback?.applied = true; self.playFeedbackIfReady() }
-                    else { self.feedback = nil }
+            guard let self, self.acceptsNotchWork(tapID: tapID, routeGeneration: routeGeneration) else { return }
+            let completion: (Bool) -> Void = { [weak self, weak mixer] applied in
+                guard let self, self.acceptsNotchWork(tapID: tapID, routeGeneration: routeGeneration) else { return }
+                if self.feedback?.step == step {
+                    if applied, key != .mute || mixer?.systemOutputMuted != true {
+                        self.feedback?.applied = true
+                        self.playFeedbackIfReady()
+                    } else {
+                        self.feedback = nil
+                    }
                 }
-                if !applied, let fallback {
+                if applied {
+                    NotchService.shared.showCurrentVolume()
+                } else if let fallback {
+                    // The forwarded native press plays its own feedback.
                     fallback.setIntegerValueField(.eventSourceUserData, value: PreciseVolumeKeyEvents.postedMarker)
                     fallback.post(tap: .cgSessionEventTap)
                     Self.postForwardedRelease(code)
@@ -194,21 +252,12 @@ final class PreciseVolumeRollerService: ObservableObject {
             // shows the result once it has been applied. A native fallback
             // publishes its state through the listeners.
             if key == .mute {
-                mixer.requestOutputMuteToggle { applied in
-                    if applied, mixer.systemOutputMuted == true, self?.feedback?.step == step {
-                        self?.feedback = nil
-                    }
-                    completion(applied)
-                    if applied { NotchService.shared.showCurrentVolume() }
-                }
+                mixer.requestOutputMuteToggle(completion: completion)
             } else if mixer.systemOutputVolume != nil {
                 let direction = key == .volumeUp ? 1 : -1
                 mixer.requestOutputStep(level: {
                     NotchSupport.volumeLevel(current: $0, direction: direction, fine: fine)
-                }, completion: { applied in
-                    completion(applied)
-                    if applied { NotchService.shared.showCurrentVolume() }
-                })
+                }, completion: completion)
             } else { completion(false) }
         }
         return true
