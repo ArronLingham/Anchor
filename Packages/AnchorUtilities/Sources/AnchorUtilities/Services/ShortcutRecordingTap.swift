@@ -28,32 +28,33 @@ enum ShortcutRecordingTap {
     /// release keep being swallowed until the release arrives.
     private static var drainingKeyCode: Int64?
     private static var drainWatchdog: DispatchWorkItem?
+    private static var drainWatchdogID: UUID?
     /// This tap is created after the super key's and therefore sits ahead of
     /// it, so the trigger key arrives here bare. Reading it the same way the
     /// super key does lets a field record the combination the way it will be
     /// pressed later, instead of asking for the chosen modifiers by hand.
     private static var superState = SuperKeySupport.State()
-    private static var observingSession = false
+    private static var sessionObserver: UUID?
 
     /// Starts swallowing key events and delivering each fresh press to the
     /// handler. Returns false when the tap cannot exist (no Accessibility),
     /// in which case the caller keeps its ordinary event path.
     @discardableResult
     static func begin(_ newHandler: @escaping (Int64, GlobalShortcutModifiers, CGEventFlags) -> Void) -> Bool {
-        drainWatchdog?.cancel()
-        drainWatchdog = nil
+        cancelDrainWatchdog()
         drainingKeyCode = nil
         heldKeyCode = nil
         superState.reset()
-        // Registered before the Accessibility check: ShortcutCapture.begin() has
-        // already switched the global shortcuts off, and the resign must give them back.
-        if !observingSession {
-            observingSession = true
-            SessionActivity.shared.onChange { if !$0 { tearDown(); ShortcutCapture.end() } }
-        }
         // A tap the system disabled behind our back reads as dead; rebuild.
         if let tap, !CGEvent.tapIsEnabled(tap: tap) {
             tearDown()
+        }
+        // Keep observing during view-event fallback so session loss still
+        // restores the shortcuts suspended by ShortcutCapture.begin().
+        stopObservingSession()
+        sessionObserver = SessionActivity.shared.onChange { isActive in
+            guard !isActive else { return }
+            cancelRecording()
         }
         if tap == nil {
             guard AXIsProcessTrusted() else { return false }
@@ -83,8 +84,7 @@ enum ShortcutRecordingTap {
     /// still down, the tap lingers just long enough to swallow its release.
     static func end() {
         handler = nil
-        guard tap != nil else { return }
-        if let heldKeyCode {
+        if tap != nil, let heldKeyCode {
             drainingKeyCode = heldKeyCode
             armDrainWatchdog()
         } else {
@@ -97,15 +97,38 @@ enum ShortcutRecordingTap {
     /// silence instead of mid-hold, where the key's remaining repeats would
     /// reach the frontmost app as fresh presses of the recorded combination.
     private static func armDrainWatchdog() {
-        drainWatchdog?.cancel()
-        let watchdog = DispatchWorkItem { tearDown() }
+        cancelDrainWatchdog()
+        let id = UUID()
+        drainWatchdogID = id
+        let watchdog = DispatchWorkItem {
+            guard drainWatchdogID == id else { return }
+            tearDown()
+        }
         drainWatchdog = watchdog
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: watchdog)
     }
 
-    private static func tearDown() {
+    private static func cancelDrainWatchdog() {
         drainWatchdog?.cancel()
         drainWatchdog = nil
+        drainWatchdogID = nil
+    }
+
+    private static func cancelRecording() {
+        tearDown()
+        ShortcutCapture.end()
+    }
+
+    private static func stopObservingSession() {
+        if let sessionObserver {
+            SessionActivity.shared.removeChangeHandler(sessionObserver)
+            self.sessionObserver = nil
+        }
+    }
+
+    private static func tearDown() {
+        cancelDrainWatchdog()
+        stopObservingSession()
         drainingKeyCode = nil
         heldKeyCode = nil
         handler = nil
@@ -125,8 +148,11 @@ enum ShortcutRecordingTap {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
             if SessionActivity.shared.isActive, AXIsProcessTrusted(), let tap {
                 CGEvent.tapEnable(tap: tap, enable: true)
-            } else {
-                DispatchQueue.main.async { tearDown(); ShortcutCapture.end() }
+            } else if let sessionObserver {
+                DispatchQueue.main.async {
+                    guard self.sessionObserver == sessionObserver else { return }
+                    cancelRecording()
+                }
             }
             return Unmanaged.passUnretained(event)
         }
