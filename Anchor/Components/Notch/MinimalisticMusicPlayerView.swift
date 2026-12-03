@@ -29,6 +29,7 @@ import AppKit
 
 struct MinimalisticMusicPlayerView: View {
     @EnvironmentObject var vm: AnchorViewModel
+    @Environment(\.notchContentTopInset) private var notchContentTopInset
     let albumArtNamespace: Namespace.ID
     @Default(.showShuffleAndRepeat) private var showCustomControls
     @Default(.musicControlSlots) private var slotConfig
@@ -75,8 +76,7 @@ struct MinimalisticMusicPlayerView: View {
             .animation(.smooth(duration: 0.3), value: dynamicHeightSignature)
         } else {
             VStack(spacing: 0) {
-                if showMinimalisticBatteryIndicator || shouldUseDynamicIslandMode(for: vm.screen) {
-                    // ── Battery ON / DI mode: original flat layout (unchanged) ──
+                if !batteryOffNotchMode {
                     GeometryReader { headerGeo in
                         let albumArtWidth: CGFloat = 50
                         let spacing: CGFloat = 10
@@ -268,9 +268,9 @@ struct MinimalisticMusicPlayerView: View {
         return signature
     }
 
-    /// True when the battery indicator is hidden and we are in notch mode (not DI).
+    /// Only simulated, attached notches can pull artwork into the header.
     private var batteryOffNotchMode: Bool {
-        !showMinimalisticBatteryIndicator && !shouldUseDynamicIslandMode(for: vm.screen)
+        notchContentTopInset == 0 && !showMinimalisticBatteryIndicator && !shouldUseDynamicIslandMode(for: vm.screen)
     }
 
     private func calculateDynamicHeight() -> CGFloat {

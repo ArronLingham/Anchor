@@ -334,13 +334,13 @@ struct ContentView: View {
     }
 
     private var currentNotchShape: NotchShape {
-        let topRadius = (vm.notchState == .open && Defaults[.cornerRadiusScaling])
+        let simulatedTopRadius = (vm.notchState == .open && Defaults[.cornerRadiusScaling])
             ? activeCornerRadiusInsets.opened.top
             : activeCornerRadiusInsets.closed.top
         let bottomRadius = (vm.notchState == .open && Defaults[.cornerRadiusScaling])
             ? activeCornerRadiusInsets.opened.bottom
             : activeCornerRadiusInsets.closed.bottom
-        return NotchShape(topCornerRadius: topRadius, bottomCornerRadius: bottomRadius)
+        return NotchShape(topCornerRadius: isNonNotchScreen ? simulatedTopRadius : 0, bottomCornerRadius: bottomRadius)
     }
 
     /// Whether the current screen should render as a Dynamic Island pill
@@ -363,8 +363,17 @@ struct ContentView: View {
         physicalNotchContentInset == 0
     }
 
+    private var notchScreen: NSScreen? {
+        NSScreen.screens.first { $0.localizedName == currentScreenName }
+    }
+
     private var physicalNotchContentInset: CGFloat {
-        NSScreen.screens.first(where: { $0.localizedName == currentScreenName })?.anchorNotchContentInset ?? 0
+        notchScreen?.anchorNotchContentInset ?? 0
+    }
+
+    private var physicalNotchWidth: CGFloat {
+        guard !isNonNotchScreen else { return 0 }
+        return notchScreen?.anchorCameraCutoutWidth ?? vm.closedNotchSize.width
     }
 
     /// Whether the global sneak peek is visible on this specific screen.
@@ -441,7 +450,7 @@ struct ContentView: View {
         guard isBatteryHUDVisibleOnCurrentScreen else { return nil }
         guard let kind = batteryModel.activeTemporaryHUDKind else { return nil }
 
-        let topRadius = activeCornerRadiusInsets.closed.top
+        let topRadius = isNonNotchScreen ? activeCornerRadiusInsets.closed.top : 0
         let bottomRadius: CGFloat = {
             switch resolvedBatteryNotificationStyle(for: kind) {
             case .compact:
@@ -481,7 +490,8 @@ struct ContentView: View {
     }
 
     private var notchContent: some View {
-        NotchLayout()
+        AnyView(NotchLayout())
+            .conditionalModifier(!isNonNotchScreen) { $0.clipped() }
             .padding(.top, physicalNotchContentInset)
             .frame(
                 minWidth: alwaysShowOnExternalDisplays && isNonNotchScreen && vm.notchState == .closed ? max(0, vm.closedNotchSize.width - 2 * notchHorizontalPadding) : nil,
@@ -490,6 +500,14 @@ struct ContentView: View {
             )
             .padding(.horizontal, notchHorizontalPadding)
             .padding([.horizontal, .bottom], vm.notchState == .open ? 12 : 0)
+            .overlay(alignment: .top) {
+                if !isNonNotchScreen && vm.notchState == .open && !enableMinimalisticUI && !coordinator.firstLaunch {
+                    TabSelectionView(cameraGap: physicalNotchWidth + 12)
+                        .padding(.horizontal, 12)
+                        .frame(height: notchScreen?.safeAreaInsets.top ?? 0)
+                        .transition(.opacity)
+                }
+            }
     }
 
     @ViewBuilder
@@ -513,12 +531,43 @@ struct ContentView: View {
         } else {
             notchContent
                 .background {
-                    if vm.notchState == .open { AnchorSurface(radius: 24) }
-                    else { Color.black }
+                    if vm.notchState == .open { AnchorSurface(radius: isNonNotchScreen ? 24 : 0) }
+                    else if isNonNotchScreen { Color.black }
+                    else {
+                        GeometryReader { geometry in
+                            // The idle hover region stays active underneath the camera.
+                            // Paint a backing only when content actually extends below it.
+                            Color.black.opacity(geometry.size.height > physicalNotchContentInset + 0.5 ? 1 : 0)
+                        }
+                    }
                 }
                 .overlay(resolvedClipShape.stroke(AnchorDesign.edge.opacity(vm.notchState == .open ? 1 : 0), lineWidth: 1))
                 .clipShape(resolvedClipShape)
                 .anchorCornerContainer(radius: vm.notchState == .open ? 24 : 0)
+        }
+    }
+
+    @ViewBuilder
+    private var physicalNotchPrivacyStatus: some View {
+        let layout = privacyManager.indicatorLayout
+        let indicatorCount = (layout.showsCameraIndicator ? 1 : 0) + (layout.showsMicrophoneIndicator ? 1 : 0)
+        if !isNonNotchScreen, vm.notchState == .closed, !vm.hideOnClosed,
+           !lockScreenManager.isLocked, indicatorCount > 0 {
+            let width = CGFloat(indicatorCount * 24 + 8)
+            HStack(spacing: 0) {
+                if layout.showsMicrophoneIndicator {
+                    PrivacyIcon(type: .microphone).accessibilityLabel("Microphone in use")
+                }
+                if layout.showsCameraIndicator {
+                    PrivacyIcon(type: .camera).accessibilityLabel("Camera in use")
+                }
+            }
+            .frame(width: width, height: min(26, notchScreen?.safeAreaInsets.top ?? 26))
+            .background(.black, in: Capsule())
+            .offset(x: (physicalNotchWidth + width) / 2 + 4)
+            .padding(.top, 2)
+            .allowsHitTesting(false)
+            .transition(.opacity)
         }
     }
 
@@ -736,9 +785,8 @@ struct ContentView: View {
         let shadowHeight = isDynamicIslandMode ? dynamicIslandTopOffset + dynamicIslandShadowInset * 2 : currentShadowPadding
         let openPadding: CGFloat = vm.notchState == .open ? 12 : 0
         let maxHeight = dynamicNotchSize.height + physicalNotchContentInset + openPadding + shadowHeight
-        ZStack(alignment: .top) {
-            configuredMainLayout
-        }
+        configuredMainLayout
+        .overlay(alignment: .top) { physicalNotchPrivacyStatus }
         .frame(
             maxWidth: (dynamicNotchSize.width + (vm.notchState == .open ? 24 : 0) + (isDynamicIslandMode ? dynamicIslandShadowInset * 2 : 0)).rounded(),
             maxHeight: maxHeight.rounded(),
@@ -750,6 +798,7 @@ struct ContentView: View {
         .animation(.smooth(duration: 0.35), value: dynamicNotchSize)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environmentObject(privacyManager)
+        .environment(\.notchContentTopInset, physicalNotchContentInset)
         .environment(\.notchPopoverArrowEdge, physicalNotchContentInset > 0 ? .top : .bottom)
         .background(dragDetector)
         .environmentObject(vm)
@@ -921,7 +970,7 @@ struct ContentView: View {
                             closedNotchWidth: vm.closedNotchSize.width + (usesClosedHoverGrowth ? 8 : 0),
                             baseHeight: vm.effectiveClosedNotchHeight + (usesClosedHoverGrowth ? 8 : 0),
                             isDynamicIslandMode: isDynamicIslandMode,
-                            topCornerRadius: activeCornerRadiusInsets.closed.top,
+                            topCornerRadius: isNonNotchScreen ? activeCornerRadiusInsets.closed.top : 0,
                             bottomCornerRadius: activeCornerRadiusInsets.closed.bottom,
                             styleOverride: batteryModel.activeTemporaryHUDKind.map { resolvedBatteryNotificationStyle(for: $0) }
                         )
@@ -985,16 +1034,18 @@ struct ContentView: View {
                         LockScreenLiveActivity()
                             .id("lock-screen-live-activity")
                             .transition(closedLiveActivitySwapTransition)
-                    } else if (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .privacy) && vm.notchState == .closed && privacyManager.hasAnyIndicator && (Defaults[.enableCameraDetection] || Defaults[.enableMicrophoneDetection]) && !vm.hideOnClosed {
+                    } else if isNonNotchScreen && (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .privacy) && vm.notchState == .closed && privacyManager.hasAnyIndicator && (Defaults[.enableCameraDetection] || Defaults[.enableMicrophoneDetection]) && !vm.hideOnClosed {
                         PrivacyLiveActivity()
                       } else if !isCurrentScreenExpansionVisible && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && Defaults[.showNotHumanFace] && !vm.hideOnClosed  {
                           AnchorFaceAnimation().animation(.interactiveSpring, value: musicManager.isPlayerIdle)
                       } else if vm.notchState == .open {
-                          AnchorHeader(showsCenterGap: physicalNotchContentInset == 0)
+                          AnchorHeader(showsCenterGap: isNonNotchScreen, showsTabs: isNonNotchScreen)
                               .frame(height: (Defaults[.enableMinimalisticUI] && isDynamicIslandMode) ? nil : max(24, vm.effectiveClosedNotchHeight))
                        } else {
-                           Rectangle().fill(.clear).frame(width: max(0, vm.closedNotchSize.width - 20),
-                                                         height: max(0, vm.effectiveClosedNotchHeight - physicalNotchContentInset))
+                           Color.clear.frame(
+                               width: max(0, vm.closedNotchSize.width - (isNonNotchScreen ? 20 : notchHorizontalPadding * 2)),
+                               height: isNonNotchScreen ? vm.effectiveClosedNotchHeight : 0
+                           )
                        }
                       
                       if isSneakPeekVisibleOnCurrentScreen {

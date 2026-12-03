@@ -22,10 +22,12 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var notchPopoverArrowEdge: Edge = .bottom
+    @Entry var notchContentTopInset: CGFloat = 0
 }
 
 struct AnchorHeader: View {
     let showsCenterGap: Bool
+    let showsTabs: Bool
     @Environment(\.notchPopoverArrowEdge) private var popoverArrowEdge
     @Default(.notchPinnedOpen) private var pinnedOpen
     @EnvironmentObject var vm: AnchorViewModel
@@ -45,26 +47,29 @@ struct AnchorHeader: View {
     @Default(.showMinimalisticBatteryIndicator) var showMinimalisticBatteryIndicator
     @Default(.enableMinimalisticUI) var enableMinimalisticUI
 
-    init(showsCenterGap: Bool = true) {
+    init(showsCenterGap: Bool = true, showsTabs: Bool = true) {
         self.showsCenterGap = showsCenterGap
+        self.showsTabs = showsTabs
     }
     
     var body: some View {
         HStack(spacing: 0) {
-            HStack {
-                if !enableMinimalisticUI {
-                    let shouldShowTabs = coordinator.alwaysShowTabs || vm.notchState == .open
-                    if shouldShowTabs {
-                        TabSelectionView()
+            if showsTabs {
+                HStack {
+                    if !enableMinimalisticUI {
+                        let shouldShowTabs = coordinator.alwaysShowTabs || vm.notchState == .open
+                        if shouldShowTabs {
+                            TabSelectionView()
+                        }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .opacity(vm.notchState == .closed ? 0 : 1)
+                .blur(radius: vm.notchState == .closed ? 20 : 0)
+                .animation(.smooth.delay(0.1), value: vm.notchState)
+                .zIndex(2)
+                .padding(8)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .opacity(vm.notchState == .closed ? 0 : 1)
-            .blur(radius: vm.notchState == .closed ? 20 : 0)
-            .animation(.smooth.delay(0.1), value: vm.notchState)
-            .zIndex(2)
-            .padding(8)
 
             if vm.notchState == .open && showsCenterGap {
                 let spacerWidth = min(vm.closedNotchSize.width, 300)

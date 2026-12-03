@@ -42,6 +42,7 @@ struct TabModel: Identifiable {
 }
 
 struct TabSelectionView: View {
+    var cameraGap: CGFloat = 0
     @ObservedObject var coordinator = AnchorViewCoordinator.shared
     @Default(.enableTimerFeature) var enableTimerFeature
     @Default(.timerDisplayMode) var timerDisplayMode
@@ -94,9 +95,40 @@ struct TabSelectionView: View {
         }
         return tabsArray
     }
+
     var body: some View {
-        HStack(spacing: 24) {
-            ForEach(Array(tabs.enumerated()), id: \.element.id) { idx, tab in
+        let availableTabs = tabs
+        Group {
+            if cameraGap > 0 {
+                let split = availableTabs.index(availableTabs.startIndex, offsetBy: (availableTabs.count + 1) / 2)
+                GeometryReader { geometry in
+                    let gap = min(cameraGap, geometry.size.width)
+                    let wing = (geometry.size.width - gap) / 2
+                    HStack(spacing: 0) {
+                        tabButtons(availableTabs[..<split])
+                            .frame(width: wing, alignment: .trailing)
+                            .clipped()
+                        Color.clear.frame(width: gap)
+                            .accessibilityHidden(true)
+                        tabButtons(availableTabs[split...])
+                            .frame(width: wing, alignment: .leading)
+                            .clipped()
+                    }
+                    .frame(height: geometry.size.height)
+                }
+            } else {
+                tabButtons(availableTabs[...])
+                    .clipShape(Capsule())
+            }
+        }
+        .onAppear {
+            ensureValidSelection(with: availableTabs)
+        }
+    }
+
+    private func tabButtons(_ tabs: ArraySlice<TabModel>) -> some View {
+        HStack(spacing: cameraGap > 0 ? 6 : 24) {
+            ForEach(tabs) { tab in
                 let isSelected = isSelected(tab)
                 let activeAccent = tab.accentColor ?? .white
 
@@ -104,15 +136,20 @@ struct TabSelectionView: View {
                 TabButton(label: tab.label, icon: tab.icon, selected: isSelected) {
                     coordinator.currentView = tab.view
                 }
+                .accessibilityLabel(tab.label)
+                .help(tab.label)
                 .contextMenu {
                     Button("\(tab.label) Settings...") {
                         SettingsWindowController.shared.showWindow(for: tab.view)
                     }
                 }
-                .frame(height: 26)
+                .frame(width: cameraGap > 0 ? 28 : nil, height: 26)
                 .foregroundStyle(isSelected ? activeAccent : .gray)
                 .background {
-                    if isSelected {
+                    if cameraGap > 0 {
+                        Capsule()
+                            .fill(isSelected ? activeAccent.opacity(0.18) : .clear)
+                    } else if isSelected {
                         Capsule()
                             .fill((tab.accentColor ?? Color(nsColor: .secondarySystemFill)).opacity(0.25))
                             .shadow(color: (tab.accentColor ?? .clear).opacity(0.4), radius: 8)
@@ -124,13 +161,7 @@ struct TabSelectionView: View {
                             .hidden()
                     }
                 }
-
-                
             }
-        }
-        .clipShape(Capsule())
-        .onAppear {
-            ensureValidSelection(with: tabs)
         }
     }
 

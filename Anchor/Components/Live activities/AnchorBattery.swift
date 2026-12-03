@@ -302,6 +302,7 @@ struct BatteryMenuView: View {
 
 /// A view that displays the battery status and allows interaction to show detailed information.
 struct AnchorBatteryView: View {
+    @Environment(\.notchPopoverArrowEdge) private var popoverArrowEdge
     
     @Default(.showBatteryPercentage) var showBatteryPercentage
     @State var batteryWidth: CGFloat = 26
@@ -361,7 +362,7 @@ struct AnchorBatteryView: View {
         )
         .popover(
             isPresented: $showPopupMenu,
-            arrowEdge: .bottom) {
+            arrowEdge: popoverArrowEdge) {
             BatteryMenuView(
                 isPluggedIn: isPluggedIn,
                 isCharging: isCharging,

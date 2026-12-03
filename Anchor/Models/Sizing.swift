@@ -386,6 +386,12 @@ func getScreenFrame(_ screen: String? = nil) -> CGRect? {
 }
 
 extension NSScreen {
+    var anchorCameraCutoutWidth: CGFloat? {
+        guard safeAreaInsets.top > 0,
+              let left = auxiliaryTopLeftArea, let right = auxiliaryTopRightArea else { return nil }
+        return max(0, frame.width - left.width - right.width)
+    }
+
     /// Anchor's window starts at the full display edge, including the camera
     /// area. Leave a small gap below the hardware before drawing controls.
     var anchorNotchContentInset: CGFloat {
@@ -407,15 +413,11 @@ func getClosedNotchSize(screen: String? = nil) -> CGSize {
 
     // Check if the screen is available
     if let screen = selectedScreen {
-        // Calculate and set the exact width of the notch
-        if let topLeftNotchpadding: CGFloat = screen.auxiliaryTopLeftArea?.width,
-           let topRightNotchpadding: CGFloat = screen.auxiliaryTopRightArea?.width
-        {
-            notchWidth = screen.frame.width - topLeftNotchpadding - topRightNotchpadding + 4
-            
-            if Defaults[.customizePhysicalNotchWidth] {
-                notchWidth = Defaults[.closedNotchWidth]
-            }
+        if let cutoutWidth = screen.anchorCameraCutoutWidth {
+            let minimumWidth = cutoutWidth + 4
+            notchWidth = Defaults[.customizePhysicalNotchWidth]
+                ? max(notchWidth, minimumWidth)
+                : minimumWidth
         }
 
         // Check if the Mac has a notch
