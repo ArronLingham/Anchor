@@ -9,12 +9,36 @@ import Foundation
 /// The login shell is asked once per launch for its exports, and only the names
 /// brew itself keeps (the filter in `bin/brew`) are handed on.
 enum HomebrewEnvironment {
-    /// The app's own environment plus the login shell's proxy and HOMEBREW_*
-    /// exports. The first read runs the login shell and may take up to twice
-    /// `loginShellTimeout`, so it belongs on a work queue; a shell that fails
-    /// or stalls contributes nothing and brew runs as before.
-    static let forBrew: [String: String] = ProcessInfo.processInfo.environment
-        .merging(exportsFromLoginShell(shellPath: HomebrewCommandBuilder.currentShellPath)) { _, shell in shell }
+    final class Cache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var environment: [String: String]?
+
+        func resolve(cancellation: BoundedProcessCancellation?,
+                     load: () -> [String: String]) -> [String: String]? {
+            guard cancellation?.isCancelled != true else { return nil }
+            lock.lock()
+            defer { lock.unlock() }
+            guard cancellation?.isCancelled != true else { return nil }
+            if let environment { return environment }
+            let loaded = load()
+            guard cancellation?.isCancelled != true else { return nil }
+            environment = loaded
+            return loaded
+        }
+    }
+
+    private static let cache = Cache()
+
+    /// Resolve on a work queue. Concurrent callers reuse the resolved
+    /// environment, while the caller after a cancelled probe can try again.
+    static func forBrew(cancellation: BoundedProcessCancellation? = nil) -> [String: String]? {
+        cache.resolve(cancellation: cancellation) {
+            let base = ProcessInfo.processInfo.environment
+            let exports = exportsFromLoginShell(shellPath: HomebrewCommandBuilder.currentShellPath,
+                                                baseEnvironment: base, cancellation: cancellation)
+            return base.merging(exports) { _, shell in shell }
+        }
+    }
 
     static let loginShellTimeout: TimeInterval = 10
 
@@ -63,9 +87,11 @@ enum HomebrewEnvironment {
     /// The login shell's exports that brew keeps.
     static func exportsFromLoginShell(shellPath: String,
                                       timeout: TimeInterval = loginShellTimeout,
-                                      baseEnvironment: [String: String] = ProcessInfo.processInfo.environment)
+                                      baseEnvironment: [String: String] = ProcessInfo.processInfo.environment,
+                                      cancellation: BoundedProcessCancellation? = nil)
         -> [String: String] {
-        passthrough(loginShellExports(shellPath: shellPath, timeout: timeout, baseEnvironment: baseEnvironment))
+        passthrough(loginShellExports(shellPath: shellPath, timeout: timeout, baseEnvironment: baseEnvironment,
+                                     cancellation: cancellation))
     }
 
     /// Every export a Terminal window's shell has. A `.zshrc` that takes the
@@ -78,15 +104,17 @@ enum HomebrewEnvironment {
     /// for trying to take that terminal over.
     static func loginShellExports(shellPath: String,
                                   timeout: TimeInterval = loginShellTimeout,
-                                  baseEnvironment: [String: String] = ProcessInfo.processInfo.environment)
+                                  baseEnvironment: [String: String] = ProcessInfo.processInfo.environment,
+                                  cancellation: BoundedProcessCancellation? = nil)
         -> [String: String] {
         guard !shellPath.isEmpty else { return [:] }
         let environment = loginShellEnvironment(base: baseEnvironment)
         for interactive in [true, false] {
+            guard cancellation?.isCancelled != true else { return [:] }
             let command = loginShellCommand(shellPath: shellPath, interactive: interactive)
             let result = BoundedProcessRunner.runInNewSession(command.executable, command.arguments,
                                                               timeout: timeout, maxOutputBytes: 1024 * 1024,
-                                                              environment: environment)
+                                                              environment: environment, cancellation: cancellation)
             guard result.status == 0, !result.timedOut,
                   result.output.range(of: Data(dumpMarker.utf8)) != nil else { continue }
             return parse(nullSeparated: result.output)

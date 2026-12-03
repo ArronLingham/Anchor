@@ -768,7 +768,7 @@ final class HomebrewManager: ObservableObject {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: command.executable)
         process.arguments = command.arguments
-        process.environment = HomebrewEnvironment.forBrew
+        process.environment = HomebrewEnvironment.forBrew()
         return process
     }
 
@@ -781,10 +781,13 @@ final class HomebrewManager: ObservableObject {
         let cancellation = BoundedProcessCancellation()
         if !preserveOnDisable { readRequests[requestID] = cancellation }
         workQueue.async { [weak self] in
+            guard let environment = HomebrewEnvironment.forBrew(
+                cancellation: preserveOnDisable ? nil : cancellation
+            ) else { return }
             let result = BoundedProcessRunner.run(command.executable, command.arguments,
                                                   timeout: Self.brewReadTimeout,
                                                   maxOutputBytes: 32 * 1024 * 1024,
-                                                  environment: HomebrewEnvironment.forBrew,
+                                                  environment: environment,
                                                   cancellation: cancellation)
             DispatchQueue.main.async {
                 guard let self else { return }

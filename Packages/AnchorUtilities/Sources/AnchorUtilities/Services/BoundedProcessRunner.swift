@@ -33,6 +33,7 @@ final class BoundedProcessCancellation: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
     private var process: Process?
+    private var session: BoundedSessionChild?
 
     var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
 
@@ -41,6 +42,7 @@ final class BoundedProcessCancellation: @unchecked Sendable {
         guard !cancelled else { lock.unlock(); return }
         cancelled = true
         let child = process
+        session?.wake()
         lock.unlock()
         guard let child, child.isRunning else { return }
         child.terminate()
@@ -52,9 +54,24 @@ final class BoundedProcessCancellation: @unchecked Sendable {
     fileprivate func launch(_ child: Process) throws {
         lock.lock()
         defer { lock.unlock() }
-        guard !cancelled, process == nil else { throw CancellationError() }
+        guard !cancelled, process == nil, session == nil else { throw CancellationError() }
         try child.run()
         process = child
+    }
+
+    fileprivate func launchSession(_ spawn: () throws -> BoundedSessionChild) throws -> BoundedSessionChild {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !cancelled, process == nil, session == nil else { throw CancellationError() }
+        let child = try spawn()
+        session = child
+        return child
+    }
+
+    fileprivate func releaseSession() {
+        lock.lock()
+        session = nil
+        lock.unlock()
     }
 
     fileprivate func release(_ child: Process) {
@@ -71,17 +88,11 @@ private struct BoundedChild {
     let status: () -> Int32
 }
 
-/// The raw wait status, written before the exit is signalled and read only
-/// after that signal has been received.
-private final class BoundedExitStatus: @unchecked Sendable {
-    var raw: Int32 = 0
-}
-
 /// Defers waitpid until the caller has finished signalling a session group,
 /// then lets the process source reap asynchronously if SIGKILL takes time.
 private final class BoundedSessionChild: @unchecked Sendable {
     private let lock = NSLock()
-    private let pid: pid_t
+    let pid: pid_t
     private var source: DispatchSourceProcess?
     private var exitObserved = false
     private var reapRequested = false
@@ -101,6 +112,8 @@ private final class BoundedSessionChild: @unchecked Sendable {
     func waitForExit(until deadline: DispatchTime) -> Bool {
         exited.wait(timeout: deadline) == .success
     }
+
+    func wake() { exited.signal() }
 
     func requestReap() {
         lock.lock()
@@ -201,45 +214,16 @@ public enum BoundedProcessRunner {
         }
     }
 
-    /// Runs the child as the leader of a session of its own, with no
-    /// controlling terminal and stdin from /dev/null, which is what it has when
-    /// the app is launched from Finder. `Process` leaves a child the terminal
-    /// the app was started from but puts it in a process group of its own, so
-    /// an interactive shell that tries to take that terminal over is stopped
-    /// and only ends at the timeout. This path takes no cancellation.
+    /// Captures a login shell's combined output in a separate session.
     static func runInNewSession(_ path: String,
                                 _ arguments: [String],
                                 timeout: TimeInterval,
                                 maxOutputBytes: Int,
-                                environment: [String: String]? = nil) -> Result {
-        let pipe = Pipe()
-        return collect(from: pipe, timeout: timeout, maxOutputBytes: maxOutputBytes) { finished in
-            // Only the child keeps the write end, so its exit reaches the reader as EOF.
-            defer { try? pipe.fileHandleForWriting.close() }
-            let pid = try spawnInNewSession(path, arguments, environment: environment,
-                                            output: pipe.fileHandleForWriting.fileDescriptor)
-            // Watched by a process source for the reason `run` gives, on a
-            // serial queue so a starved global pool cannot hold back the reap.
-            let exitStatus = BoundedExitStatus()
-            let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit,
-                                                          queue: exitQueue)
-            source.setEventHandler {
-                var raw: Int32 = 0
-                while waitpid(pid, &raw, 0) == -1 && errno == EINTR {}
-                exitStatus.raw = raw
-                source.cancel()
-                finished.signal()
-            }
-            source.resume()
-            return BoundedChild(pid: pid,
-                                terminate: { kill(pid, SIGTERM) },
-                                status: {
-                                    // What `Process.terminationStatus` reports: the
-                                    // exit code, or the signal that ended the child.
-                                    let signal = exitStatus.raw & 0x7f
-                                    return signal == 0 ? (exitStatus.raw >> 8) & 0xff : signal
-                                })
-        }
+                                environment: [String: String]? = nil,
+                                cancellation: BoundedProcessCancellation? = nil) -> Result {
+        let result = runSession(path, arguments, timeout: timeout, maxOutputBytes: maxOutputBytes,
+                                environment: environment, mergeOutput: true, cancellation: cancellation)
+        return Result(status: result.status, output: result.standardOutput, timedOut: result.timedOut)
     }
 
     /// Runs a command in its own session while retaining bounded stdout and
@@ -251,6 +235,17 @@ public enum BoundedProcessRunner {
                                                 timeout: TimeInterval,
                                                 maxOutputBytes: Int,
                                                 environment: [String: String]? = nil) -> SeparatedResult {
+        runSession(path, arguments, timeout: timeout, maxOutputBytes: maxOutputBytes,
+                   environment: environment, mergeOutput: false, cancellation: nil)
+    }
+
+    private static func runSession(_ path: String,
+                                   _ arguments: [String],
+                                   timeout: TimeInterval,
+                                   maxOutputBytes: Int,
+                                   environment: [String: String]?,
+                                   mergeOutput: Bool,
+                                   cancellation: BoundedProcessCancellation?) -> SeparatedResult {
         let output = BoundedProcessOutput(limit: maxOutputBytes)
         let errorOutput = BoundedProcessOutput(limit: maxOutputBytes)
         let outputPipe = Pipe()
@@ -274,11 +269,19 @@ public enum BoundedProcessRunner {
             } else { errorOutput.append(chunk) }
         }
 
-        let pid: pid_t
+        let child: BoundedSessionChild
         do {
-            pid = try spawnInNewSession(path, arguments, environment: environment,
-                                        output: outputPipe.fileHandleForWriting.fileDescriptor,
-                                        standardError: errorPipe.fileHandleForWriting.fileDescriptor)
+            let spawn = {
+                let pid = try spawnInNewSession(path, arguments, environment: environment,
+                                                output: outputPipe.fileHandleForWriting.fileDescriptor,
+                                                standardError: mergeOutput ? nil : errorPipe.fileHandleForWriting.fileDescriptor)
+                return BoundedSessionChild(pid: pid, queue: exitQueue)
+            }
+            if let cancellation {
+                child = try cancellation.launchSession(spawn)
+            } else {
+                child = try spawn()
+            }
         } catch {
             outputReader.readabilityHandler = nil
             errorReader.readabilityHandler = nil
@@ -295,27 +298,28 @@ public enum BoundedProcessRunner {
         try? outputPipe.fileHandleForWriting.close()
         try? errorPipe.fileHandleForWriting.close()
 
-        let child = BoundedSessionChild(pid: pid, queue: exitQueue)
+        defer { cancellation?.releaseSession() }
 
         let didFinish = child.waitForExit(until: .now() + max(0, timeout))
         let timedOut = !didFinish
-        if timedOut {
+        let cancelled = cancellation?.isCancelled == true
+        if timedOut || cancelled {
             // The child is a session leader and process-group leader. Signal
             // descendants together with it, not just the direct executable.
-            _ = kill(-pid, SIGTERM)
+            _ = kill(-child.pid, SIGTERM)
             // Keep the leader unreaped during the full grace period. The
             // leader may exit promptly while a descendant ignores TERM.
             Thread.sleep(forTimeInterval: 0.5)
             // Escalate even if the leader exited: a TERM-ignoring descendant
             // may still be running in the group.
-            _ = kill(-pid, SIGKILL)
+            _ = kill(-child.pid, SIGKILL)
         }
 
         // Request reaping only after timeout signals have been sent. Until
         // then the unreaped leader pins its PID, preventing PGID reuse. If a
         // SIGKILLed process exits late, its source reaps it asynchronously.
         child.requestReap()
-        let rawStatus = timedOut ? nil : child.waitForStatus(until: .now() + 0.5)
+        let rawStatus = timedOut || cancelled ? nil : child.waitForStatus(until: .now() + 0.5)
 
         // Descendants can inherit either stream after the leader exits. Do not
         // let inherited descriptors turn command completion into an unbounded

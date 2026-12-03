@@ -5,7 +5,6 @@ enum AppFeature: Hashable {
   static var enabled: Set<Self> = [.homebrew]
   var isAvailable: Bool { Self.enabled.contains(self) }
 }
-enum HomebrewEnvironment { static let forBrew = ProcessInfo.processInfo.environment }
 final class FeatureRuntime {
   static let shared = FeatureRuntime()
   var canStartProtectedOperation = true
@@ -28,6 +27,57 @@ enum AppleScriptRunner {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
+    let cache = HomebrewEnvironment.Cache()
+    let queuedProbe = BoundedProcessCancellation()
+    queuedProbe.cancel()
+    check(cache.resolve(cancellation: queuedProbe) { fatalError("Cancelled work launched a shell") } == nil,
+          "cancelled cold request skips shell setup")
+    let probe = root.appendingPathComponent("login-shell")
+    let probeStarted = root.appendingPathComponent("probe-started")
+    let fallbackStarted = root.appendingPathComponent("fallback-started")
+    let descendantSurvived = root.appendingPathComponent("descendant-survived")
+    let probeBody = """
+      #!/bin/sh
+      if [ "$2" != "-i" ]; then
+        /usr/bin/touch '\(fallbackStarted.path)'
+        exit 1
+      fi
+      (trap '' TERM; /bin/sleep 1.5; /usr/bin/touch '\(descendantSurvived.path)') &
+      /usr/bin/touch '\(probeStarted.path)'
+      while :; do /bin/sleep 0.05; done
+      """
+    try probeBody.write(to: probe, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: probe.path)
+    let activeProbe = BoundedProcessCancellation()
+    let retired = Task.detached {
+      cache.resolve(cancellation: activeProbe) {
+        HomebrewEnvironment.loginShellExports(shellPath: probe.path, timeout: 3, cancellation: activeProbe)
+      }
+    }
+    for _ in 0..<30 {
+      if FileManager.default.fileExists(atPath: probeStarted.path) { break }
+      await settle()
+    }
+    check(FileManager.default.fileExists(atPath: probeStarted.path), "active login shell started")
+    let cancelledAt = Date()
+    activeProbe.cancel()
+    let survivingOwner = Task.detached {
+      cache.resolve(cancellation: nil) { ["HOMEBREW_FIXTURE": "available"] }
+    }
+    let retiredResult = await retired.value
+    let survivingResult = await survivingOwner.value
+    check(retiredResult == nil && Date().timeIntervalSince(cancelledAt) < 2,
+          "cancellation retires the running login shell before its timeout")
+    check(!FileManager.default.fileExists(atPath: fallbackStarted.path),
+          "cancelled login shell cannot launch its fallback")
+    check(survivingResult == ["HOMEBREW_FIXTURE": "available"],
+          "a surviving caller can resolve the environment after cancellation")
+    check(cache.resolve(cancellation: nil) { fatalError("Resolved environment was not shared") } == survivingResult,
+          "later callers reuse the resolved environment")
+    try await Task.sleep(nanoseconds: 1_500_000_000)
+    check(!FileManager.default.fileExists(atPath: descendantSurvived.path),
+          "cancelled shell escalates to retire TERM-ignoring descendants")
+    HomebrewEnvironment.fixtureEnvironment(ProcessInfo.processInfo.environment)
     var completed = 0
     manager.fixtureRun(
       HomebrewCommand(executable: "/bin/sh", arguments: ["-c", "sleep 0.2; printf complete"])

@@ -364,8 +364,11 @@ final class AppUpdatesService: ObservableObject {
             return PackageResult(items: [], coveredPaths: [], available: !includeUpdates,
                                  onlineCoverageAvailable: true)
         }
+        guard let environment = HomebrewEnvironment.forBrew(cancellation: lifetime.commandCancellation) else {
+            return PackageResult(items: [], coveredPaths: [], available: false, onlineCoverageAvailable: false)
+        }
         let installedOutput = Self.runCommand(HomebrewCommandBuilder.installed(brewPath: brewPath),
-                                              environment: HomebrewEnvironment.forBrew,
+                                              environment: environment,
                                               cancellation: lifetime.commandCancellation)
         let records = installedOutput.status == 0
             ? HomebrewParser.parseInstalledCaskRecords(installedOutput.output)
@@ -379,7 +382,7 @@ final class AppUpdatesService: ObservableObject {
         }
         let outdatedOutput = Self.runCommand(
             HomebrewCommandBuilder.outdatedCasksIncludingSelfUpdating(brewPath: brewPath),
-            environment: HomebrewEnvironment.forBrew, cancellation: lifetime.commandCancellation)
+            environment: environment, cancellation: lifetime.commandCancellation)
         guard installedOutput.status == 0, outdatedOutput.status == 0 else {
             let failure = [outdatedOutput, installedOutput].first { $0.status != 0 }
             let message = failure.map { HomebrewProgressParser.visibleError(from: $0.output) } ?? ""

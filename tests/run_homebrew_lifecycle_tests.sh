@@ -16,5 +16,13 @@ extension HomebrewManager {
  }
 }
 SWIFT
-swiftc -swift-version 5 Packages/AnchorUtilities/Sources/AnchorUtilities/Services/Homebrew/HomebrewSupport.swift Packages/AnchorUtilities/Sources/AnchorUtilities/Services/BoundedProcessRunner.swift Packages/AnchorUtilities/Sources/AnchorUtilities/Integration/FeatureServiceSlot.swift "$homebrew_test_output/HomebrewManager.swift" tests/HomebrewLifecycleTests.swift -o "$homebrew_test_output/check"
+cp Packages/AnchorUtilities/Sources/AnchorUtilities/Services/Homebrew/HomebrewEnvironment.swift "$homebrew_test_output/HomebrewEnvironment.swift"
+cat >> "$homebrew_test_output/HomebrewEnvironment.swift" <<'SWIFT'
+extension HomebrewEnvironment {
+ static func fixtureEnvironment(_ environment: [String: String]) {
+  _ = cache.resolve(cancellation: nil) { environment }
+ }
+}
+SWIFT
+swiftc -swift-version 5 "$homebrew_test_output/HomebrewEnvironment.swift" Packages/AnchorUtilities/Sources/AnchorUtilities/Services/Homebrew/HomebrewSupport.swift Packages/AnchorUtilities/Sources/AnchorUtilities/Services/BoundedProcessRunner.swift Packages/AnchorUtilities/Sources/AnchorUtilities/Integration/FeatureServiceSlot.swift "$homebrew_test_output/HomebrewManager.swift" tests/HomebrewLifecycleTests.swift -o "$homebrew_test_output/check"
 "$homebrew_test_output/check"
