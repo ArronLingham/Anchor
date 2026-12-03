@@ -598,7 +598,7 @@ private struct DashboardToolsCard: View {
                 Toggle("Keep notch open", isOn: $pinned).toggleStyle(.checkbox)
                 Spacer()
                 Button(awake.isEnabled ? "Stop keeping awake" : "Keep awake for 1 hour") { awake.toggle() }
-                    .tint(awake.isEnabled ? .orange : .accentColor)
+                    .buttonStyle(AnchorButtonStyle(prominent: awake.isEnabled))
             }.font(.caption)
             Menu("Arrange previous app’s window") {
                 Button("Left half") { DashboardWindowController.shared.arrangePreviousWindow(.left) }

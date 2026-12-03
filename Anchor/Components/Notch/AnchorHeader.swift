@@ -86,7 +86,7 @@ struct AnchorHeader: View {
                 .zIndex(2)
             }
         }
-        .foregroundColor(.gray)
+        .foregroundStyle(AnchorDesign.text)
         .environmentObject(vm)
         .onChange(of: coordinator.shouldToggleClipboardPopover) { _, _ in
             // Only toggle if clipboard is enabled
@@ -169,7 +169,7 @@ struct AnchorHeader: View {
                         }
                     }) {
                         Capsule()
-                            .fill(.black)
+                            .fill(AnchorDesign.surface)
                             .frame(width: 30, height: 30)
                             .overlay {
                                 Image(systemName: "doc.on.clipboard")
@@ -205,7 +205,7 @@ struct AnchorHeader: View {
                         }
                     }) {
                         Capsule()
-                            .fill(.black)
+                            .fill(AnchorDesign.surface)
                             .frame(width: 30, height: 30)
                             .overlay {
                                 Image(systemName: "timer")
@@ -235,7 +235,7 @@ struct AnchorHeader: View {
                         SettingsWindowController.shared.showWindow(for: coordinator.currentView)
                     }) {
                         Capsule()
-                            .fill(.black)
+                            .fill(AnchorDesign.surface)
                             .frame(width: 30, height: 30)
                             .overlay {
                                 Image(systemName: "gear")
@@ -287,11 +287,11 @@ struct AnchorHeader: View {
             Defaults[.notchPinnedOpen].toggle()
         } label: {
             Capsule()
-                .fill(.black)
+                .fill(pinnedOpen ? AnchorDesign.accent : AnchorDesign.surface)
                 .frame(width: 30, height: 30)
                 .overlay {
                     Image(systemName: pinnedOpen ? "pin.fill" : "pin")
-                        .foregroundColor(pinnedOpen ? .accentColor : .white)
+                        .foregroundStyle(pinnedOpen ? AnchorDesign.canvas : AnchorDesign.text)
                         .padding()
                         .imageScale(.medium)
                         .rotationEffect(.degrees(pinnedOpen ? 0 : 32))

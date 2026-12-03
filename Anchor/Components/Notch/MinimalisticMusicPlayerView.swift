@@ -711,7 +711,7 @@ private struct MinimalisticReminderDetailsView: View {
         .frame(minWidth: 220)
         .background(
             AnchorCorners.rectangle(cornerRadius: 14)
-                .fill(Color.black.opacity(0.92))
+                .fill(AnchorDesign.surface)
         )
         .anchorCornerContainer(radius: 14)
         .onHover { hovering in
@@ -1230,6 +1230,7 @@ struct MinimalisticAlbumArtView: View {
         ZStack(alignment: .bottomTrailing) {
             if Defaults[.lightingEffect] {
                 albumArtBackground
+                    .clipShape(AnchorCorners.rectangle(cornerRadius: albumArtCornerRadius))
             }
             albumArtButton
         }

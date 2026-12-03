@@ -478,9 +478,9 @@ private struct BatteryCompactStatusRow: View {
             .padding(.leading, 14)
             .frame(width: wingWidth, height: baseHeight, alignment: .leading)
 
-            // Center: Black spacer matching the hardware notch width
+            // Center: Spacer matching the hardware notch width
             Rectangle()
-                .fill(Color.black)
+                .fill(.clear)
                 .frame(width: closedNotchWidth, height: baseHeight)
 
             // Right wing: Battery percentage + visual battery indicator

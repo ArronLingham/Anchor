@@ -34,7 +34,7 @@ struct DictationLiveActivity: View {
                 .frame(width: wingWidth, height: vm.effectiveClosedNotchHeight)
 
             Rectangle()
-                .fill(Color.black)
+                .fill(.clear)
                 .frame(width: vm.closedNotchSize.width)
 
             trailingWing

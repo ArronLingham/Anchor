@@ -101,7 +101,7 @@ struct TabSelectionView: View {
         HStack(spacing: compact ? 6 : 24) {
             ForEach(availableTabs) { tab in
                 let isSelected = isSelected(tab)
-                let activeAccent = tab.accentColor ?? .white
+                let activeAccent = tab.accentColor ?? AnchorDesign.accent
 
                 // Render the tab button
                 TabButton(label: tab.label, icon: tab.icon, selected: isSelected) {
@@ -115,14 +115,14 @@ struct TabSelectionView: View {
                     }
                 }
                 .frame(width: compact ? 28 : nil, height: 26)
-                .foregroundStyle(isSelected ? activeAccent : .gray)
+                .foregroundStyle(isSelected ? AnchorDesign.canvas : AnchorDesign.text)
                 .background {
                     if compact {
                         Capsule()
-                            .fill(isSelected ? activeAccent.opacity(0.18) : .clear)
+                            .fill(isSelected ? activeAccent : .clear)
                     } else if isSelected {
                         Capsule()
-                            .fill((tab.accentColor ?? Color(nsColor: .secondarySystemFill)).opacity(0.25))
+                            .fill(activeAccent)
                             .shadow(color: (tab.accentColor ?? .clear).opacity(0.4), radius: 8)
                             .matchedGeometryEffect(id: "capsule", in: animation)
                     } else {

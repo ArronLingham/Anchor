@@ -2,28 +2,21 @@ import AppKit
 import AnchorUtilities
 import SwiftUI
 
-/// Anchor's dark material system. Small surfaces use shaded fills rather than
-/// independent backdrop filters, so scrolling does not blur the window once per card.
 enum AnchorDesign {
-    static let canvas = Color(red: 0.065, green: 0.067, blue: 0.072)
-    static let surface = Color(red: 0.118, green: 0.122, blue: 0.130)
-    static let raised = Color(red: 0.164, green: 0.169, blue: 0.180)
-    static let inset = Color(red: 0.082, green: 0.086, blue: 0.094)
-    static let accent = Color(red: 0.93, green: 0.94, blue: 0.96)
-    static let text = Color(red: 0.95, green: 0.96, blue: 0.98)
-    static let muted = Color(red: 0.69, green: 0.71, blue: 0.75)
+    static let canvas = Color(white: 34.0 / 255)
+    static let surface = Color(white: 43.0 / 255)
+    static let raised = Color(white: 54.0 / 255)
+    static let inset = Color(white: 25.0 / 255)
+    static let accent = Color.white
+    static let text = Color.white
+    static let muted = Color(white: 0.72)
     static let edge = Color.white.opacity(0.10)
     static let radius: CGFloat = 22
 }
 
 struct AnchorCanvas: View {
     var body: some View {
-        LinearGradient(colors: [AnchorDesign.surface, AnchorDesign.canvas, AnchorDesign.canvas],
-                       startPoint: .topLeading, endPoint: .bottomTrailing)
-            .overlay(alignment: .top) {
-                Rectangle().fill(LinearGradient(colors: [AnchorDesign.accent.opacity(0.055), .clear], startPoint: .top, endPoint: .bottom))
-                    .frame(height: 220)
-            }
+        AnchorDesign.canvas
             .allowsHitTesting(false).accessibilityHidden(true)
     }
 }
@@ -43,10 +36,8 @@ struct AnchorSurface: View {
             .fill(depth == .inset ? AnchorDesign.inset : depth == .raised ? AnchorDesign.raised : AnchorDesign.surface)
             .shadow(color: .black.opacity(depth == .glass ? 0.22 : 0), radius: depth == .glass ? 6 : 0, x: 0, y: depth == .glass ? 3 : 0)
             .overlay {
-                shape.fill(LinearGradient(colors: [.white.opacity(depth == .inset ? 0.012 : 0.045), .clear], startPoint: .topLeading, endPoint: .bottomTrailing))
-            }
-            .overlay {
-                shape.anchorStrokeBorder(LinearGradient(colors: [.white.opacity(contrast == .increased ? 0.5 : 0.15), .white.opacity(0.035)], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: contrast == .increased ? 1.5 : 1)
+                shape.anchorStrokeBorder(contrast == .increased ? Color.white.opacity(0.5) : AnchorDesign.edge,
+                                         lineWidth: contrast == .increased ? 1.5 : 1)
             }
             .allowsHitTesting(false).accessibilityHidden(true)
     }
@@ -81,11 +72,11 @@ struct AnchorToggleStyle: ToggleStyle {
             HStack(spacing: 18) {
                 configuration.label.foregroundStyle(AnchorDesign.text)
                 Spacer(minLength: 12)
-                Capsule().fill(configuration.isOn ? Color.blue : AnchorDesign.inset)
+                Capsule().fill(configuration.isOn ? AnchorDesign.accent : AnchorDesign.inset)
                     .frame(width: 38, height: 22)
                     .overlay(Capsule().strokeBorder(.white.opacity(0.13)))
                     .overlay(alignment: configuration.isOn ? .trailing : .leading) {
-                        Circle().fill(Color.white)
+                        Circle().fill(configuration.isOn ? AnchorDesign.canvas : AnchorDesign.accent)
                             .frame(width: 16, height: 16).padding(3)
                             .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
                     }

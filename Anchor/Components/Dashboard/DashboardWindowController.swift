@@ -50,6 +50,7 @@ final class DashboardWindowController: NSWindowController, NSWindowDelegate {
             created.title = "Anchor Dashboard"; created.titlebarAppearsTransparent = true
             created.titleVisibility = .hidden
             created.appearance = NSAppearance(named: .darkAqua)
+            created.backgroundColor = NSColor(AnchorDesign.canvas)
             created.isReleasedWhenClosed = false; created.minSize = NSSize(width: 620, height: 540)
             created.delegate = self
             created.setFrameAutosaveName("AnchorDashboard")

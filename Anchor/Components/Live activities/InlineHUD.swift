@@ -327,7 +327,7 @@ struct InlineHUD: View {
             .frame(width: infoWidth, height: vm.notchSize.height - (hoverAnimation ? 0 : 12), alignment: .leading)
             
             Rectangle()
-                .fill(.black)
+                .fill(.clear)
                 .frame(width: vm.closedNotchSize.width - 20)
             
             HStack {

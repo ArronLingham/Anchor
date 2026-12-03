@@ -80,9 +80,9 @@ struct LockScreenLiveActivity: View {
                 .frame(width: indicatorSideWidth, height: indicatorSideHeight, alignment: .leading)
                 .clipped()
             
-            // Center - Black fill
+            // Center - Clear spacer
             Rectangle()
-                .fill(.black)
+                .fill(.clear)
                 .frame(width: vm.closedNotchSize.width + (isHovering ? 8 : 0))
             
             // Right - Empty for symmetry with animation

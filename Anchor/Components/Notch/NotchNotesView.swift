@@ -531,12 +531,12 @@ struct NotchClipboardList: View {
                         .padding(.bottom, 20)
                     }
 
-                    LinearGradient(colors: [Color.black.opacity(0.65), .clear], startPoint: .top, endPoint: .bottom)
+                    LinearGradient(colors: [AnchorDesign.canvas.opacity(0.85), .clear], startPoint: .top, endPoint: .bottom)
                         .frame(height: 16)
                         .allowsHitTesting(false)
                         .frame(maxHeight: .infinity, alignment: .top)
 
-                    LinearGradient(colors: [.clear, Color.black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
+                    LinearGradient(colors: [.clear, AnchorDesign.canvas.opacity(0.85)], startPoint: .top, endPoint: .bottom)
                         .frame(height: 16)
                         .allowsHitTesting(false)
                         .frame(maxHeight: .infinity, alignment: .bottom)
@@ -869,12 +869,12 @@ struct NoteListView: View {
                         .padding(.bottom, 20)
                     }
 
-                    LinearGradient(colors: [Color.black.opacity(0.65), .clear], startPoint: .top, endPoint: .bottom)
+                    LinearGradient(colors: [AnchorDesign.canvas.opacity(0.85), .clear], startPoint: .top, endPoint: .bottom)
                         .frame(height: 16)
                         .allowsHitTesting(false)
                         .frame(maxHeight: .infinity, alignment: .top)
 
-                    LinearGradient(colors: [.clear, Color.black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
+                    LinearGradient(colors: [.clear, AnchorDesign.canvas.opacity(0.85)], startPoint: .top, endPoint: .bottom)
                         .frame(height: 16)
                         .allowsHitTesting(false)
                         .frame(maxHeight: .infinity, alignment: .bottom)
@@ -1221,7 +1221,7 @@ struct NoteEditorView: View {
                                 .font(.system(size: 10, weight: .medium, design: .monospaced))
                                 .foregroundStyle(.secondary.opacity(0.5))
                                 .padding(4)
-                                .background(Color.black.opacity(0.5))
+                                .background(AnchorDesign.surface)
                                 .clipShape(RoundedRectangle(cornerRadius: 4))
                                 .padding(8)
                         }
@@ -1231,7 +1231,7 @@ struct NoteEditorView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity) // Ensure VStack takes full space
-        .background(Color.black) // Ensure solid background
+        .background(AnchorDesign.canvas)
         .onAppear {
             if isNew {
                 isContentFocused = true

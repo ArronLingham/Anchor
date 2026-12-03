@@ -152,13 +152,13 @@ struct NotchTimerView: View {
                     .scrollContentBackground(.hidden)
                     .scrollIndicators(.never)
 
-                    LinearGradient(colors: [Color.black.opacity(0.65), .clear], startPoint: .top, endPoint: .bottom)
+                    LinearGradient(colors: [AnchorDesign.canvas.opacity(0.85), .clear], startPoint: .top, endPoint: .bottom)
                         .frame(height: 16)
                         .allowsHitTesting(false)
                         .alignmentGuide(.top) { d in d[.top] }
                         .frame(maxHeight: .infinity, alignment: .top)
 
-                    LinearGradient(colors: [.clear, Color.black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
+                    LinearGradient(colors: [.clear, AnchorDesign.canvas.opacity(0.85)], startPoint: .top, endPoint: .bottom)
                         .frame(height: 16)
                         .allowsHitTesting(false)
                         .alignmentGuide(.bottom) { d in d[.bottom] }

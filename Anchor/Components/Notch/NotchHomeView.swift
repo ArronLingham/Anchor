@@ -193,6 +193,7 @@ struct AlbumArtView: View {
         ZStack(alignment: .bottomTrailing) {
             if Defaults[.lightingEffect] {
                 albumArtBackground
+                    .clipShape(AnchorCorners.rectangle(cornerRadius: albumArtCornerRadius))
             }
             albumArtButton
         }
@@ -242,6 +243,8 @@ struct AlbumArtView: View {
             .scaleEffect(musicManager.isPlaying ? 1 : 0.85)
             
             albumArtDarkOverlay
+                .clipShape(AnchorCorners.rectangle(cornerRadius: albumArtCornerRadius))
+                .allowsHitTesting(false)
         }
     }
 

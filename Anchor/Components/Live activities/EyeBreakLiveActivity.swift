@@ -50,7 +50,7 @@ struct EyeBreakLiveActivity: View {
 
                 // Center spacer: keeps content clear of the hardware notch cutout
                 Rectangle()
-                    .fill(Color.black)
+                    .fill(.clear)
                     .frame(width: vm.closedNotchSize.width, height: vm.effectiveClosedNotchHeight)
 
                 // Trailing wing: countdown + skip button

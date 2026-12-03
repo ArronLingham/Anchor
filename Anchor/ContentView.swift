@@ -526,27 +526,19 @@ struct ContentView: View {
             // the mask stays attached as the surface changes size.
             let shape = currentPillShape
             notchContent
-                .background {
-                    Color.black.overlay {
-                        LinearGradient(colors: [.white.opacity(0.045), .clear],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing)
-                            .background(AnchorDesign.surface)
-                            .opacity(vm.notchState == .open ? 1 : 0)
-                    }
-                }
+                .background(AnchorDesign.canvas)
                 .overlay(shape.stroke(AnchorDesign.edge.opacity(vm.notchState == .open ? 1 : 0), lineWidth: 1))
                 .clipShape(shape)
                 .anchorCornerContainer(radius: shape.cornerRadius)
         } else {
             notchContent
                 .background {
-                    if vm.notchState == .open { AnchorSurface(radius: isNonNotchScreen ? 24 : 0) }
-                    else if isNonNotchScreen { Color.black }
+                    if vm.notchState == .open || isNonNotchScreen { AnchorDesign.canvas }
                     else {
                         GeometryReader { geometry in
                             // The idle hover region stays active underneath the camera.
                             // Paint a backing only when content actually extends below it.
-                            Color.black.opacity(geometry.size.height > physicalNotchContentInset + 0.5 ? 1 : 0)
+                            AnchorDesign.canvas.opacity(geometry.size.height > physicalNotchContentInset + 0.5 ? 1 : 0)
                         }
                     }
                 }
@@ -572,7 +564,7 @@ struct ContentView: View {
                 }
             }
             .frame(width: width, height: min(26, notchScreen?.safeAreaInsets.top ?? 26))
-            .background(.black, in: Capsule())
+            .background(AnchorDesign.canvas, in: Capsule())
             .offset(x: (physicalNotchWidth + width) / 2 + 4)
             .padding(.top, 2)
             .allowsHitTesting(false)
@@ -1222,7 +1214,7 @@ struct ContentView: View {
                     .fill(.clear)
                     .frame(width: sideSize, height: sideSize)
                 Rectangle()
-                    .fill(.black)
+                    .fill(.clear)
                     .frame(width: vm.closedNotchSize.width - 20)
                 IdleAnimationView()
                     .frame(width: sideSize, height: sideSize)
@@ -1277,7 +1269,7 @@ struct ContentView: View {
             .frame(width: wingBaseWidth, height: notchContentHeight)
 
             Rectangle()
-                .fill(.black)
+                .fill(.clear)
                 .frame(width: effectiveCenterWidth, height: notchContentHeight)
                 .overlay(
                     HStack(alignment: .top) {
