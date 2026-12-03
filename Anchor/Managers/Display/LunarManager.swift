@@ -46,10 +46,7 @@ final class LunarManager: ObservableObject {
     nonisolated static let bundleID = "fyi.lunar.Lunar"
 
     /// UserDefaults suite used by Lunar to store its API key.
-    // `nonisolated` because `retrieveAPIKey()` and `writeLunarDefault(hideOSD:)`
-    // are nonisolated so they can run from `deinit`. Both are immutable
-    // strings, so there is nothing to isolate. Without this it is a warning
-    // today and a build error under the Swift 6 language mode.
+    // Also read by the nonisolated API-key lookup.
     nonisolated private static let lunarDomain = "fyi.lunar.Lunar"
     nonisolated private static let apiKeyKey = "apiKey"
 
@@ -67,11 +64,15 @@ final class LunarManager: ObservableObject {
     // MARK: Private
 
     private var connection: NWConnection?
+    private let settingsEpoch = DDCIntegrationEpoch()
+    private var appliedSettingsEpoch: UUID?
+    private var isTerminating = false
+    private let osdOverride = LunarOSDOverride()
     private var displayRefreshConnection: NWConnection?
     private var displayRefreshTimeout: Task<Void, Never>?
     private var displayRecoveryTask: Task<Void, Never>?
     private var displayRecoveryState = LunarDisplayRecoveryState()
-    private var launchingLunar = false
+    private var launchID: UUID?
     private var displayRefreshPending = false
     private var workspaceLaunchObserver: NSObjectProtocol?
     private var workspaceTermObserver: NSObjectProtocol?
@@ -92,6 +93,10 @@ final class LunarManager: ObservableObject {
 
     private var isExternalVolumeListenerEnabled: Bool {
         isLunarIntegrationEnabled && Defaults[.enableExternalVolumeControlListener]
+    }
+
+    private var acceptsIntegrationWork: Bool {
+        !isTerminating && isLunarIntegrationEnabled && appliedSettingsEpoch == settingsEpoch.current
     }
 
     private init() {
@@ -123,7 +128,8 @@ final class LunarManager: ObservableObject {
 
     /// Called when Atoll is about to quit so Lunar's native OSD is restored.
     func appWillTerminate() {
-        setLunarHideOSD(false)
+        isTerminating = true
+        disconnect()
     }
 
     /// Refresh detection status (e.g. after manual check from Settings).
@@ -158,7 +164,7 @@ final class LunarManager: ObservableObject {
     // MARK: - Socket Connection
 
     private func connectToLunar() {
-        guard isLunarIntegrationEnabled, isRunning, connection == nil else { return }
+        guard acceptsIntegrationWork, isRunning, connection == nil else { return }
         guard let apiKey = Self.retrieveAPIKey() else {
             connectionMessage = "Waiting for Lunar — using its HUD"
             setLunarHideOSD(false)
@@ -173,7 +179,7 @@ final class LunarManager: ObservableObject {
 
         conn.stateUpdateHandler = { [weak self, weak conn] state in
             Task { @MainActor in
-                guard let self, let conn, self.connection === conn else { return }
+                guard let self, let conn, self.connection === conn, self.acceptsIntegrationWork else { return }
                 self.handleConnectionState(state, apiKey: apiKey)
             }
         }
@@ -183,7 +189,7 @@ final class LunarManager: ObservableObject {
         connectionTimeout?.cancel()
         connectionTimeout = Task { @MainActor [weak self, weak conn] in
             try? await Task.sleep(for: .seconds(8))
-            guard !Task.isCancelled, let self, let conn, self.connection === conn,
+            guard !Task.isCancelled, let self, let conn, self.connection === conn, self.acceptsIntegrationWork,
                   !self.isConnected else { return }
             self.connectionLost()
         }
@@ -200,6 +206,7 @@ final class LunarManager: ObservableObject {
         reconnectTask?.cancel()
         reconnectTask = nil
         reconnectAttempts = 0
+        launchID = nil
 
         if let conn = connection {
             conn.stateUpdateHandler = nil
@@ -281,6 +288,7 @@ final class LunarManager: ObservableObject {
 
     /// A socket reconnect alone cannot repair Lunar's cached I/O routes.
     func repairConnection() {
+        guard acceptsIntegrationWork else { return }
         disconnect()
         recoverDisplays()
     }
@@ -299,12 +307,14 @@ final class LunarManager: ObservableObject {
     /// No polling: react only to a changed physical display set or a wake.
     /// Ignore resolution/EDR notification storms and let hot-plug settle first.
     private func scheduleDisplayRecovery(force: Bool = false) {
-        guard displayRecoveryState.observe(Self.displaySnapshot(), force: force) else { return }
+        guard acceptsIntegrationWork else { return }
+        let displays = Self.displaySnapshot()
+        guard displayRecoveryState.observe(displays, force: force) else { return }
         displayRecoveryTask?.cancel()
-        guard isLunarIntegrationEnabled, !Self.displaySnapshot().isEmpty else { return }
+        guard !displays.isEmpty else { return }
         displayRecoveryTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled, let self, self.isLunarIntegrationEnabled,
+            guard !Task.isCancelled, let self, self.acceptsIntegrationWork,
                   !Self.displaySnapshot().isEmpty else { return }
             self.displayRecoveryTask = nil
             self.disconnect()
@@ -313,23 +323,23 @@ final class LunarManager: ObservableObject {
     }
 
     private func recoverDisplays() {
-        guard isLunarIntegrationEnabled else { return }
+        guard acceptsIntegrationWork else { return }
         isDetected = Self.checkInstallation()
         isRunning = Self.checkRunning()
         displayRefreshPending = !Self.displaySnapshot().isEmpty
         if isRunning {
             connectToLunar()
-        } else if isDetected, !launchingLunar,
+        } else if isDetected, launchID == nil,
                   let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.bundleID) {
-            launchingLunar = true
+            let id = UUID()
+            launchID = id
             connectionMessage = "Starting Lunar…"
             let config = NSWorkspace.OpenConfiguration()
             config.activates = false
             NSWorkspace.shared.openApplication(at: url, configuration: config) { [weak self] _, error in
                 Task { @MainActor in
-                    guard let self else { return }
-                    self.launchingLunar = false
-                    guard self.isLunarIntegrationEnabled else { return }
+                    guard let self, self.launchID == id, self.acceptsIntegrationWork else { return }
+                    self.launchID = nil
                     self.isRunning = Self.checkRunning()
                     if error != nil || !self.isRunning {
                         self.connectionMessage = "Could not start Lunar — open it to restore monitor control"
@@ -355,26 +365,26 @@ final class LunarManager: ObservableObject {
     /// restarts DDC detection and its media-key tap. Use a separate bounded
     /// authenticated request; never interleave commands with a listen stream.
     private func refreshLunarDisplays(apiKey: String) {
-        guard displayRefreshConnection == nil else { return }
+        guard acceptsIntegrationWork, displayRefreshConnection == nil else { return }
         let request = NWConnection(host: "127.0.0.1", port: 23803, using: .tcp)
         displayRefreshConnection = request
         connectionMessage = "Refreshing monitor controls…"
         displayRefreshTimeout = Task { @MainActor [weak self, weak request] in
             try? await Task.sleep(for: .seconds(8))
             guard !Task.isCancelled, let self, let request,
-                  self.displayRefreshConnection === request else { return }
+                  self.displayRefreshConnection === request, self.acceptsIntegrationWork else { return }
             self.finishDisplayRefresh(succeeded: false)
         }
         request.stateUpdateHandler = { [weak self, weak request] state in
             Task { @MainActor in
-                guard let self, let request, self.displayRefreshConnection === request else { return }
+                guard let self, let request, self.displayRefreshConnection === request, self.acceptsIntegrationWork else { return }
                 switch state {
                 case .ready:
                     let command = Data([apiKey, "refresh-displays"].joined(separator: "\u{01}").utf8)
                     request.send(content: command, completion: .contentProcessed { [weak self, weak request] error in
                         guard error != nil else { return }
                         Task { @MainActor in
-                            guard let self, let request, self.displayRefreshConnection === request else { return }
+                            guard let self, let request, self.displayRefreshConnection === request, self.acceptsIntegrationWork else { return }
                             self.finishDisplayRefresh(succeeded: false)
                         }
                     })
@@ -391,7 +401,7 @@ final class LunarManager: ObservableObject {
     private func receiveDisplayRefreshReply(from request: NWConnection, buffer: Data) {
         request.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self, weak request] data, _, complete, error in
             Task { @MainActor in
-                guard let self, let request, self.displayRefreshConnection === request else { return }
+                guard let self, let request, self.displayRefreshConnection === request, self.acceptsIntegrationWork else { return }
                 var reply = buffer
                 if let data { reply.append(data) }
                 if reply.contains(10) || complete || error != nil || reply.count > 4096 {
@@ -426,7 +436,7 @@ final class LunarManager: ObservableObject {
         guard let conn = connection else { return }
         conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self, weak conn] data, _, complete, error in
             Task { @MainActor in
-                guard let self, let conn, self.connection === conn else { return }
+                guard let self, let conn, self.connection === conn, self.acceptsIntegrationWork else { return }
                 if let data, !data.isEmpty { self.handleReceivedData(data) }
                 if complete || error != nil { self.connectionLost() }
                 else { self.receiveMessages() }
@@ -435,7 +445,7 @@ final class LunarManager: ObservableObject {
     }
 
     private func handleReceivedData(_ data: Data) {
-        guard isLunarIntegrationEnabled, isRunning else { return }
+        guard acceptsIntegrationWork, isRunning else { return }
         do {
             for payload in try messageStream.append(data) { routeToHUD(payload) }
         } catch { connectionLost() }
@@ -561,7 +571,7 @@ final class LunarManager: ObservableObject {
     // MARK: - Reconnection
 
     private func scheduleReconnect() {
-        guard isLunarIntegrationEnabled, isRunning else { return }
+        guard acceptsIntegrationWork, isRunning else { return }
         reconnectTask?.cancel()
         let attempt = reconnectAttempts
         reconnectAttempts = min(reconnectAttempts + 1, 30)
@@ -570,7 +580,7 @@ final class LunarManager: ObservableObject {
 
         reconnectTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: delay)
-            guard !Task.isCancelled, self.isRunning, self.isLunarIntegrationEnabled else { return }
+            guard !Task.isCancelled, self.isRunning, self.acceptsIntegrationWork else { return }
             NSLog("🌙 Lunar: reconnect attempt \(attempt + 1)")
             self.connectToLunar()
         }
@@ -594,11 +604,13 @@ final class LunarManager: ObservableObject {
                 self?.isDetected = true
                 self?.isRunning = true
                 self?.disconnect()
-                self?.displayRefreshPending = !Self.displaySnapshot().isEmpty
-                if self?.isLunarIntegrationEnabled == true {
+                if let self, self.acceptsIntegrationWork {
+                    self.displayRefreshPending = !Self.displaySnapshot().isEmpty
+                    let epoch = self.settingsEpoch.current
                     // Give Lunar a moment to start its socket server
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    self?.connectToLunar()
+                    guard self.settingsEpoch.current == epoch else { return }
+                    self.connectToLunar()
                 }
             }
         }
@@ -622,7 +634,14 @@ final class LunarManager: ObservableObject {
     // MARK: - Settings Observer
 
     private func refreshConnectionState() {
-        if isLunarIntegrationEnabled {
+        guard !isTerminating else { return }
+        let epoch = settingsEpoch.current
+        if appliedSettingsEpoch != epoch {
+            disconnect()
+            displayRecoveryState = LunarDisplayRecoveryState()
+            appliedSettingsEpoch = epoch
+        }
+        if acceptsIntegrationWork {
             if !isRunning, !Self.displaySnapshot().isEmpty {
                 recoverDisplays()
             } else {
@@ -636,26 +655,21 @@ final class LunarManager: ObservableObject {
     }
 
     private func setupSettingsObserver() {
-        Defaults.publisher(.enableThirdPartyDDCIntegration, options: [])
-            .sink { [weak self] _ in
-                Task { @MainActor in
-                    self?.refreshConnectionState()
-                }
-            }
-            .store(in: &cancellables)
-
-        Defaults.publisher(.thirdPartyDDCProvider, options: [])
-            .sink { [weak self] _ in
-                Task { @MainActor in
-                    self?.refreshConnectionState()
-                }
-            }
-            .store(in: &cancellables)
+        Publishers.Merge(
+            Defaults.publisher(.enableThirdPartyDDCIntegration, options: [])
+                .filter { $0.oldValue != $0.newValue }.map { _ in () },
+            Defaults.publisher(.thirdPartyDDCProvider, options: [])
+                .filter { $0.oldValue != $0.newValue }.map { _ in () }
+        )
+        .map { [settingsEpoch] in settingsEpoch.retire() }
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in self?.refreshConnectionState() }
+        .store(in: &cancellables)
     }
 
     deinit {
         // Restore Lunar's native OSD synchronously on teardown
-        LunarManager.writeLunarDefault(hideOSD: false)
+        osdOverride.release()
         connection?.cancel()
         displayRefreshConnection?.cancel()
         displayRefreshTimeout?.cancel()
@@ -672,18 +686,35 @@ final class LunarManager: ObservableObject {
 
     // MARK: - Lunar OSD Suppression
 
-    /// Tell Lunar to hide (or show) its own native OSD by writing to its UserDefaults.
     private func setLunarHideOSD(_ hide: Bool) {
-        Self.writeLunarDefault(hideOSD: hide)
+        if hide, acceptsIntegrationWork {
+            osdOverride.acquire(domain: Self.lunarDomain)
+        } else if !hide {
+            osdOverride.release()
+        }
+    }
+}
+
+private final class LunarOSDOverride {
+    private var defaults: UserDefaults?
+    private var previous: Bool?
+
+    func acquire(domain: String) {
+        guard defaults == nil, let preferences = UserDefaults(suiteName: domain),
+              !preferences.bool(forKey: "hideOSD") else { return }
+        previous = preferences.persistentDomain(forName: domain)?["hideOSD"] as? Bool
+        defaults = preferences
+        preferences.set(true, forKey: "hideOSD")
     }
 
-    /// Synchronous, nonisolated helper so it can also be called from `deinit`.
-    nonisolated private static func writeLunarDefault(hideOSD hide: Bool) {
-        guard let defaults = UserDefaults(suiteName: lunarDomain) else {
-            NSLog("⚠️ Lunar: unable to open UserDefaults suite '\(lunarDomain)' to set hideOSD")
-            return
+    func release() {
+        guard let defaults else { return }
+        self.defaults = nil
+        // Respect a change that Lunar or the user has made in the meantime.
+        if defaults.bool(forKey: "hideOSD") {
+            if let previous { defaults.set(previous, forKey: "hideOSD") }
+            else { defaults.removeObject(forKey: "hideOSD") }
         }
-        defaults.set(hide, forKey: "hideOSD")
-        NSLog("🌙 Lunar: hideOSD set to \(hide)")
+        previous = nil
     }
 }

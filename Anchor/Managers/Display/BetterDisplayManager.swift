@@ -114,7 +114,7 @@ final class BetterDisplayManager: ObservableObject {
     // MARK: Private
 
     private var osdObserver: NSObjectProtocol?
-    private let settingsEpoch = BetterDisplaySettingsEpoch()
+    private let settingsEpoch = DDCIntegrationEpoch()
     private var osdRegistration: (id: UUID, settings: UUID)?
     private var responseObserver: NSObjectProtocol?
     private var workspaceObserver: NSObjectProtocol?
@@ -614,7 +614,7 @@ final class BetterDisplayManager: ObservableObject {
     }
 }
 
-private final class BetterDisplaySettingsEpoch: @unchecked Sendable {
+final class DDCIntegrationEpoch: @unchecked Sendable {
     private let lock = NSLock()
     private var id = UUID()
 
