@@ -47,6 +47,8 @@ final class LauncherPanelManager: ObservableObject {
             }
     }
 
+    private var airPlayScope: AirPlayPresentation?
+
     var isVisible: Bool { panel?.isVisible ?? false }
 
     func toggle() {
@@ -61,6 +63,8 @@ final class LauncherPanelManager: ObservableObject {
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
         let frame = LauncherPanel.calculateFrame(for: mode, on: screen)
 
+        let scope = AirPlayPresentation()
+        airPlayScope = scope
         let hosting = FirstMouseHostingView(
             rootView: LauncherView(
                 widgetProfileID: LauncherWidgetProfile.screenID(screen),
@@ -72,7 +76,7 @@ final class LauncherPanelManager: ObservableObject {
                     self?.hide(restoringFocus: false)
                 },
                 onDismiss: { [weak self] in self?.hide() }
-            ))
+            ).environment(\.airPlayContainingPresentation, scope))
         hosting.frame = NSRect(origin: .zero, size: frame.size)
         hosting.autoresizingMask = [.width, .height]
 
@@ -90,6 +94,8 @@ final class LauncherPanelManager: ObservableObject {
 
     func hide(restoringFocus: Bool = true) {
         guard let panel else { return }
+        airPlayScope?.retire()
+        airPlayScope = nil
         panel.onResignKey = nil
         let appToRestore = previouslyActiveApp
         self.previouslyActiveApp = nil

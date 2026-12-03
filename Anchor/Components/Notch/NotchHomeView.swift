@@ -1096,6 +1096,7 @@ private struct AirPlayPickerButton: View {
     @ObservedObject private var musicManager = MusicManager.shared
     @ObservedObject private var airPlayManager = AppleMusicAirPlayManager.shared
     @State private var isPopoverPresented = false
+    @State private var airPlayOwner: AirPlayPresentation?
     @State private var isHoveringPopover = false
     @EnvironmentObject private var vm: AnchorViewModel
 
@@ -1106,9 +1107,6 @@ private struct AirPlayPickerButton: View {
     var body: some View {
         HoverButton(icon: "airplayaudio", iconColor: .white, scale: .medium) {
             isPopoverPresented.toggle()
-            if isPopoverPresented {
-                Task { await airPlayManager.refreshDevices() }
-            }
         }
         .accessibilityLabel("AirPlay")
         .popover(isPresented: $isPopoverPresented, arrowEdge: popoverArrowEdge) {
@@ -1124,19 +1122,10 @@ private struct AirPlayPickerButton: View {
                 updatePopoverActivity()
             }
         }
-        .onAppear {
-            if isAppleMusicActive {
-                Task { await airPlayManager.refreshDevices() }
-            }
-        }
+        .airPlayPresentation($airPlayOwner, enabled: isAppleMusicActive)
         .onChange(of: isPopoverPresented) { _, presented in
             if !presented { isHoveringPopover = false }
             updatePopoverActivity()
-        }
-        .onChange(of: musicManager.bundleIdentifier) { _, newBundle in
-            if newBundle == "com.apple.Music" {
-                Task { await airPlayManager.refreshDevices() }
-            }
         }
         .onDisappear {
             vm.isMediaOutputPopoverActive = false
@@ -1281,12 +1270,62 @@ struct MediaOutputSelectorPopover: View {
     }
 }
 
+private struct AirPlayContainingPresentationKey: EnvironmentKey {
+    static let defaultValue: AirPlayPresentation? = nil
+}
+
+extension EnvironmentValues {
+    var airPlayContainingPresentation: AirPlayPresentation? {
+        get { self[AirPlayContainingPresentationKey.self] }
+        set { self[AirPlayContainingPresentationKey.self] = newValue }
+    }
+}
+
+extension View {
+    func airPlayPresentation(_ owner: Binding<AirPlayPresentation?>, enabled: Bool) -> some View {
+        modifier(AirPlayPresentationModifier(owner: owner, enabled: enabled))
+    }
+}
+
+private struct AirPlayPresentationModifier: ViewModifier {
+    @Environment(\.airPlayContainingPresentation) private var parent
+    @Binding var owner: AirPlayPresentation?
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { update(enabled: enabled) }
+            .onChange(of: enabled) { _, allowed in update(enabled: allowed) }
+            .onChange(of: parent) { _, _ in
+                update(enabled: false)
+                update(enabled: enabled)
+            }
+            .onDisappear { update(enabled: false) }
+    }
+
+    private func update(enabled: Bool) {
+        let manager = AppleMusicAirPlayManager.shared
+        if enabled && (parent?.isActive ?? true) {
+            guard owner == nil else { return }
+            let current = AirPlayPresentation(parent: parent)
+            owner = current
+            Task { await manager.refreshDevices(for: current) }
+        } else if let previous = owner {
+            manager.retire(previous)
+            owner = nil
+        }
+    }
+}
+
 struct AirPlaySelectorPopover: View {
     @ObservedObject var airPlayManager: AppleMusicAirPlayManager
+    var enabled = true
     var onHoverChanged: (Bool) -> Void
     var dismiss: () -> Void
+    @State private var airPlayOwner: AirPlayPresentation?
 
     var body: some View {
+        let owner = airPlayOwner
         Group {
         VStack(alignment: .leading, spacing: 8) {
             Text("AirPlay")
@@ -1305,7 +1344,8 @@ struct AirPlaySelectorPopover: View {
                         ForEach(airPlayManager.devices) { device in
                             VStack(spacing: 4) {
                                 Button {
-                                    Task { await airPlayManager.toggleDevice(device) }
+                                    guard let owner else { return }
+                                    Task { await airPlayManager.toggleDevice(device, for: owner) }
                                 } label: {
                                     HStack(spacing: 8) {
                                         Image(systemName: device.iconName)
@@ -1332,7 +1372,8 @@ struct AirPlaySelectorPopover: View {
                                 if device.isSelected {
                                     AirPlayVolumeSlider(
                                         airPlayManager: airPlayManager,
-                                        deviceID: device.id
+                                        deviceID: device.id,
+                                        owner: owner
                                     )
                                     .padding(.horizontal, 8)
                                 }
@@ -1354,6 +1395,7 @@ struct AirPlaySelectorPopover: View {
         }
             }
         .anchorTheme()
+        .airPlayPresentation($airPlayOwner, enabled: enabled)
     }
 }
 
@@ -1363,6 +1405,7 @@ struct AirPlaySelectorPopover: View {
 struct AirPlayVolumeSlider: View {
     @ObservedObject var airPlayManager: AppleMusicAirPlayManager
     let deviceID: String
+    let owner: AirPlayPresentation?
 
     @State private var sliderValue: Double = 0
     @State private var isSyncing = false
@@ -1376,8 +1419,8 @@ struct AirPlayVolumeSlider: View {
                 isSyncing = false
             }
             .onChange(of: sliderValue) { _, newValue in
-                guard !isSyncing else { return }
-                airPlayManager.setVolume(Int(newValue), for: deviceID)
+                guard !isSyncing, let owner else { return }
+                airPlayManager.setVolume(Int(newValue), for: deviceID, owner: owner)
             }
     }
 }

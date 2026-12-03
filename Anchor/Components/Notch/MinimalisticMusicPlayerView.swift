@@ -1153,6 +1153,7 @@ private struct MinimalisticReminderDetailsView: View {
         @ObservedObject private var airPlayManager = AppleMusicAirPlayManager.shared
         @EnvironmentObject private var vm: AnchorViewModel
         @State private var isPopoverPresented = false
+        @State private var airPlayOwner: AirPlayPresentation?
         @State private var isHoveringPopover = false
 
         private var isAppleMusicActive: Bool {
@@ -1170,9 +1171,6 @@ private struct MinimalisticReminderDetailsView: View {
                 symbolEffectStyle: .replace
             ) {
                 isPopoverPresented.toggle()
-                if isPopoverPresented {
-                    Task { await airPlayManager.refreshDevices() }
-                }
             }
             .accessibilityLabel("AirPlay")
             .popover(isPresented: $isPopoverPresented, arrowEdge: popoverArrowEdge) {
@@ -1192,16 +1190,7 @@ private struct MinimalisticReminderDetailsView: View {
                 if !presented { isHoveringPopover = false }
                 updateActivity()
             }
-            .onAppear {
-                if isAppleMusicActive {
-                    Task { await airPlayManager.refreshDevices() }
-                }
-            }
-            .onChange(of: musicManager.bundleIdentifier) { _, newBundle in
-                if newBundle == "com.apple.Music" {
-                    Task { await airPlayManager.refreshDevices() }
-                }
-            }
+            .airPlayPresentation($airPlayOwner, enabled: isAppleMusicActive)
             .onDisappear {
                 vm.isMediaOutputPopoverActive = false
             }

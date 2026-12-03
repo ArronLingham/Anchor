@@ -34,6 +34,7 @@ final class DesktopFullScreenController {
     static let shared = DesktopFullScreenController()
 
     private var window: NSWindow?
+    private var airPlayScope: AirPlayPresentation?
 
     private init() {}
 
@@ -52,7 +53,10 @@ final class DesktopFullScreenController {
         let screen =
             PlayerWindowManager.shared.currentScreen ?? NSScreen.main ?? NSScreen.screens[0]
 
-        let host = NSHostingView(rootView: DesktopFullScreenView())
+        let scope = AirPlayPresentation()
+        airPlayScope = scope
+        let host = NSHostingView(rootView: DesktopFullScreenView()
+            .environment(\.airPlayContainingPresentation, scope))
         // Content view at init, not assigned afterwards: a borderless window
         // given its content later can end up with no backing store and never
         // reach the window server while still reporting isVisible == true.
@@ -75,6 +79,8 @@ final class DesktopFullScreenController {
     func close() {
         // Ordered out rather than closed. Anchor's notes record that closing a
         // window on a path like this, instead of ordering it out, crashes.
+        airPlayScope?.retire()
+        airPlayScope = nil
         window?.orderOut(nil)
         window = nil
     }

@@ -76,12 +76,15 @@ struct AirPlayElement: View {
     let style: SurfaceStyle
     var isLive: Bool = true
     @ObservedObject private var airplay = AppleMusicAirPlayManager.shared
+    @State private var airPlayOwner: AirPlayPresentation?
 
     var body: some View {
+        let owner = airPlayOwner
         Menu {
             ForEach(airplay.devices) { device in
                 Button {
-                    Task { await airplay.toggleDevice(device) }
+                    guard let owner else { return }
+                    Task { await airplay.toggleDevice(device, for: owner) }
                 } label: {
                     Label(
                         device.name,
@@ -100,7 +103,7 @@ struct AirPlayElement: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .disabled(!isLive)
-        .task { if isLive { await airplay.refreshDevices() } }
+        .airPlayPresentation($airPlayOwner, enabled: isLive)
     }
 }
 

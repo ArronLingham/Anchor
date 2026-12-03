@@ -56,6 +56,7 @@ struct LockScreenMusicPanel: View {
     }
     @State private var isVolumeSliderVisible = false
     @State private var isAirPlayPopoverPresented = false
+    @State private var mergedAirPlayOwner: AirPlayPresentation?
     @State private var isArtworkFullscreen = false
     
     @State private var collapseWorkItem: DispatchWorkItem?
@@ -201,6 +202,7 @@ struct LockScreenMusicPanel: View {
         }
             }
         .anchorTheme()
+        .environment(\.airPlayContainingPresentation, animator.airPlayScope)
     }
     
     private var panelStyledContent: some View {
@@ -240,9 +242,6 @@ struct LockScreenMusicPanel: View {
             logPanelAppearance()
             updatePanelSize(animated: false)
             routeManager.refreshDevices()
-            if isAppleMusicActive {
-                Task { await airPlayManager.refreshDevices() }
-            }
             logGlassState(reason: "Panel appeared")
         }
         .onDisappear {
@@ -272,12 +271,8 @@ struct LockScreenMusicPanel: View {
             }
             updatePanelSize()
         }
-        .onChange(of: isVolumeSliderVisible) { _, visible in
-            if useMergedAirPlayOutput {
-                if visible && isAppleMusicActive {
-                    Task { await airPlayManager.refreshDevices() }
-                }
-            }
+        .airPlayPresentation($mergedAirPlayOwner, enabled: !isImmersive && useMergedAirPlayOutput && shouldShowVolumeSlider)
+        .onChange(of: isVolumeSliderVisible) { _, _ in
             updatePanelSize()
         }
         .onChange(of: airPlayManager.devices) { _, _ in
@@ -897,14 +892,12 @@ struct LockScreenMusicPanel: View {
         ) {
             registerInteraction()
             isAirPlayPopoverPresented.toggle()
-            if isAirPlayPopoverPresented {
-                Task { await airPlayManager.refreshDevices() }
-            }
         }
         .accessibilityLabel("AirPlay")
         .popover(isPresented: $isAirPlayPopoverPresented, arrowEdge: .bottom) {
             AirPlaySelectorPopover(
                 airPlayManager: airPlayManager,
+                enabled: !isImmersive,
                 onHoverChanged: { _ in },
                 dismiss: { isAirPlayPopoverPresented = false }
             )
@@ -987,7 +980,8 @@ struct LockScreenMusicPanel: View {
     }
 
     private var airPlaySection: some View {
-        accessorySectionContainer {
+        let owner = mergedAirPlayOwner
+        return accessorySectionContainer {
             if airPlayManager.devices.isEmpty {
                 Text("No AirPlay outputs available")
                     .font(.system(size: isExpanded ? 13 : 11, weight: .medium))
@@ -1002,7 +996,8 @@ struct LockScreenMusicPanel: View {
                             VStack(spacing: 4) {
                                 Button {
                                     registerInteraction()
-                                    Task { await airPlayManager.toggleDevice(device) }
+                                    guard let owner else { return }
+                                    Task { await airPlayManager.toggleDevice(device, for: owner) }
                                 } label: {
                                     HStack(spacing: 8) {
                                         Image(systemName: device.iconName)
@@ -1027,7 +1022,8 @@ struct LockScreenMusicPanel: View {
                                 if device.isSelected {
                                     AirPlayVolumeSlider(
                                         airPlayManager: airPlayManager,
-                                        deviceID: device.id
+                                        deviceID: device.id,
+                                        owner: owner
                                     )
                                     .padding(.horizontal, 12)
                                 }
@@ -1220,9 +1216,6 @@ struct LockScreenMusicPanel: View {
         let newState = !isVolumeSliderVisible
         if newState {
             routeManager.refreshDevices()
-            if useMergedAirPlayOutput {
-                Task { await airPlayManager.refreshDevices() }
-            }
         }
 
         withAnimation(.easeInOut(duration: 0.24)) {

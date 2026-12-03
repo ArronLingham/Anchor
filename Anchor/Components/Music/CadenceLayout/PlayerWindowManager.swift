@@ -115,8 +115,13 @@ final class PlayerWindowManager: ObservableObject {
         panel?.orderFrontRegardless()
     }
 
+    private var airPlayScope: AirPlayPresentation?
+
     private func build() {
-        let host = NSHostingView(rootView: PlayerRootView(manager: self))
+        let scope = AirPlayPresentation()
+        airPlayScope = scope
+        let host = NSHostingView(rootView: PlayerRootView(manager: self)
+            .environment(\.airPlayContainingPresentation, scope))
         host.translatesAutoresizingMaskIntoConstraints = true
         let size = NSSize(width: width, height: targetHeight(hovering: false))
         let created = PlayerPanel(contentView: host, size: size)
@@ -163,6 +168,8 @@ final class PlayerWindowManager: ObservableObject {
 
     private func tearDown() {
         guard let panel else { return }
+        airPlayScope?.retire()
+        airPlayScope = nil
         panel.saveFrame(usingName: "AnchorCadencePlayer")
         if let screenObserver {
             NotificationCenter.default.removeObserver(screenObserver)

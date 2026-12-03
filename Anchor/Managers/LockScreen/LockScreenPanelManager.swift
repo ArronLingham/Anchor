@@ -26,10 +26,24 @@ import Combine
 
 @MainActor
 final class LockScreenPanelAnimator: ObservableObject {
-    @Published var isPresented: Bool = false
+    private let ownsAirPlay: Bool
+    private static let hiddenAirPlayScope = AirPlayPresentation(active: false)
+
+    @Published var isPresented = false {
+        didSet {
+            guard oldValue != isPresented, ownsAirPlay else { return }
+            airPlayScope.retire()
+            airPlayScope = isPresented ? AirPlayPresentation() : Self.hiddenAirPlayScope
+        }
+    }
+    @Published private(set) var airPlayScope = hiddenAirPlayScope
     @Published var contentSize: CGSize = .zero
     @Published var isExpanded = false
     @Published var isImmersive = false
+
+    init(ownsAirPlay: Bool = false) {
+        self.ownsAirPlay = ownsAirPlay
+    }
 }
 
 @MainActor
@@ -48,7 +62,7 @@ class LockScreenPanelManager {
     /// relayout paths below re-apply the current size, and without this they
     /// would collapse it back to a panel on the next screen or lock change.
     private(set) var isPanelImmersive = false
-    private let panelAnimator = LockScreenPanelAnimator()
+    private let panelAnimator = LockScreenPanelAnimator(ownsAirPlay: true)
     private var presentation = LockScreenPresentationState()
     private var hideTask: Task<Void, Never>?
     private var screenChangeObserver: NSObjectProtocol?
@@ -357,9 +371,9 @@ class LockScreenPanelManager {
         guard presentation.isRequested, LockScreenManager.shared.isLocked, let window = panelWindow else { return }
         let enabled = Defaults[.enablePlaybackMonitoring] && Defaults[.enableLockScreenMediaWidget]
         guard presentation.shouldBeVisible(isLocked: true, isEnabled: enabled) else {
+            panelAnimator.isPresented = false
             window.orderOut(nil)
             if FullScreenArtworkWindowManager.shared.isShowing { FullScreenArtworkWindowManager.shared.hide() }
-            panelAnimator.isPresented = false
             panelAnimator.isExpanded = false; panelAnimator.isImmersive = false
             isPanelExpanded = false; isPanelImmersive = false; currentAdditionalHeight = 0
             publishPanelFrame(nil)
