@@ -78,7 +78,8 @@ final class DiskImageInstallerService {
 
     private func start() {
         guard mountObserver == nil else { return }
-        inspectionSession = BoundedProcessCancellation()
+        let session = BoundedProcessCancellation()
+        inspectionSession = session
         mountObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didMountNotification,
             object: nil,
@@ -87,7 +88,7 @@ final class DiskImageInstallerService {
             guard let mountURL = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else {
                 return
             }
-            self?.inspect(mountURL: mountURL)
+            self?.inspect(mountURL: mountURL, session: session)
         }
     }
 
@@ -102,9 +103,9 @@ final class DiskImageInstallerService {
         installPrompt?.dismiss(with: .alertSecondButtonReturn)
     }
 
-    private func inspect(mountURL: URL) {
-        guard mountObserver != nil else { return }
-        let session = inspectionSession
+    private func inspect(mountURL: URL, session: BoundedProcessCancellation) {
+        guard AppFeature.diskImageInstaller.isAvailable,
+              mountObserver != nil, inspectionSession === session, !session.isCancelled else { return }
         let path = mountURL.standardizedFileURL.resolvingSymlinksInPath().path
         guard processingMounts.insert(path).inserted else { return }
 

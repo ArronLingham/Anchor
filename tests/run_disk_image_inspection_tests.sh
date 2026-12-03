@@ -9,7 +9,9 @@ import sys
 source = Path('Packages/AnchorUtilities/Sources/AnchorUtilities/Services/DiskImageInstaller/DiskImageInstallerService.swift').read_text()
 methods = []
 # Compile the actual lifecycle methods against a fake candidate backend and prompt.
-for signature in ('    private func inspect(mountURL: URL)', '    private func stop()'):
+for signature in ('    private func start()',
+                  '    private func inspect(mountURL: URL, session: BoundedProcessCancellation)',
+                  '    private func stop()'):
     start = source.index(signature)
     opening = source.index('{', start)
     depth, end = 1, opening + 1
