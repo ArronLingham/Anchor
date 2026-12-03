@@ -490,19 +490,28 @@ struct ContentView: View {
     }
 
     private var notchContent: some View {
-        AnyView(NotchLayout())
+        let minimumWidth: CGFloat?
+        if !isNonNotchScreen && vm.notchState == .open {
+            minimumWidth = max(0, dynamicNotchSize.width - 2 * notchHorizontalPadding)
+        } else if alwaysShowOnExternalDisplays && isNonNotchScreen && vm.notchState == .closed {
+            minimumWidth = max(0, vm.closedNotchSize.width - 2 * notchHorizontalPadding)
+        } else {
+            minimumWidth = nil
+        }
+
+        return AnyView(NotchLayout())
             .conditionalModifier(!isNonNotchScreen) { $0.clipped() }
             .padding(.top, physicalNotchContentInset)
             .frame(
-                minWidth: alwaysShowOnExternalDisplays && isNonNotchScreen && vm.notchState == .closed ? max(0, vm.closedNotchSize.width - 2 * notchHorizontalPadding) : nil,
+                minWidth: minimumWidth,
                 minHeight: alwaysShowOnExternalDisplays && isNonNotchScreen && vm.notchState == .closed ? vm.effectiveClosedNotchHeight : nil,
                 alignment: .top
             )
             .padding(.horizontal, notchHorizontalPadding)
             .padding([.horizontal, .bottom], vm.notchState == .open ? 12 : 0)
             .overlay(alignment: .top) {
-                if !isNonNotchScreen && vm.notchState == .open && !enableMinimalisticUI && !coordinator.firstLaunch {
-                    TabSelectionView(cameraGap: physicalNotchWidth + 12)
+                if !isNonNotchScreen && vm.notchState == .open && !coordinator.firstLaunch {
+                    AnchorHeader(cameraGap: physicalNotchWidth + 12)
                         .padding(.horizontal, 12)
                         .frame(height: notchScreen?.safeAreaInsets.top ?? 0)
                         .transition(.opacity)
@@ -1039,8 +1048,10 @@ struct ContentView: View {
                       } else if !isCurrentScreenExpansionVisible && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && Defaults[.showNotHumanFace] && !vm.hideOnClosed  {
                           AnchorFaceAnimation().animation(.interactiveSpring, value: musicManager.isPlayerIdle)
                       } else if vm.notchState == .open {
-                          AnchorHeader(showsCenterGap: isNonNotchScreen, showsTabs: isNonNotchScreen)
-                              .frame(height: (Defaults[.enableMinimalisticUI] && isDynamicIslandMode) ? nil : max(24, vm.effectiveClosedNotchHeight))
+                          if isNonNotchScreen {
+                              AnchorHeader()
+                                  .frame(height: (Defaults[.enableMinimalisticUI] && isDynamicIslandMode) ? nil : max(24, vm.effectiveClosedNotchHeight))
+                          }
                        } else {
                            Color.clear.frame(
                                width: max(0, vm.closedNotchSize.width - (isNonNotchScreen ? 20 : notchHorizontalPadding * 2)),

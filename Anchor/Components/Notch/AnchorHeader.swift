@@ -26,8 +26,7 @@ extension EnvironmentValues {
 }
 
 struct AnchorHeader: View {
-    let showsCenterGap: Bool
-    let showsTabs: Bool
+    let cameraGap: CGFloat
     @Environment(\.notchPopoverArrowEdge) private var popoverArrowEdge
     @Default(.notchPinnedOpen) private var pinnedOpen
     @EnvironmentObject var vm: AnchorViewModel
@@ -47,220 +46,45 @@ struct AnchorHeader: View {
     @Default(.showMinimalisticBatteryIndicator) var showMinimalisticBatteryIndicator
     @Default(.enableMinimalisticUI) var enableMinimalisticUI
 
-    init(showsCenterGap: Bool = true, showsTabs: Bool = true) {
-        self.showsCenterGap = showsCenterGap
-        self.showsTabs = showsTabs
+    init(cameraGap: CGFloat = 0) {
+        self.cameraGap = cameraGap
     }
-    
+
     var body: some View {
-        HStack(spacing: 0) {
-            if showsTabs {
-                HStack {
-                    if !enableMinimalisticUI {
-                        let shouldShowTabs = coordinator.alwaysShowTabs || vm.notchState == .open
-                        if shouldShowTabs {
-                            TabSelectionView()
-                        }
+        Group {
+            if cameraGap > 0 {
+                GeometryReader { geometry in
+                    let gap = min(cameraGap, geometry.size.width)
+                    let sideWidth = (geometry.size.width - gap) / 2
+                    HStack(spacing: 0) {
+                        fittingRow(alignment: .trailing) { tabStrip }
+                            .frame(width: sideWidth)
+                        Color.clear.frame(width: gap)
+                            .accessibilityHidden(true)
+                        fittingRow(alignment: .leading) { controls }
+                            .frame(width: sideWidth)
                     }
+                    .frame(height: geometry.size.height)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(spacing: 0) {
+                    tabStrip
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+
+                    if vm.notchState == .open {
+                        Color.clear.frame(width: min(vm.closedNotchSize.width, 300))
+                            .accessibilityHidden(true)
+                    }
+
+                    controls
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
                 .opacity(vm.notchState == .closed ? 0 : 1)
                 .blur(radius: vm.notchState == .closed ? 20 : 0)
                 .animation(.smooth.delay(0.1), value: vm.notchState)
                 .zIndex(2)
-                .padding(8)
             }
-
-            if vm.notchState == .open && showsCenterGap {
-                let spacerWidth = min(vm.closedNotchSize.width, 300)
-                Rectangle()
-                    .fill(.clear)
-                    .frame(width: spacerWidth)
-                    .mask {
-                        NotchShape()
-                    }
-            }
-
-            HStack(spacing: 4) {
-                if vm.notchState == .open {
-                    Button { DashboardWindowController.shared.show() } label: {
-                        Image(systemName: "square.grid.2x2").frame(width: 30, height: 30)
-                    }.buttonStyle(.plain).help("Open dashboard")
-                }
-                if vm.notchState == .open && !enableMinimalisticUI {
-                    
-                    if Defaults[.enableClipboardManager]
-                        && showClipboardIcon
-                        && clipboardDisplayMode != .separateTab {
-                        Button(action: {
-                            // Switch behavior based on display mode
-                            switch clipboardDisplayMode {
-                            case .panel:
-                                ClipboardPanelManager.shared.toggleClipboardPanel()
-                            case .popover:
-                                showClipboardPopover.toggle()
-                            case .separateTab:
-                                coordinator.currentView = .notes
-                            }
-                        }) {
-                            Capsule()
-                                .fill(.black)
-                                .frame(width: 30, height: 30)
-                                .overlay {
-                                    Image(systemName: "doc.on.clipboard")
-                                        .foregroundColor(.white)
-                                        .padding()
-                                        .imageScale(.medium)
-                                }
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                        .popover(isPresented: $showClipboardPopover, arrowEdge: popoverArrowEdge) {
-                            ClipboardPopover()
-                        }
-                        .onChange(of: showClipboardPopover) { _, isActive in
-                            vm.isClipboardPopoverActive = isActive
-                            
-                            // If popover was closed, trigger a hover recheck
-                            if !isActive {
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                                    vm.shouldRecheckHover.toggle()
-                                }
-                            }
-                        }
-                        .onAppear {
-                            ClipboardToolsManager.shared.syncPasteboardWatch()
-                        }
-                    }
-                    
-                    
-                    if Defaults[.enableTimerFeature] && timerDisplayMode == .popover {
-                        Button(action: {
-                            withAnimation(.smooth) {
-                                showTimerPopover.toggle()
-                            }
-                        }) {
-                            Capsule()
-                                .fill(.black)
-                                .frame(width: 30, height: 30)
-                                .overlay {
-                                    Image(systemName: "timer")
-                                        .foregroundColor(.white)
-                                        .padding()
-                                        .imageScale(.medium)
-                                }
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                        .popover(isPresented: $showTimerPopover, arrowEdge: popoverArrowEdge) {
-                            TimerPopover()
-                        }
-                        .onChange(of: showTimerPopover) { _, isActive in
-                            vm.isTimerPopoverActive = isActive
-                            if !isActive {
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                                    vm.shouldRecheckHover.toggle()
-                                }
-                            }
-                        }
-                    }
-                    
-                    // Pin. Always present while the notch is open, because its
-                    // whole purpose is being reachable at the moment the notch
-                    // is about to close under you.
-                    Button {
-                        Defaults[.notchPinnedOpen].toggle()
-                    } label: {
-                        Capsule()
-                            .fill(.black)
-                            .frame(width: 30, height: 30)
-                            .overlay {
-                                Image(systemName: pinnedOpen ? "pin.fill" : "pin")
-                                    .foregroundColor(pinnedOpen ? .accentColor : .white)
-                                    .padding()
-                                    .imageScale(.medium)
-                                    .rotationEffect(.degrees(pinnedOpen ? 0 : 32))
-                            }
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                    .help(pinnedOpen
-                          ? "Unpin — the notch closes normally again (⌘⇧K)"
-                          : "Pin open — stops the notch closing when you click away or type (⌘⇧K)")
-
-                    if Defaults[.settingsIconInNotch] {
-                        Button(action: {
-                            SettingsWindowController.shared.showWindow(for: coordinator.currentView)
-                        }) {
-                            Capsule()
-                                .fill(.black)
-                                .frame(width: 30, height: 30)
-                                .overlay {
-                                    Image(systemName: "gear")
-                                        .foregroundColor(.white)
-                                        .padding()
-                                        .imageScale(.medium)
-                                }
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                    }
-                    
-                    if Defaults[.showSpaceIndicator] && !shouldSuppressStatusIndicators {
-                        SpaceIndicatorBadge(screenName: vm.screen)
-                            .frame(width: 30, height: 30)
-                    }
-
-                    // Screen Recording Indicator
-                    if Defaults[.enableScreenRecordingDetection] && Defaults[.showRecordingIndicator] && !shouldSuppressStatusIndicators {
-                        RecordingIndicator()
-                            .frame(width: 30, height: 30) // Same size as other header elements
-                    }
-
-                    if Defaults[.enableDoNotDisturbDetection]
-                        && Defaults[.showDoNotDisturbIndicator]
-                        && doNotDisturbManager.isDoNotDisturbActive
-                        && !shouldSuppressStatusIndicators {
-                        FocusIndicator()
-                            .frame(width: 30, height: 30)
-                            .transition(.opacity)
-                    }
-                }
-
-                if vm.notchState == .open && showBatteryIndicator {
-                    if enableMinimalisticUI {
-                        // In minimalistic notch mode, show the battery pill only when
-                        // showMinimalisticBatteryIndicator is enabled (and not DI mode).
-                        if !shouldUseDynamicIslandMode(for: vm.screen) && showMinimalisticBatteryIndicator {
-                            MinimalisticBatteryView(
-                                levelBattery: batteryModel.levelBattery,
-                                isPluggedIn: batteryModel.isPluggedIn,
-                                isCharging: batteryModel.isCharging,
-                                isInLowPowerMode: batteryModel.isInLowPowerMode,
-                                bodyWidth: 28,
-                                bodyHeight: 14,
-                                isForNotification: false,
-                                showPercentInside: showBatteryPercentInside
-                            )
-                            .padding(.trailing, 4)
-                            .transition(.opacity.combined(with: .scale(scale: 0.85)))
-                        }
-                    } else {
-                        AnchorBatteryView(
-                            batteryWidth: 30,
-                            isCharging: batteryModel.isCharging,
-                            isInLowPowerMode: batteryModel.isInLowPowerMode,
-                            isPluggedIn: batteryModel.isPluggedIn,
-                            levelBattery: batteryModel.levelBattery,
-                            maxCapacity: batteryModel.maxCapacity,
-                            timeToFullCharge: batteryModel.timeToFullCharge,
-                            isForNotification: false
-                        )
-                    }
-                }
-            }
-            .font(.system(.headline, design: .rounded))
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .opacity(vm.notchState == .closed ? 0 : 1)
-            .blur(radius: vm.notchState == .closed ? 20 : 0)
-            .animation(.smooth.delay(0.1), value: vm.notchState)
-            .zIndex(2)
         }
         .foregroundColor(.gray)
         .environmentObject(vm)
@@ -297,6 +121,219 @@ struct AnchorHeader: View {
             if mode == .tab {
                 showTimerPopover = false
                 vm.isTimerPopoverActive = false
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var tabStrip: some View {
+        if !enableMinimalisticUI && (coordinator.alwaysShowTabs || vm.notchState == .open) {
+            TabSelectionView(compact: cameraGap > 0)
+        }
+    }
+
+    private func fittingRow<Content: View>(alignment: Alignment, @ViewBuilder content: () -> Content) -> some View {
+        ViewThatFits(in: .horizontal) {
+            content().fixedSize(horizontal: true, vertical: false)
+            ScrollView(.horizontal) {
+                content()
+            }
+            .scrollIndicators(.hidden)
+        }
+        .frame(maxWidth: .infinity, alignment: alignment)
+    }
+
+    private var controls: some View {
+        HStack(spacing: 4) {
+            if vm.notchState == .open {
+                dashboardButton
+                if cameraGap > 0 {
+                    if !enableMinimalisticUI { pinButton }
+                    batteryIndicator
+                }
+            }
+            if vm.notchState == .open && !enableMinimalisticUI {
+
+                if Defaults[.enableClipboardManager]
+                    && showClipboardIcon
+                    && clipboardDisplayMode != .separateTab {
+                    Button(action: {
+                        // Switch behavior based on display mode
+                        switch clipboardDisplayMode {
+                        case .panel:
+                            ClipboardPanelManager.shared.toggleClipboardPanel()
+                        case .popover:
+                            showClipboardPopover.toggle()
+                        case .separateTab:
+                            coordinator.currentView = .notes
+                        }
+                    }) {
+                        Capsule()
+                            .fill(.black)
+                            .frame(width: 30, height: 30)
+                            .overlay {
+                                Image(systemName: "doc.on.clipboard")
+                                    .foregroundColor(.white)
+                                    .padding()
+                                    .imageScale(.medium)
+                            }
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    .popover(isPresented: $showClipboardPopover, arrowEdge: popoverArrowEdge) {
+                        ClipboardPopover()
+                    }
+                    .onChange(of: showClipboardPopover) { _, isActive in
+                        vm.isClipboardPopoverActive = isActive
+
+                        // If popover was closed, trigger a hover recheck
+                        if !isActive {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                                vm.shouldRecheckHover.toggle()
+                            }
+                        }
+                    }
+                    .onAppear {
+                        ClipboardToolsManager.shared.syncPasteboardWatch()
+                    }
+                }
+
+
+                if Defaults[.enableTimerFeature] && timerDisplayMode == .popover {
+                    Button(action: {
+                        withAnimation(.smooth) {
+                            showTimerPopover.toggle()
+                        }
+                    }) {
+                        Capsule()
+                            .fill(.black)
+                            .frame(width: 30, height: 30)
+                            .overlay {
+                                Image(systemName: "timer")
+                                    .foregroundColor(.white)
+                                    .padding()
+                                    .imageScale(.medium)
+                            }
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    .popover(isPresented: $showTimerPopover, arrowEdge: popoverArrowEdge) {
+                        TimerPopover()
+                    }
+                    .onChange(of: showTimerPopover) { _, isActive in
+                        vm.isTimerPopoverActive = isActive
+                        if !isActive {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                                vm.shouldRecheckHover.toggle()
+                            }
+                        }
+                    }
+                }
+
+                if cameraGap == 0 { pinButton }
+
+                if Defaults[.settingsIconInNotch] {
+                    Button(action: {
+                        SettingsWindowController.shared.showWindow(for: coordinator.currentView)
+                    }) {
+                        Capsule()
+                            .fill(.black)
+                            .frame(width: 30, height: 30)
+                            .overlay {
+                                Image(systemName: "gear")
+                                    .foregroundColor(.white)
+                                    .padding()
+                                    .imageScale(.medium)
+                            }
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                }
+
+                if Defaults[.showSpaceIndicator] && !shouldSuppressStatusIndicators {
+                    SpaceIndicatorBadge(screenName: vm.screen)
+                        .frame(width: 30, height: 30)
+                }
+
+                // Screen Recording Indicator
+                if Defaults[.enableScreenRecordingDetection] && Defaults[.showRecordingIndicator] && !shouldSuppressStatusIndicators {
+                    RecordingIndicator()
+                        .frame(width: 30, height: 30) // Same size as other header elements
+                }
+
+                if Defaults[.enableDoNotDisturbDetection]
+                    && Defaults[.showDoNotDisturbIndicator]
+                    && doNotDisturbManager.isDoNotDisturbActive
+                    && !shouldSuppressStatusIndicators {
+                    FocusIndicator()
+                        .frame(width: 30, height: 30)
+                        .transition(.opacity)
+                }
+            }
+
+            if cameraGap == 0 { batteryIndicator }
+        }
+        .font(.system(.headline, design: .rounded))
+    }
+
+    private var dashboardButton: some View {
+        Button { DashboardWindowController.shared.show() } label: {
+            Image(systemName: "square.grid.2x2").frame(width: 30, height: 30)
+        }.buttonStyle(.plain).help("Open dashboard")
+    }
+
+    private var pinButton: some View {
+        // Pin. Always present while the notch is open, because its
+        // whole purpose is being reachable at the moment the notch
+        // is about to close under you.
+        Button {
+            Defaults[.notchPinnedOpen].toggle()
+        } label: {
+            Capsule()
+                .fill(.black)
+                .frame(width: 30, height: 30)
+                .overlay {
+                    Image(systemName: pinnedOpen ? "pin.fill" : "pin")
+                        .foregroundColor(pinnedOpen ? .accentColor : .white)
+                        .padding()
+                        .imageScale(.medium)
+                        .rotationEffect(.degrees(pinnedOpen ? 0 : 32))
+                }
+        }
+        .buttonStyle(PlainButtonStyle())
+        .help(pinnedOpen
+              ? "Unpin — the notch closes normally again (⌘⇧K)"
+              : "Pin open — stops the notch closing when you click away or type (⌘⇧K)")
+    }
+
+    @ViewBuilder
+    private var batteryIndicator: some View {
+        if vm.notchState == .open && showBatteryIndicator {
+            if enableMinimalisticUI {
+                // In minimalistic notch mode, show the battery pill only when
+                // showMinimalisticBatteryIndicator is enabled (and not DI mode).
+                if !shouldUseDynamicIslandMode(for: vm.screen) && showMinimalisticBatteryIndicator {
+                    MinimalisticBatteryView(
+                        levelBattery: batteryModel.levelBattery,
+                        isPluggedIn: batteryModel.isPluggedIn,
+                        isCharging: batteryModel.isCharging,
+                        isInLowPowerMode: batteryModel.isInLowPowerMode,
+                        bodyWidth: 28,
+                        bodyHeight: 14,
+                        isForNotification: false,
+                        showPercentInside: showBatteryPercentInside
+                    )
+                    .padding(.trailing, 4)
+                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                }
+            } else {
+                AnchorBatteryView(
+                    batteryWidth: 30,
+                    isCharging: batteryModel.isCharging,
+                    isInLowPowerMode: batteryModel.isInLowPowerMode,
+                    isPluggedIn: batteryModel.isPluggedIn,
+                    levelBattery: batteryModel.levelBattery,
+                    maxCapacity: batteryModel.maxCapacity,
+                    timeToFullCharge: batteryModel.timeToFullCharge,
+                    isForNotification: false
+                )
             }
         }
     }
