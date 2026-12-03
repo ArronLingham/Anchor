@@ -148,18 +148,25 @@ final class FeatureRuntime: ObservableObject {
     /// dismissal, but must belong to the same enabled sessions when run.
     func deferredAction(from source: AppFeature, to target: AppFeature,
                         run: @escaping () -> Void) -> (() -> Void)? {
+        guard let exit = systemActions.capture(),
+              let isCurrent = deferredFeatureAdmission(from: source, to: target) else { return nil }
+        return { [weak self] in
+            guard self?.systemActions.accepts(exit) == true, isCurrent() else { return }
+            run()
+        }
+    }
+
+    func deferredFeatureAdmission(from source: AppFeature, to target: AppFeature) -> (() -> Bool)? {
         let owners: Set<AppFeature> = [source, target]
-        guard owners.allSatisfy(\.isAvailable), let exit = systemActions.capture() else { return nil }
+        guard owners.allSatisfy(\.isAvailable) else { return nil }
         let tickets = owners.map { feature in
             let generation = deferredActionGenerations[feature] ?? UUID()
             deferredActionGenerations[feature] = generation
             return (feature, generation)
         }
         return { [weak self] in
-            guard let self, self.systemActions.accepts(exit),
-                  tickets.allSatisfy({ $0.0.isAvailable && self.deferredActionGenerations[$0.0] == $0.1 })
-            else { return }
-            run()
+            guard let self else { return false }
+            return tickets.allSatisfy { $0.0.isAvailable && self.deferredActionGenerations[$0.0] == $0.1 }
         }
     }
 

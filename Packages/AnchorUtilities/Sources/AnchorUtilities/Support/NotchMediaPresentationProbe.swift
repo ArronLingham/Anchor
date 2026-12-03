@@ -85,6 +85,14 @@ enum NotchMediaPresentationProbe {
         let defaults = UserDefaults(suiteName: domain)!
         defaults.register(defaults: Defaults.registeredDefaults)
         defaults.set(CommandLine.arguments.contains("--glass"), forKey: DefaultsKey.notchLiquidGlassEnabled)
+        // Model the two enabled owners in this disposable probe process.
+        // The argument domain takes precedence over the saved utility suite.
+        let utilityDefaults = UtilityPreferences.standard
+        let arguments = utilityDefaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        var probeArguments = arguments
+        probeArguments[AppFeature.mediaTools.availabilityKey] = true
+        probeArguments[AppFeature.shelf.availabilityKey] = true
+        utilityDefaults.setVolatileDomain(probeArguments, forName: UserDefaults.argumentDomain)
         let geometry = NotchGeometry(screen: screen.frame, safeAreaTop: 32, cameraWidth: 180, layout: .spacious)
         let model = Model(geometry: geometry, defaults: defaults)
         let host = NotchWindowHost(content: AnyView(Content(model: model)), geometry: geometry, size: model.size,
@@ -163,6 +171,7 @@ enum NotchMediaPresentationProbe {
         }
         NotificationCenter.default.removeObserver(observer)
         host.close()
+        utilityDefaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
         defaults.removePersistentDomain(forName: domain)
         print("MEDIA MOTION \(failures.isEmpty ? "OK" : "FAILED") reduceMotion=\(reduceMotion) \(failures.joined(separator: "; "))")
         exit(failures.isEmpty ? 0 : 1)

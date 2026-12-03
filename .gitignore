@@ -95,6 +95,8 @@ __pycache__/
 !/tests/run_mouse_navigation_lifecycle_tests.sh
 !/tests/UtilityCameraPreviewLifecycleTests.swift
 !/tests/run_utility_camera_preview_lifecycle_tests.sh
+!/tests/MediaWorkspaceLifecycleTests.swift
+!/tests/run_media_workspace_lifecycle_tests.sh
 !/tests/CleanerSchedulerDisablementTests.swift
 !/tests/run_cleaner_scheduler_disablement_tests.sh
 !/tests/NativeShelfTests.swift

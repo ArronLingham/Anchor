@@ -114,6 +114,8 @@ struct MediaWorkspaceView: View {
         nonmutating set { workspace.outputWasChosenManually = newValue }
     }
     @State private var isDropTargeted = false
+    @State private var presentationID: UUID?
+    @State private var isPresentationFeatureCurrent: (() -> Bool)?
     @State private var localMessage: String?
     @State private var mediaDefaultsTask: Task<Void, Never>?
     @State private var videoImportTask: Task<Void, Never>?
@@ -186,7 +188,7 @@ struct MediaWorkspaceView: View {
         Binding {
             selectedTool
         } set: { newValue in
-            guard newValue != selectedTool else { return }
+            guard workspaceAdmission() != nil, newValue != selectedTool else { return }
             onToolChange?()
             selectedTool = newValue
         }
@@ -200,16 +202,7 @@ struct MediaWorkspaceView: View {
     var body: some View {
         layout
         .onAppear {
-            if !workspace.loadedInitialInputs {
-                workspace.loadedInitialInputs = true
-                if let initialTool {
-                    if preservesServiceState { workspace.tool = initialTool }
-                    else { selectedTool = initialTool }
-                }
-                if !initialInputs.isEmpty { setInputs(initialInputs, resetsMedia: !preservesServiceState) }
-            } else {
-                applyMediaDefaults(for: inputURL, tool: selectedTool, replacingInput: false)
-            }
+            beginPresentation()
         }
         .onChange(of: currentImageOptions) { oldOptions, newOptions in
             guard selectedTool == .imageCompressor else { return }
@@ -226,17 +219,50 @@ struct MediaWorkspaceView: View {
             outputURL = defaultOutputURL(for: inputURLs, tool: .imageCompressor)
         }
         .onDisappear {
+            presentationID = nil
+            isPresentationFeatureCurrent = nil
+            Self.closeRetiredPanel()
             mediaDefaultsTask?.cancel()
             workspace.durationLoading.cancel()
             cancelVideoImport()
         }
         .onChange(of: featureRuntime.revision) {
-            if !AppFeature.mediaTools.isAvailable {
-                mediaDefaultsTask?.cancel()
-                workspace.durationLoading.cancel()
-                cancelVideoImport()
-            }
+            Self.closeRetiredPanel()
+            guard presentationID != nil, isPresentationFeatureCurrent?() != true else { return }
+            mediaDefaultsTask?.cancel()
+            workspace.durationLoading.cancel()
+            cancelVideoImport()
+            beginPresentation()
         }
+    }
+
+    private func beginPresentation() {
+        presentationID = UUID()
+        let source: AppFeature = inNotch ? .shelf : .mediaTools
+        isPresentationFeatureCurrent = featureRuntime.deferredFeatureAdmission(from: source, to: .mediaTools)
+        guard workspaceAdmission() != nil else { return }
+        if !workspace.loadedInitialInputs {
+            workspace.loadedInitialInputs = true
+            if let initialTool {
+                if preservesServiceState { workspace.tool = initialTool }
+                else { selectedTool = initialTool }
+            }
+            if !initialInputs.isEmpty { setInputs(initialInputs, resetsMedia: !preservesServiceState) }
+        } else {
+            applyMediaDefaults(for: inputURL, tool: selectedTool, replacingInput: false)
+        }
+    }
+
+    private func workspaceAdmission() -> (() -> Bool)? {
+        let exitGate = featureRuntime.systemActions
+        guard let id = presentationID, let isFeatureCurrent = isPresentationFeatureCurrent,
+              isFeatureCurrent(), let exit = exitGate.capture() else { return nil }
+        return { self.presentationID == id && isFeatureCurrent() && exitGate.accepts(exit) }
+    }
+
+    private func buttonAdmission() -> () -> Bool {
+        let id = presentationID
+        return { self.presentationID == id && self.workspaceAdmission() != nil }
     }
 
     private var layout: some View {
@@ -482,8 +508,10 @@ struct MediaWorkspaceView: View {
     }
 
     private var actionRow: some View {
-        HStack(spacing: 8) {
+        let isCurrent = buttonAdmission()
+        return HStack(spacing: 8) {
             Button {
+                guard isCurrent() else { return }
                 run()
             } label: {
                 Label(actionTitle, systemImage: selectedTool == .textExtractor ? "text.viewfinder" : "play.fill")
@@ -493,6 +521,7 @@ struct MediaWorkspaceView: View {
 
             if selectedTool == .videoCompressor {
                 Button {
+                    guard isCurrent() else { return }
                     openVideoEditor()
                 } label: {
                     Label(screenshotText.editButton, systemImage: "crop")
@@ -506,6 +535,7 @@ struct MediaWorkspaceView: View {
 
             if isRunning {
                 Button {
+                    guard isCurrent() else { return }
                     media.cancel()
                 } label: {
                     Label(l10n.s.mediaCancel, systemImage: "xmark")
@@ -547,7 +577,8 @@ struct MediaWorkspaceView: View {
     }
 
     private func resultCard(_ result: MediaResult) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let isCurrent = buttonAdmission()
+        return VStack(alignment: .leading, spacing: 8) {
             Label(l10n.s.mediaCompleted, systemImage: "checkmark.circle.fill")
                 .font(.system(size: compact ? 10.5 : 11.5, weight: .semibold))
                 .foregroundStyle(.green)
@@ -593,6 +624,7 @@ struct MediaWorkspaceView: View {
             HStack(spacing: 8) {
                 if let outputURL = result.outputURL {
                     Button {
+                        guard isCurrent() else { return }
                         NSWorkspace.shared.activateFileViewerSelecting(result.outputURLs.isEmpty ? [outputURL] : result.outputURLs)
                     } label: {
                         Label(l10n.s.mediaOpenInFinder, systemImage: "folder")
@@ -600,6 +632,7 @@ struct MediaWorkspaceView: View {
                 }
                 if let text = result.text {
                     Button {
+                        guard isCurrent() else { return }
                         copy(text)
                     } label: {
                         Label(l10n.s.mediaCopyText, systemImage: "doc.on.doc")
@@ -607,12 +640,14 @@ struct MediaWorkspaceView: View {
                 }
                 if result.imageBatchItems.count > 1 {
                     Button {
+                        guard isCurrent() else { return }
                         copy(batchSummaryText(result))
                     } label: {
                         Label(imageText.copySummary, systemImage: "doc.on.doc")
                     }
                 }
                 Button {
+                    guard isCurrent() else { return }
                     run()
                 } label: {
                     Label(l10n.s.mediaRunAgain, systemImage: "arrow.clockwise")
@@ -1284,11 +1319,12 @@ struct MediaWorkspaceView: View {
     }
 
     private func chooseInput() {
+        guard workspaceAdmission() != nil else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = selectedTool == .imageCompressor
         panel.allowedContentTypes = inputTypes
-        Self.runPanelModal(panel) { response in
+        runPanelModal(panel) { response in
             if response == .OK {
                 setInputs(panel.urls)
             }
@@ -1296,14 +1332,14 @@ struct MediaWorkspaceView: View {
     }
 
     private func chooseOutput() {
-        guard let inputURL else { return }
+        guard workspaceAdmission() != nil, let inputURL else { return }
         if selectedTool == .imageCompressor, inputURLs.count > 1 {
             let panel = NSOpenPanel()
             panel.canChooseFiles = false
             panel.canChooseDirectories = true
             panel.allowsMultipleSelection = false
             panel.directoryURL = outputURL ?? inputURL.deletingLastPathComponent()
-            Self.runPanelModal(panel) { response in
+            runPanelModal(panel) { response in
                 if response == .OK, let url = panel.url {
                     outputURL = url
                     outputWasChosenManually = true
@@ -1316,7 +1352,7 @@ struct MediaWorkspaceView: View {
         let fallback = defaultOutputURL(for: inputURLs, tool: selectedTool)
         panel.directoryURL = (outputURL ?? fallback)?.deletingLastPathComponent()
         panel.nameFieldStringValue = (outputURL ?? fallback)?.lastPathComponent ?? ""
-        Self.runPanelModal(panel) { response in
+        runPanelModal(panel) { response in
             if response == .OK, let url = panel.url {
                 outputURL = url
                 outputWasChosenManually = true
@@ -1333,12 +1369,26 @@ struct MediaWorkspaceView: View {
     /// click, so a double-click (or clicking both pickers quickly) would queue
     /// a second identical dialog behind the first without this guard.
     /// While it is set, the island keeps its working surface open.
-    private(set) static var panelModalActive = false
+    private static var activePanel: (panel: NSSavePanel, isCurrent: () -> Bool)?
+    static var panelModalActive: Bool { activePanel != nil }
 
-    private static func runPanelModal(_ panel: NSSavePanel,
-                                      completion: @escaping (NSApplication.ModalResponse) -> Void) {
-        guard !panelModalActive else { return }
-        panelModalActive = true
+    private static func closeRetiredPanel() {
+        guard let activePanel, !activePanel.isCurrent() else { return }
+        self.activePanel = nil
+        activePanel.panel.cancel(nil)
+    }
+
+    private func runPanelModal(_ panel: NSSavePanel,
+                               completion: @escaping (NSApplication.ModalResponse) -> Void) {
+        guard !Self.panelModalActive, let isCurrent = workspaceAdmission() else { return }
+        Self.activePanel = (panel, isCurrent)
+        let finish: (NSApplication.ModalResponse) -> Bool = { response in
+            guard Self.activePanel?.panel === panel else { return false }
+            Self.activePanel = nil
+            guard isCurrent() else { return false }
+            completion(response)
+            return true
+        }
         if let island = NotchService.shared.presentationWindow, island.isVisible,
            NSApp.currentEvent?.window === island || NSApp.keyWindow === island {
             // The island floats above the modal panel level, so an
@@ -1349,10 +1399,9 @@ struct MediaWorkspaceView: View {
             // Like the sheet it replaces, it stays up while another app is active.
             panel.hidesOnDeactivate = false
             panel.begin { response in
-                panelModalActive = false
+                guard finish(response) else { return }
                 // Dismissal restores the previous key window after this callback.
-                DispatchQueue.main.async { if NotchService.shared.expanded { island.makeKey() } }
-                completion(response)
+                DispatchQueue.main.async { if isCurrent(), NotchService.shared.expanded { island.makeKey() } }
             }
             NSApp.activate(ignoringOtherApps: true)
             // Activation alone can leave the nonactivating island holding focus.
@@ -1361,14 +1410,15 @@ struct MediaWorkspaceView: View {
         }
         NSApp.activate(ignoringOtherApps: true)
         DispatchQueue.main.async {
+            Self.closeRetiredPanel()
+            guard Self.activePanel?.panel === panel else { return }
             let response = panel.runModal()
-            panelModalActive = false
-            QuickLauncherService.shared.refocusAfterModal()
-            completion(response)
+            if finish(response) { QuickLauncherService.shared.refocusAfterModal() }
         }
     }
 
     private func acceptDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard let isCurrent = workspaceAdmission() else { return false }
         let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
         guard !fileProviders.isEmpty else {
             return false
@@ -1395,7 +1445,8 @@ struct MediaWorkspaceView: View {
                 group.leave()
             }
         }
-        group.notify(queue: .main) {
+        group.notify(queue: .main) { [self] in
+            guard isCurrent() else { return }
             let urls = MediaSupport.urlsInProviderOrder(indexedURLs)
             let accepted = urls.filter { url in
                 let contentType = try? url.resourceValues(forKeys: [.contentTypeKey]).contentType
@@ -1411,6 +1462,7 @@ struct MediaWorkspaceView: View {
     }
 
     private func setInputs(_ urls: [URL], resetsMedia: Bool = true) {
+        guard workspaceAdmission() != nil else { return }
         cancelVideoImport()
         inputURLs = selectedTool == .imageCompressor ? urls : Array(urls.prefix(1))
         inputImageSize = selectedTool == .imageCompressor
@@ -1424,6 +1476,7 @@ struct MediaWorkspaceView: View {
     }
 
     private func clearInput() {
+        guard workspaceAdmission() != nil else { return }
         mediaDefaultsTask?.cancel()
         workspace.durationLoading.reset()
         cancelVideoImport()
@@ -1436,6 +1489,7 @@ struct MediaWorkspaceView: View {
     }
 
     private func applyMediaDefaults(for url: URL?, tool: MediaTool, replacingInput: Bool = true) {
+        guard let isCurrent = workspaceAdmission() else { return }
         mediaDefaultsTask?.cancel()
         workspace.durationLoading.cancel()
         if replacingInput {
@@ -1445,14 +1499,14 @@ struct MediaWorkspaceView: View {
             if tool == .videoCompressor { videoStart = 0; videoEnd = 0 }
             else if tool == .gifMaker { gifStart = 0; gifEnd = 0 }
         }
-        guard AppFeature.mediaTools.isAvailable,
-              let request = workspace.durationLoading.start(url: url, tool: tool) else { return }
+        guard let request = workspace.durationLoading.start(url: url, tool: tool) else { return }
         mediaDefaultsTask = Task {
+            guard isCurrent(), !Task.isCancelled else { return }
             let duration = await Self.mediaDuration(for: request.url)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard inputURL == request.url, selectedTool == request.tool,
-                      AppFeature.mediaTools.isAvailable,
+                      isCurrent(),
                       let duration = workspace.durationLoading.finish(request, duration: duration) else { return }
                 switch tool {
                 case .videoCompressor:
@@ -1476,7 +1530,7 @@ struct MediaWorkspaceView: View {
 
     @MainActor
     private func openVideoEditor() {
-        guard AppFeature.mediaTools.isAvailable, let url = inputURL,
+        guard let isCurrent = workspaceAdmission(), let url = inputURL,
               !isImportingVideo else { return }
         cancelVideoImport()
         videoImportGeneration &+= 1
@@ -1484,14 +1538,19 @@ struct MediaWorkspaceView: View {
         isImportingVideo = true
         localMessage = nil
         videoImportTask = Task { @MainActor in
+            defer {
+                if videoImportGeneration == generation {
+                    isImportingVideo = false
+                    videoImportTask = nil
+                }
+            }
+            guard isCurrent(), !Task.isCancelled else { return }
             let asset = AVURLAsset(url: url)
             let hasVideo = ((try? await asset.loadTracks(withMediaType: .video)) ?? []).isEmpty == false
             guard !Task.isCancelled, videoImportGeneration == generation,
                   inputURL == url, selectedTool == .videoCompressor,
-                  AppFeature.mediaTools.isAvailable else { return }
+                  isCurrent() else { return }
             guard hasVideo else {
-                isImportingVideo = false
-                videoImportTask = nil
                 localMessage = l10n.s.mediaErrorNoVideo
                 return
             }
@@ -1500,12 +1559,10 @@ struct MediaWorkspaceView: View {
             }.value
             guard !Task.isCancelled, videoImportGeneration == generation,
                   inputURL == url, selectedTool == .videoCompressor,
-                  AppFeature.mediaTools.isAvailable else {
+                  isCurrent() else {
                 if let take { RecorderTakeStore.shared.delete(take) }
                 return
             }
-            isImportingVideo = false
-            videoImportTask = nil
             guard let take else {
                 localMessage = l10n.s.mediaErrorUnsupported
                 return
@@ -1525,6 +1582,7 @@ struct MediaWorkspaceView: View {
     }
 
     private func run() {
+        guard workspaceAdmission() != nil else { return }
         guard let inputURL, !inputURLs.isEmpty else {
             localMessage = l10n.s.mediaErrorNoFile
             return
@@ -1646,11 +1704,12 @@ struct MediaWorkspaceView: View {
     }
 
     private func chooseWatermarkLogo() {
+        guard workspaceAdmission() != nil else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.image]
-        Self.runPanelModal(panel) { response in
+        runPanelModal(panel) { response in
             if response == .OK, let url = panel.url {
                 imageWatermarkLogoPath = url.path
             }
@@ -1718,6 +1777,7 @@ struct MediaWorkspaceView: View {
     }
 
     private func copy(_ text: String) {
+        guard workspaceAdmission() != nil else { return }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.declareAnchorSource()
