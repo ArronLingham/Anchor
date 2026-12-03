@@ -97,6 +97,7 @@ __pycache__/
 !/tests/run_utility_camera_preview_lifecycle_tests.sh
 !/tests/MediaWorkspaceLifecycleTests.swift
 !/tests/run_media_workspace_lifecycle_tests.sh
+!/tests/run_focus_detection_lifecycle_tests.sh
 !/tests/CleanerSchedulerDisablementTests.swift
 !/tests/run_cleaner_scheduler_disablement_tests.sh
 !/tests/NativeShelfTests.swift

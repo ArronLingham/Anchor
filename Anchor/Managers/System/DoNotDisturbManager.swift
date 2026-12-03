@@ -19,6 +19,7 @@
 
 import AppKit
 import Combine
+import Darwin
 import Defaults
 import Foundation
 import SwiftUI
@@ -43,12 +44,12 @@ final class DoNotDisturbManager: ObservableObject {
     private let metadataExtractionQueue = DispatchQueue(label: "com.dynamicisland.focus.metadata", qos: .userInitiated)
     private let pollingQueue = DispatchQueue(label: "com.dynamicisland.focus.polling", qos: .utility)
     private let focusLogStream = FocusLogStream()
+    private let monitoringSession = FocusMonitoringSession()
     private let assertionsURL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/DoNotDisturb/DB/Assertions.json")
-    private var pollingSource: DispatchSourceTimer?
     /// FSEvents watch on the Focus assertions directory. Replaces the timer.
     private var assertionsStream: FSEventStreamRef?
-    private var lastAssertionsModificationDate: Date?
+    private var lastAssertionsRead: (ticket: UUID, modificationDate: Date)?
     private var modeCancellable: AnyCancellable?
     /// Periodic task that verifies focus is still active when `isDoNotDisturbActive` is true.
     /// Catches cases where the disabled notification fails to fire.
@@ -58,7 +59,6 @@ final class DoNotDisturbManager: ObservableObject {
 
     /// Timestamp of the last notification-driven state change.
     /// Used to suppress assertions polling from overriding a fresh notification for a short window.
-    private var lastNotificationTimestamp: Date = .distantPast
     private static let notificationCooldown: TimeInterval = 4.0
 
     /// Delayed task that clears retained metadata after the OFF animation completes.
@@ -68,8 +68,8 @@ final class DoNotDisturbManager: ObservableObject {
     private var toastDismissTask: Task<Void, Never>?
 
     private init() {
-        focusLogStream.onMetadataUpdate = { [weak self] identifier, name in
-            self?.handleLogMetadataUpdate(identifier: identifier, name: name)
+        focusLogStream.onMetadataUpdate = { [weak self] identifier, name, ticket in
+            self?.handleLogMetadataUpdate(identifier: identifier, name: name, ticket: ticket)
         }
 
         modeCancellable = Defaults.publisher(.focusMonitoringMode, options: [])
@@ -113,6 +113,7 @@ final class DoNotDisturbManager: ObservableObject {
 
     func stopMonitoring() {
         guard isMonitoring else { return }
+        monitoringSession.replace(active: false)
 
         notificationCenter.removeObserver(self, name: .focusModeEnabled, object: nil)
         notificationCenter.removeObserver(self, name: .focusModeDisabled, object: nil)
@@ -126,35 +127,41 @@ final class DoNotDisturbManager: ObservableObject {
         cancelFocusToastDismiss()
         isMonitoring = false
 
-        DispatchQueue.main.async {
+        let clearState = { [weak self] in
+            guard let self, self.monitoringSession.ticket == nil else { return }
             self.isDoNotDisturbActive = false
             self.currentFocusModeIdentifier = ""
             self.currentFocusModeName = ""
         }
+        if Thread.isMainThread { clearState() }
+        else { DispatchQueue.main.async(execute: clearState) }
     }
 
     @objc private func handleFocusEnabled(_ notification: Notification) {
-        lastNotificationTimestamp = Date()
         apply(notification: notification, isActive: true)
     }
 
     @objc private func handleFocusDisabled(_ notification: Notification) {
-        lastNotificationTimestamp = Date()
         apply(notification: notification, isActive: false)
     }
 
     private func apply(notification: Notification, isActive: Bool) {
+        guard let ticket = monitoringSession.recordNotification() else { return }
         metadataExtractionQueue.async { [weak self] in
-            guard let self = self else { return }
+            guard let self, self.acceptsMonitoring(ticket) else { return }
 
-            let metadata = self.extractMetadata(from: notification)
-            self.publishMetadata(identifier: metadata.identifier, name: metadata.name, isActive: isActive, source: notification.name.rawValue)
+            let metadata = self.extractMetadata(from: notification, ticket: ticket)
+            self.publishMetadata(identifier: metadata.identifier, name: metadata.name, isActive: isActive, source: notification.name.rawValue, ticket: ticket)
         }
     }
 
-    private func publishMetadata(identifier: String?, name: String?, isActive: Bool?, source: String) {
+    private func acceptsMonitoring(_ ticket: UUID) -> Bool {
+        monitoringSession.ticket == ticket && Defaults[.enableDoNotDisturbDetection]
+    }
+
+    private func publishMetadata(identifier: String?, name: String?, isActive: Bool?, source: String, ticket: UUID) {
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
+            guard let self, self.acceptsMonitoring(ticket) else { return }
 
             let trimmedIdentifier = identifier?.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -288,7 +295,7 @@ final class DoNotDisturbManager: ObservableObject {
         stateVerificationTask?.cancel()
         stateVerificationTask = nil
 
-        guard focusActive else { return }
+        guard focusActive, let ticket = monitoringSession.ticket else { return }
 
         stateVerificationTask = Task { @MainActor [weak self] in
             // Wait a bit before starting verification to let notifications settle.
@@ -296,10 +303,11 @@ final class DoNotDisturbManager: ObservableObject {
 
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(3))
-                guard let self, self.isDoNotDisturbActive else { break }
+                guard !Task.isCancelled, let self, self.acceptsMonitoring(ticket), self.isDoNotDisturbActive else { break }
 
                 // Check the assertions file directly (if FDA is available).
-                let focusStillActive = await self.verifyFocusActiveFromAssertions()
+                let focusStillActive = await self.verifyFocusActiveFromAssertions(ticket: ticket)
+                guard !Task.isCancelled, self.acceptsMonitoring(ticket) else { break }
                 if !focusStillActive {
                     withAnimation(.smooth(duration: 0.25)) {
                         self.isDoNotDisturbActive = false
@@ -316,8 +324,9 @@ final class DoNotDisturbManager: ObservableObject {
     /// Read the assertions file directly to verify whether focus is truly active.
     /// Returns `true` if the file confirms active assertions, or if the check
     /// cannot be performed (e.g. no FDA) — erring on the side of not falsely resetting.
-    private nonisolated func verifyFocusActiveFromAssertions() async -> Bool {
-        guard FullDiskAccessAuthorization.hasPermission() else {
+    private nonisolated func verifyFocusActiveFromAssertions(ticket: UUID) async -> Bool {
+        guard !Task.isCancelled, acceptsMonitoring(ticket),
+              FullDiskAccessAuthorization.hasPermission() else {
             // Can't verify without FDA — conservatively assume still active.
             return true
         }
@@ -325,6 +334,7 @@ final class DoNotDisturbManager: ObservableObject {
         let url = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/DoNotDisturb/DB/Assertions.json")
 
+        guard !Task.isCancelled, acceptsMonitoring(ticket) else { return true }
         guard let data = try? Data(contentsOf: url),
               !data.isEmpty,
               let root = (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any],
@@ -342,7 +352,7 @@ final class DoNotDisturbManager: ObservableObject {
         metadataClearTask?.cancel()
         metadataClearTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2))
-            guard let self, !self.isDoNotDisturbActive else { return }
+            guard !Task.isCancelled, let self, !self.isDoNotDisturbActive else { return }
             self.currentFocusModeIdentifier = ""
             self.currentFocusModeName = ""
         }
@@ -374,9 +384,9 @@ final class DoNotDisturbManager: ObservableObject {
         isFocusToastDismissing = false
     }
 
-    private func handleLogMetadataUpdate(identifier: String?, name: String?) {
+    private func handleLogMetadataUpdate(identifier: String?, name: String?, ticket: UUID) {
         metadataExtractionQueue.async { [weak self] in
-            guard let self = self else { return }
+            guard let self, self.acceptsMonitoring(ticket) else { return }
             let trimmedIdentifier = identifier?.trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -385,11 +395,11 @@ final class DoNotDisturbManager: ObservableObject {
 
             guard hasIdentifier || hasName else { return }
 
-            self.publishMetadata(identifier: trimmedIdentifier, name: trimmedName, isActive: nil, source: "log-stream")
+            self.publishMetadata(identifier: trimmedIdentifier, name: trimmedName, isActive: nil, source: "log-stream", ticket: ticket)
         }
     }
 
-    private func extractMetadata(from notification: Notification) -> (name: String?, identifier: String?) {
+    private func extractMetadata(from notification: Notification, ticket: UUID) -> (name: String?, identifier: String?) {
         var identifier: String?
         var name: String?
 
@@ -503,7 +513,7 @@ final class DoNotDisturbManager: ObservableObject {
         }
 
         if identifier == nil || name == nil {
-            if let logMetadata = focusLogStream.latestMetadata() {
+            if let logMetadata = focusLogStream.latestMetadata(ticket: ticket) {
                 if identifier == nil {
                     identifier = logMetadata.identifier
                 }
@@ -526,15 +536,17 @@ private extension Notification.Name {
 
 private extension DoNotDisturbManager {
     func applyMonitoringModeChange(_ mode: FocusMonitoringMode) {
-        guard isMonitoring else { return }
-
+        guard isMonitoring, let ticket = monitoringSession.replace(active: true) else { return }
+        updateStateVerification(focusActive: isDoNotDisturbActive)
         if mode == .useDevTools {
             stopAssertionsPolling()
-            focusLogStream.start()
-            checkInitialFocusStateViaLog()
+            focusLogStream.start(ticket: ticket) { [weak self] in
+                self?.acceptsMonitoring(ticket) == true
+            }
+            checkInitialFocusStateViaLog(ticket: ticket)
         } else {
             focusLogStream.stop()
-            startAssertionsPolling()
+            startAssertionsPolling(ticket: ticket)
         }
     }
 
@@ -543,28 +555,21 @@ private extension DoNotDisturbManager {
     /// recent duetexpertd debug logs to find the most recent `semanticModeIdentifier` event and
     /// seeds the initial focus state from it. Tries progressively larger windows so the common
     /// case (focus toggled recently) resolves in ~1-2s without scanning a full day of logs.
-    private func checkInitialFocusStateViaLog() {
+    private func checkInitialFocusStateViaLog(ticket: UUID) {
         metadataExtractionQueue.async { [weak self] in
             guard let self else { return }
 
             for window in ["5m", "1h", "24h"] {
-                let task = Process()
-                task.executableURL = URL(fileURLWithPath: "/usr/bin/log")
-                task.arguments = [
-                    "show",
-                    "--last", window,
-                    "--debug",
-                    "--style", "compact",
-                    "--predicate", "process == \"duetexpertd\" AND eventMessage CONTAINS \"semanticModeIdentifier\""
-                ]
-                let pipe = Pipe()
-                task.standardOutput = pipe
-                task.standardError = Pipe()
-
-                guard (try? task.run()) != nil else { return }
-                task.waitUntilExit()
-
-                let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                guard self.acceptsMonitoring(ticket),
+                      let data = self.monitoringSession.readHistory(ticket: ticket, arguments: [
+                        "show",
+                        "--last", window,
+                        "--debug",
+                        "--style", "compact",
+                        "--predicate", "process == \"duetexpertd\" AND eventMessage CONTAINS \"semanticModeIdentifier\""
+                      ]),
+                      self.acceptsMonitoring(ticket) else { return }
+                let output = String(data: data, encoding: .utf8) ?? ""
                 let lines = output.components(separatedBy: "\n").filter {
                     $0.contains("semanticModeIdentifier") && !$0.hasPrefix("Filtering")
                 }
@@ -578,7 +583,7 @@ private extension DoNotDisturbManager {
                 let name = FocusMetadataDecoder.extractName(from: lastLine)
                 guard identifier != nil || name != nil else { return }
 
-                self.publishMetadata(identifier: identifier, name: name, isActive: true, source: "log-initial")
+                self.publishMetadata(identifier: identifier, name: name, isActive: true, source: "log-initial", ticket: ticket)
                 return
             }
         }
@@ -599,17 +604,23 @@ private extension DoNotDisturbManager {
     /// Latency is 0.5 s. `ClaudeTranscriptWatcher` can afford 10 s because a
     /// usage reset is hours away; a Focus change is on screen, so this
     /// coalesces bursts without being perceptible.
-    func startAssertionsPolling() {
+    func startAssertionsPolling(ticket: UUID) {
         stopAssertionsPolling()
-        lastAssertionsModificationDate = nil
 
         let directory = assertionsURL.deletingLastPathComponent().path
 
+        let watch = FocusAssertionsWatch(manager: self, ticket: ticket)
         var context = FSEventStreamContext(
             version: 0,
-            info: Unmanaged.passUnretained(self).toOpaque(),
-            retain: nil,
-            release: nil,
+            info: Unmanaged.passUnretained(watch).toOpaque(),
+            retain: { info in
+                guard let info else { return nil }
+                _ = Unmanaged<FocusAssertionsWatch>.fromOpaque(info).retain()
+                return info
+            },
+            release: { info in
+                if let info { Unmanaged<FocusAssertionsWatch>.fromOpaque(info).release() }
+            },
             copyDescription: nil
         )
 
@@ -623,12 +634,11 @@ private extension DoNotDisturbManager {
             kCFAllocatorDefault,
             { _, info, _, _, _, _ in
                 guard let info else { return }
-                let manager = Unmanaged<DoNotDisturbManager>
-                    .fromOpaque(info).takeUnretainedValue()
+                let watch = Unmanaged<FocusAssertionsWatch>.fromOpaque(info).takeUnretainedValue()
                 // Still gated: a change that lands while the display is asleep
                 // is read when something asks, not on the callback.
                 guard !SystemActivityGate.shared.shouldSuspendBackgroundWork else { return }
-                manager.pollAssertionsState()
+                watch.manager?.pollAssertionsState(ticket: watch.ticket)
             },
             &context,
             [directory] as CFArray,
@@ -652,7 +662,7 @@ private extension DoNotDisturbManager {
         assertionsStream = stream
 
         // One read at startup, since FSEvents only reports what happens next.
-        pollingQueue.async { [weak self] in self?.pollAssertionsState() }
+        pollingQueue.async { [weak self] in self?.pollAssertionsState(ticket: ticket) }
     }
 
     func stopAssertionsPolling() {
@@ -662,31 +672,24 @@ private extension DoNotDisturbManager {
             FSEventStreamRelease(stream)
         }
         assertionsStream = nil
-        pollingSource?.cancel()
-        pollingSource = nil
-        lastAssertionsModificationDate = nil
     }
 
-    func pollAssertionsState() {
-        guard FullDiskAccessAuthorization.hasPermission() else { return }
+    func pollAssertionsState(ticket: UUID) {
+        guard acceptsMonitoring(ticket), FullDiskAccessAuthorization.hasPermission() else { return }
 
         // Skip if a notification just arrived — let the notification take precedence
         // to avoid a race where the file hasn't been flushed yet.
-        if Date().timeIntervalSince(lastNotificationTimestamp) < DoNotDisturbManager.notificationCooldown {
+        if Date().timeIntervalSince(monitoringSession.lastNotification) < DoNotDisturbManager.notificationCooldown {
             return
         }
 
-        if let attributes = try? FileManager.default.attributesOfItem(atPath: assertionsURL.path),
-           let modifiedAt = attributes[.modificationDate] as? Date,
-              let lastObservedModificationDate = lastAssertionsModificationDate,
-           modifiedAt <= lastObservedModificationDate {
-            return
-        }
-
-        // Update last-observed modification date before reading content.
         if let attributes = try? FileManager.default.attributesOfItem(atPath: assertionsURL.path),
            let modifiedAt = attributes[.modificationDate] as? Date {
-            lastAssertionsModificationDate = modifiedAt
+            if let previousRead = lastAssertionsRead, previousRead.ticket == ticket,
+               modifiedAt <= previousRead.modificationDate {
+                return
+            }
+            lastAssertionsRead = (ticket, modifiedAt)
         }
 
         // Default to OFF — if the file can't be read or parsed, treat as no active focus.
@@ -694,6 +697,7 @@ private extension DoNotDisturbManager {
         var identifier: String?
         var name: String?
 
+        guard acceptsMonitoring(ticket) else { return }
         if let data = try? Data(contentsOf: assertionsURL),
            !data.isEmpty,
            let root = (try? JSONSerialization.jsonObject(with: data, options: [])) as? [String: Any],
@@ -730,7 +734,7 @@ private extension DoNotDisturbManager {
             }
         }
 
-        publishMetadata(identifier: identifier, name: name, isActive: isActive, source: "assertions-poll")
+        publishMetadata(identifier: identifier, name: name, isActive: isActive, source: "assertions-poll", ticket: ticket)
     }
 }
 
@@ -1177,6 +1181,120 @@ private extension DoNotDisturbManager {
 
 }
 
+private final class FocusAssertionsWatch {
+    weak var manager: DoNotDisturbManager?
+    let ticket: UUID
+
+    init(manager: DoNotDisturbManager, ticket: UUID) {
+        self.manager = manager
+        self.ticket = ticket
+    }
+}
+
+private final class FocusMonitoringSession: @unchecked Sendable {
+    private let lock = NSLock()
+    private var currentTicket: UUID?
+    private var historyProcess: Process?
+    private var lastNotificationAt: Date = .distantPast
+
+    var ticket: UUID? { lock.withLock { currentTicket } }
+    var lastNotification: Date { lock.withLock { lastNotificationAt } }
+
+    func recordNotification() -> UUID? {
+        lock.withLock {
+            guard let currentTicket else { return nil }
+            lastNotificationAt = Date()
+            return currentTicket
+        }
+    }
+
+    @discardableResult
+    func replace(active: Bool) -> UUID? {
+        lock.withLock {
+            if let historyProcess { stop(historyProcess) }
+            historyProcess = nil
+            currentTicket = active ? UUID() : nil
+            return currentTicket
+        }
+    }
+
+    func readHistory(
+        ticket: UUID,
+        arguments: [String],
+        executable: URL = URL(fileURLWithPath: "/usr/bin/log"),
+        timeout: DispatchTimeInterval = .seconds(12)
+    ) -> Data? {
+        let process = Process()
+        process.executableURL = executable
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+
+        let finished = DispatchGroup()
+        finished.enter()
+        process.terminationHandler = { _ in finished.leave() }
+
+        let launched = lock.withLock {
+            guard currentTicket == ticket, historyProcess == nil else { return false }
+            do {
+                try process.run()
+                historyProcess = process
+                return true
+            } catch {
+                return false
+            }
+        }
+        guard launched else { return nil }
+
+        let output = FocusHistoryOutput()
+        finished.enter()
+        DispatchQueue.global(qos: .utility).async {
+            output.drain(pipe.fileHandleForReading)
+            finished.leave()
+        }
+
+        let completed = finished.wait(timeout: .now() + timeout) == .success
+        let stillCurrent = lock.withLock {
+            guard historyProcess === process else { return false }
+            if !completed { stop(process) }
+            historyProcess = nil
+            return currentTicket == ticket
+        }
+        guard completed, stillCurrent, process.terminationStatus == 0 else { return nil }
+        return output.snapshot
+    }
+
+    private func stop(_ process: Process) {
+        guard process.isRunning else { return }
+        process.terminate()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .milliseconds(500)) {
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+        }
+    }
+}
+
+private final class FocusHistoryOutput: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+
+    var snapshot: Data { lock.withLock { data } }
+
+    func drain(_ handle: FileHandle) {
+        defer { try? handle.close() }
+        // Only the latest matching line is useful. Drain the pipe while the
+        // child runs and bound retained output even for the longest scan.
+        var output = Data()
+        while let chunk = try? handle.read(upToCount: 16_384), !chunk.isEmpty {
+            output.append(chunk)
+            if output.count > 262_144 {
+                output.removeFirst(output.count - 262_144)
+            }
+        }
+        lock.withLock { data = output }
+    }
+}
+
 private final class FocusLogStream {
     private let queue = DispatchQueue(label: "com.dynamicisland.focus.logstream", qos: .utility)
     private var process: Process?
@@ -1186,15 +1304,17 @@ private final class FocusLogStream {
     private var didTerminate = false
 
     private let metadataLock = NSLock()
+    private var metadataTicket: UUID?
     private var lastIdentifier: String?
     private var lastName: String?
 
-    var onMetadataUpdate: ((String?, String?) -> Void)?
+    private var ticket: UUID?
+    var onMetadataUpdate: ((String?, String?, UUID) -> Void)?
 
-    func start() {
+    func start(ticket: UUID, isCurrent: @escaping () -> Bool) {
         queue.async { [weak self] in
-            guard let self = self else { return }
-            guard !self.isRunning else { return }
+            guard let self, isCurrent() else { return }
+            if self.process != nil { self.handleTermination(terminateProcess: true) }
 
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/log")
@@ -1219,25 +1339,29 @@ private final class FocusLogStream {
 
                 if data.isEmpty {
                     self.queue.async { [weak self] in
-                        self?.handleTermination()
+                        guard let self, self.ticket == ticket else { return }
+                        self.handleTermination()
                     }
                     return
                 }
 
                 self.queue.async { [weak self] in
-                    self?.handleIncomingData(data)
+                    guard let self, self.ticket == ticket else { return }
+                    self.handleIncomingData(data)
                 }
             }
 
             process.terminationHandler = { [weak self] _ in
                 self?.queue.async {
-                    self?.handleTermination()
+                    guard let self, self.ticket == ticket else { return }
+                    self.handleTermination()
                 }
             }
 
             do {
                 try process.run()
                 self.process = process
+                self.ticket = ticket
                 self.pipe = pipe
                 self.isRunning = true
                 self.didTerminate = false
@@ -1259,8 +1383,12 @@ private final class FocusLogStream {
         }
     }
 
-    func latestMetadata() -> (identifier: String?, name: String?)? {
+    func latestMetadata(ticket: UUID) -> (identifier: String?, name: String?)? {
         metadataLock.lock()
+        guard metadataTicket == ticket else {
+            metadataLock.unlock()
+            return nil
+        }
         let identifier = lastIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = lastName?.trimmingCharacters(in: .whitespacesAndNewlines)
         metadataLock.unlock()
@@ -1350,6 +1478,7 @@ private final class FocusLogStream {
         var nameToSend: String?
 
         metadataLock.lock()
+        metadataTicket = ticket
         if let identifier = updatedIdentifier, !identifier.isEmpty {
             lastIdentifier = identifier
         }
@@ -1367,6 +1496,7 @@ private final class FocusLogStream {
 
     private func clearMetadata() {
         metadataLock.lock()
+        metadataTicket = nil
         lastIdentifier = nil
         lastName = nil
         metadataLock.unlock()
@@ -1388,12 +1518,13 @@ private final class FocusLogStream {
         buffer.removeAll(keepingCapacity: false)
         isRunning = false
         clearMetadata()
+        ticket = nil
         debugPrint("[FocusLogStream] Stopped unified log tail for duetexpertd/donotdisturbd Focus metadata")
     }
 
     private func notifyMetadataUpdate(identifier: String?, name: String?) {
-        guard let handler = onMetadataUpdate else { return }
-        handler(identifier, name)
+        guard let handler = onMetadataUpdate, let ticket else { return }
+        handler(identifier, name, ticket)
     }
 }
 
