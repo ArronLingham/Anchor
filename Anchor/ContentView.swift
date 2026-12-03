@@ -38,6 +38,7 @@ import UIKit
 @MainActor
 struct ContentView: View {
     @EnvironmentObject var vm: AnchorViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @ObservedObject var coordinator = AnchorViewCoordinator.shared
     @ObservedObject var musicManager = MusicManager.shared
@@ -77,6 +78,7 @@ struct ContentView: View {
     @Default(.enableScreenRecordingDetection) var enableScreenRecordingDetection
     @Default(.enableCapsLockIndicator) var enableCapsLockIndicator
     @Default(.showStandardMediaControls) var showStandardMediaControls
+    @Default(.showSongMetadataInClosedNotch) private var showClosedSongDetails
     @Default(.externalDisplayStyle) var externalDisplayStyle
     @Default(.hideNonNotchUntilHover) var hideNonNotchUntilHover
     @Default(.alwaysShowOnExternalDisplays) var alwaysShowOnExternalDisplays
@@ -109,7 +111,7 @@ struct ContentView: View {
             && AirPodsListeningMode.fromHUDSymbol(coordinator.sneakPeek.icon) != nil
         let inlineSneakPeekActive = vm.notchState == .closed
             && (
-                coordinator.expandingView.show
+                isNonNotchScreen && coordinator.expandingView.show
                     && (coordinator.expandingView.type == .music || coordinator.expandingView.type == .timer)
                     && Defaults[.sneakPeekStyles] == .inline
                 || airPodsListeningModeSneakActive
@@ -309,6 +311,30 @@ struct ContentView: View {
             && !isMusicHUDDeferredAfterUnlock
     }
 
+    private var hasActiveMusicSnapshot: Bool {
+        musicManager.isPlaying || (!musicManager.isPlayerIdle
+            && (!musicManager.songTitle.isEmpty || !musicManager.artistName.isEmpty))
+    }
+
+    private var showsPhysicalMusicActivity: Bool {
+        guard !isNonNotchScreen, !coordinator.firstLaunch,
+              closedMusicPairingEligible(hasActiveMusicSnapshot: hasActiveMusicSnapshot),
+              !eyeBreakManager.isResting, systemAlertManager.visibleAlert == nil,
+              !(dictationManager.state.isActive && showDictationLiveActivity),
+              !(capsLockManager.isCapsLockActive && enableCapsLockIndicator) else { return false }
+
+        if isSneakPeekVisibleOnCurrentScreen {
+            switch coordinator.sneakPeek.type {
+            case .music, .timer, .reminder, .claudeUsage: break
+            default: return false
+            }
+        }
+        switch currentScreenExpansionType {
+        case nil, .music, .timer, .reminder: return true
+        default: return false
+        }
+    }
+
     private var closedLiveActivitySwapTransition: AnyTransition {
         .asymmetric(
             insertion: .opacity
@@ -387,7 +413,8 @@ struct ContentView: View {
     private var blocksHoverOpen: Bool {
         guard isSneakPeekVisibleOnCurrentScreen else { return false }
         switch coordinator.sneakPeek.type {
-        case .volume, .brightness, .backlight, .music: return true
+        case .volume, .brightness, .backlight: return true
+        case .music: return !showsPhysicalMusicActivity
         default: return false
         }
     }
@@ -559,9 +586,13 @@ struct ContentView: View {
             minimumWidth = nil
         }
 
-        return AnyView(NotchLayout())
-            .conditionalModifier(!isNonNotchScreen) { $0.clipped() }
-            .padding(.top, physicalNotchContentInset)
+        let content = showsPhysicalMusicActivity
+            ? AnyView(physicalMusicActivity)
+            : AnyView(NotchLayout()
+                .conditionalModifier(!isNonNotchScreen) { $0.clipped() }
+                .padding(.top, physicalNotchContentInset))
+
+        return content
             .frame(
                 minWidth: minimumWidth,
                 minHeight: alwaysShowOnExternalDisplays && isNonNotchScreen && vm.notchState == .closed ? vm.effectiveClosedNotchHeight : nil,
@@ -597,7 +628,7 @@ struct ContentView: View {
             notchContent
                 .background {
                     if vm.notchState == .open || isNonNotchScreen { AnchorDesign.canvas }
-                    else {
+                    else if !showsPhysicalMusicActivity {
                         GeometryReader { geometry in
                             // The idle hover region stays active underneath the camera.
                             // Paint a backing only when content actually extends below it.
@@ -628,7 +659,7 @@ struct ContentView: View {
             }
             .frame(width: width, height: min(26, notchScreen?.safeAreaInsets.top ?? 26))
             .background(AnchorDesign.canvas, in: Capsule())
-            .offset(x: (physicalNotchWidth + width) / 2 + 4)
+            .offset(x: (physicalNotchWidth + width) / 2 + 4 + (showsPhysicalMusicActivity ? physicalMusicWingWidth : 0))
             .padding(.top, 2)
             .allowsHitTesting(false)
             .transition(.opacity)
@@ -983,12 +1014,6 @@ struct ContentView: View {
                       .padding(.top, 40)
                       Spacer()
                   } else {
-                        let hasMusicMetadata = !musicManager.songTitle.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).isEmpty
-                            || !musicManager.artistName.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines).isEmpty
-                      let hasActiveMusicSnapshot: Bool = {
-                          if musicManager.isPlaying { return true }
-                          return !musicManager.isPlayerIdle && hasMusicMetadata
-                      }()
                       let musicPairingEligible = closedMusicPairingEligible(hasActiveMusicSnapshot: hasActiveMusicSnapshot)
                       let musicSecondary = resolveMusicSecondaryLiveActivity(isMusicPairingEligible: musicPairingEligible)
                       let activeSneakPeekStyle = resolvedSneakPeekStyle()
@@ -1045,7 +1070,7 @@ struct ContentView: View {
                       } else if vm.notchState == .closed && capsLockManager.isCapsLockActive && Defaults[.enableCapsLockIndicator] && !vm.hideOnClosed && !lockScreenManager.isLocked {
                           InlineHUD(type: .constant(.capsLock), value: .constant(1.0), icon: .constant(""), hoverAnimation: isDynamicIslandMode ? .constant(false) : $isHovering, gestureProgress: $gestureProgress)
                               .transition(AnyTransition.move(edge: .trailing).combined(with: .opacity))
-                      } else if canShowMusicDuringExpansion && musicPairingEligible {
+                      } else if isNonNotchScreen && canShowMusicDuringExpansion && musicPairingEligible {
                           MusicLiveActivity(secondary: musicSecondary)
                               .id("closed-music-live-activity")
                               .transition(closedLiveActivitySwapTransition)
@@ -1277,6 +1302,100 @@ struct ContentView: View {
         }.frame(height: vm.effectiveClosedNotchHeight + (usesClosedHoverGrowth ? 8 : 0), alignment: .center)
     }
 
+    private let physicalMusicWingWidth: CGFloat = 56
+
+    private var showsPhysicalTrackDetails: Bool {
+        guard musicManager.isPlaying, !musicManager.songTitle.isEmpty else { return false }
+        if showClosedSongDetails { return true }
+        return (isSneakPeekVisibleOnCurrentScreen && coordinator.sneakPeek.type == .music)
+            || (coordinator.expandingView.show && coordinator.expandingView.type == .music)
+    }
+
+    private var physicalMusicActivity: some View {
+        let secondary = resolveMusicSecondaryLiveActivity()
+        let height = notchScreen?.safeAreaInsets.top ?? 0
+        let artworkSize = max(0, min(24, height - 4))
+        let track = [musicManager.songTitle, musicManager.artistName]
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                closedMusicArtwork(secondary: secondary, size: artworkSize)
+                    .frame(width: artworkSize, height: artworkSize)
+                    .padding(.trailing, 4)
+                    .frame(width: physicalMusicWingWidth, alignment: .trailing)
+
+                Color.clear.frame(width: physicalNotchWidth)
+                    .accessibilityHidden(true)
+
+                spectrumView(forceSpectrum: false,
+                             enableClosedPlayPauseOverlay: shouldShowClosedMusicWaveformPlayPauseOverlay(for: nil))
+                    .frame(width: 50, height: max(0, min(26, height - 4)))
+                    .background(AnchorDesign.canvas, in: Capsule())
+                    .contentShape(Capsule())
+                    .onHover { updateClosedMusicWaveformHover($0, secondary: nil) }
+                    .padding(.leading, 4)
+                    .frame(width: physicalMusicWingWidth, alignment: .leading)
+            }
+            .frame(height: height)
+
+            VStack(spacing: 4) {
+                if showsPhysicalTrackDetails {
+                    PhysicalNotchTrackDetails(title: musicManager.songTitle,
+                                              artist: musicManager.artistName,
+                                              width: max(168, physicalNotchWidth + 28))
+                        .id(track)
+                        .transition(.opacity)
+                }
+
+                if let secondary, secondary.hasTextSupplement {
+                    let supplementWidth = resolvedRightWingWidth(for: secondary, baseWidth: 50,
+                                                                  centerBaseWidth: physicalNotchWidth, notchHeight: 24)
+                    musicRightWing(for: secondary, notchHeight: 24, trailingWidth: supplementWidth)
+                        .frame(width: supplementWidth, height: 24)
+                        .padding(.horizontal, 8)
+                        .background(AnchorDesign.canvas, in: Capsule())
+                }
+            }
+            .padding(.top, showsPhysicalTrackDetails || secondary?.hasTextSupplement == true ? 4 : 0)
+            .clipped()
+            .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.22), value: showsPhysicalTrackDetails)
+            .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.22), value: track)
+        }
+    }
+
+    private func closedMusicArtwork(secondary: MusicSecondaryLiveActivity?, size: CGFloat) -> some View {
+        let badgeDisplaySize = badgeDisplaySize(for: secondary, baseSize: max(13, size * 0.36))
+        let badgeOffset = badgeOverlayOffset(for: secondary, badgeSize: badgeDisplaySize)
+        return ZStack(alignment: .bottomTrailing) {
+            Color.clear
+                .aspectRatio(1, contentMode: .fit)
+                .background(
+                    Image(nsImage: musicManager.albumArt)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .clipShape(AnchorCorners.rectangle(cornerRadius: musicManager.albumArt.size.width/musicManager.albumArt.size.height > 1.0 ? MusicPlayerImageSizes.cornerRadiusInset.closed/3.0 : MusicPlayerImageSizes.cornerRadiusInset.closed))
+                        .anchorCornerContainer(radius: musicManager.albumArt.size.width/musicManager.albumArt.size.height > 1.0 ? MusicPlayerImageSizes.cornerRadiusInset.closed/3.0 : MusicPlayerImageSizes.cornerRadiusInset.closed)
+                )
+                .clipped()
+                .matchedGeometryEffect(id: "albumArt", in: albumArtNamespace)
+                .albumArtFlip(angle: musicManager.flipAngle)
+            albumArtBadge(for: secondary, badgeSize: badgeDisplaySize)
+                .offset(x: badgeOffset.width, y: badgeOffset.height)
+                .id(secondary?.id ?? "music-badge")
+                .contentTransition(.symbolEffect(.replace))
+        }
+    }
+
+    private func updateClosedMusicWaveformHover(_ hovering: Bool, secondary: MusicSecondaryLiveActivity?) {
+        guard shouldShowClosedMusicWaveformPlayPauseOverlay(for: secondary) else {
+            isHoveringClosedMusicWaveformControl = false
+            return
+        }
+        withAnimation(.smooth(duration: 0.16)) {
+            isHoveringClosedMusicWaveformControl = hovering
+        }
+    }
+
     @ViewBuilder
     private func MusicLiveActivity(secondary preResolvedSecondary: MusicSecondaryLiveActivity? = nil) -> some View {
         let secondary = preResolvedSecondary ?? resolveMusicSecondaryLiveActivity()
@@ -1298,30 +1417,9 @@ struct ContentView: View {
         )
         let effectiveCenterWidth = inlineSneakPeekActive ? 380 : centerBaseWidth
         let notchWidth = wingBaseWidth + effectiveCenterWidth + rightWingWidth
-        let badgeBaseSize = max(13, notchContentHeight * 0.36)
-        let badgeDisplaySize = badgeDisplaySize(for: secondary, baseSize: badgeBaseSize)
-        let badgeOffset = badgeOverlayOffset(for: secondary, badgeSize: badgeDisplaySize)
-
         HStack(spacing: 0) {
-            ZStack(alignment: .bottomTrailing) {
-                Color.clear
-                    .aspectRatio(1, contentMode: .fit)
-                    .background(
-                        Image(nsImage: musicManager.albumArt)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .clipShape(AnchorCorners.rectangle(cornerRadius: musicManager.albumArt.size.width/musicManager.albumArt.size.height > 1.0 ? MusicPlayerImageSizes.cornerRadiusInset.closed/3.0 : MusicPlayerImageSizes.cornerRadiusInset.closed))
-                            .anchorCornerContainer(radius: musicManager.albumArt.size.width/musicManager.albumArt.size.height > 1.0 ? MusicPlayerImageSizes.cornerRadiusInset.closed/3.0 : MusicPlayerImageSizes.cornerRadiusInset.closed)
-                    )
-                    .clipped()
-                    .matchedGeometryEffect(id: "albumArt", in: albumArtNamespace)
-                    .albumArtFlip(angle: musicManager.flipAngle)
-                albumArtBadge(for: secondary, badgeSize: badgeDisplaySize)
-                    .offset(x: badgeOffset.width, y: badgeOffset.height)
-                    .id(secondary?.id ?? "music-badge")
-                    .contentTransition(.symbolEffect(.replace))
-            }
-            .frame(width: wingBaseWidth, height: notchContentHeight)
+            closedMusicArtwork(secondary: secondary, size: notchContentHeight)
+                .frame(width: wingBaseWidth, height: notchContentHeight)
 
             Rectangle()
                 .fill(.clear)
@@ -1378,17 +1476,7 @@ struct ContentView: View {
             musicRightWing(for: secondary, notchHeight: notchContentHeight, trailingWidth: rightWingWidth)
                 .frame(width: rightWingWidth, height: notchContentHeight, alignment: .center)
                 .contentShape(Rectangle())
-                .onHover { hovering in
-                    guard shouldShowClosedMusicWaveformPlayPauseOverlay(for: secondary) else {
-                        if isHoveringClosedMusicWaveformControl {
-                            isHoveringClosedMusicWaveformControl = false
-                        }
-                        return
-                    }
-                    withAnimation(.smooth(duration: 0.16)) {
-                        isHoveringClosedMusicWaveformControl = hovering
-                    }
-                }
+                .onHover { updateClosedMusicWaveformHover($0, secondary: secondary) }
                 .id(secondary?.id ?? "music-spectrum")
                 .contentTransition(.symbolEffect(.replace))
         }

@@ -559,6 +559,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func calculateRequiredNotchSize(for vm: AnchorViewModel) -> CGSize {
+        let screen = NSScreen.screens.first { $0.localizedName == vm.screen } ?? NSScreen.main
+        let hasPhysicalNotch = (screen?.anchorNotchContentInset ?? 0) > 0
         // Check if inline sneak peek is showing and notch is closed
         let airPodsListeningModeSneakActive = vm.notchState == .closed &&
                                       coordinator.sneakPeek.show &&
@@ -568,7 +570,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         let isInlineSneakPeekActive = vm.notchState == .closed && 
                                       Defaults[.enableSneakPeek] &&
                                       (
-                                          coordinator.expandingView.show &&
+                                          !hasPhysicalNotch && coordinator.expandingView.show &&
                                           (coordinator.expandingView.type == .music || coordinator.expandingView.type == .timer) &&
                                           Defaults[.sneakPeekStyles] == .inline ||
                                           airPodsListeningModeSneakActive
@@ -634,8 +636,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         
         // Use minimalistic or normal size based on settings
         let baseSize = Defaults[.enableMinimalisticUI] ? minimalisticOpenNotchSize(isDynamicIslandMode: shouldUseDynamicIslandMode(for: vm.screen)) : openNotchSize
-        let screenObj = NSScreen.screens.first { $0.localizedName == vm.screen } ?? NSScreen.main
-        let sized = tabSpecificNotchSize(for: coordinator.currentView, baseSize: baseSize, screen: screenObj)
+        let sized = tabSpecificNotchSize(for: coordinator.currentView, baseSize: baseSize, screen: screen)
         
         let result = addShadowPadding(
             to: sized,
