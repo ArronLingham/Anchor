@@ -27,14 +27,16 @@ final class DesktopWorkspaceManager: ObservableObject {
         didSet {
             guard oldValue != modesEnabled else { return }
             preferences.set(modesEnabled, forKey: Self.modesEnabledKey)
+            modeSession = UUID()
+            cancelEnvironmentCheck()
             syncScreenObservation(hasVisibleDocks: !visibleDocks.isEmpty)
             syncModeObservation()
             if modesEnabled {
                 automation.resume()
                 manualHold = false
+                status = "Choose a mode, or save your current layout."
                 scheduleEnvironmentCheck()
             } else {
-                environmentWork?.cancel()
                 applyTask?.cancel()
                 automation = WorkspaceAutomationState()
                 manualHold = false
@@ -65,14 +67,28 @@ final class DesktopWorkspaceManager: ObservableObject {
     @Published private(set) var runningBundleIDs: Set<String> = []
     private var automation = WorkspaceAutomationState()
     private var screenObserver: NSObjectProtocol?
+    private var screenObservationID: UUID?
     private var wakeObserver: NSObjectProtocol?
     private var runningAppObservers: [NSObjectProtocol] = []
     private var recentsObserver: NSObjectProtocol?
+    private var modeSession = UUID()
     private var powerSource: CFRunLoopSource?
+    private var powerObservation: ModePowerObservation?
     private var environmentWork: DispatchWorkItem?
+    private var environmentCheckID: UUID?
     private var applyTask: Task<Void, Never>?
     private var dockController: DesktopDockController?
     private var started = false
+
+    private final class ModePowerObservation {
+        weak var manager: DesktopWorkspaceManager?
+        let session: UUID
+
+        init(manager: DesktopWorkspaceManager, session: UUID) {
+            self.manager = manager
+            self.session = session
+        }
+    }
 
     init(preferences: UserDefaults = .standard) {
         self.preferences = preferences
@@ -120,11 +136,15 @@ final class DesktopWorkspaceManager: ObservableObject {
     private func syncScreenObservation(hasVisibleDocks: Bool) {
         if started && (modesEnabled || hasVisibleDocks) {
             guard screenObserver == nil else { return }
+            let id = UUID()
+            screenObservationID = id
             screenObserver = observe(.default, NSApplication.didChangeScreenParametersNotification) { [weak self] in
-                self?.reconcileDocks()
-                self?.scheduleEnvironmentCheck()
+                guard let self, self.screenObservationID == id else { return }
+                self.reconcileDocks()
+                self.scheduleEnvironmentCheck()
             }
         } else if let screenObserver {
+            screenObservationID = nil
             NotificationCenter.default.removeObserver(screenObserver)
             self.screenObserver = nil
         }
@@ -137,18 +157,32 @@ final class DesktopWorkspaceManager: ObservableObject {
             wakeObserver = nil
             if let powerSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), powerSource, .commonModes) }
             powerSource = nil
+            powerObservation = nil
             return
         }
         guard wakeObserver == nil else { return }
-        wakeObserver = observe(center, NSWorkspace.didWakeNotification) { [weak self] in self?.scheduleEnvironmentCheck() }
+        let session = modeSession
+        wakeObserver = observe(center, NSWorkspace.didWakeNotification) { [weak self] in
+            self?.scheduleModeObservation(session: session)
+        }
+        let observation = ModePowerObservation(manager: self, session: session)
         if let source = IOPSNotificationCreateRunLoopSource({ context in
             guard let context else { return }
-            let manager = Unmanaged<DesktopWorkspaceManager>.fromOpaque(context).takeUnretainedValue()
-            Task { @MainActor in manager.scheduleEnvironmentCheck() }
-        }, Unmanaged.passUnretained(self).toOpaque())?.takeRetainedValue() {
+            let observation = Unmanaged<ModePowerObservation>.fromOpaque(context).takeUnretainedValue()
+            // This source is installed only on the main run loop.
+            MainActor.assumeIsolated {
+                observation.manager?.scheduleModeObservation(session: observation.session)
+            }
+        }, Unmanaged.passUnretained(observation).toOpaque())?.takeRetainedValue() {
+            powerObservation = observation
             powerSource = source
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         }
+    }
+
+    private func scheduleModeObservation(session: UUID) {
+        guard session == modeSession else { return }
+        scheduleEnvironmentCheck()
     }
 
     private func syncDockObservation(hasVisibleDocks: Bool, wantsRecents: Bool) {
@@ -199,9 +233,10 @@ final class DesktopWorkspaceManager: ObservableObject {
     func stop() {
         started = false
         dockSession = UUID()
+        modeSession = UUID()
         if forceShowAllDocks { forceShowAllDocks = false }
         applyTask?.cancel()
-        environmentWork?.cancel()
+        cancelEnvironmentCheck()
         syncScreenObservation(hasVisibleDocks: false)
         syncModeObservation()
         syncDockObservation(hasVisibleDocks: false, wantsRecents: false)
@@ -264,11 +299,26 @@ final class DesktopWorkspaceManager: ObservableObject {
 
     func scheduleEnvironmentCheck() {
         guard started, modesEnabled else { return }
-        environmentWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.evaluateEnvironment() }
+        cancelEnvironmentCheck()
+        let id = UUID()
+        environmentCheckID = id
+        let work = DispatchWorkItem { [weak self] in self?.runEnvironmentCheck(id: id) }
         environmentWork = work
         // USB-C power and display changes arrive separately. Wait for the setup to settle.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+    }
+
+    private func cancelEnvironmentCheck() {
+        environmentCheckID = nil
+        environmentWork?.cancel()
+        environmentWork = nil
+    }
+
+    private func runEnvironmentCheck(id: UUID) {
+        guard environmentCheckID == id else { return }
+        environmentCheckID = nil
+        environmentWork = nil
+        evaluateEnvironment()
     }
 
     private func evaluateEnvironment() {
@@ -371,6 +421,7 @@ final class DesktopWorkspaceManager: ObservableObject {
                 if let error = await Self.runShortcut(shortcut) { problems.append(error) }
             }
             if !mode.quitApps.isEmpty { try? await Task.sleep(for: .milliseconds(400)) }
+            guard !Task.isCancelled else { return }
             // A save dialog can keep an app alive even after terminate() accepts the request.
             for app in mode.quitApps where !wanted.contains(app.bundleID) && app.bundleID != Bundle.main.bundleIdentifier && app.bundleID != "com.apple.finder" {
                 if !NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleID).isEmpty {
@@ -390,6 +441,7 @@ final class DesktopWorkspaceManager: ObservableObject {
     }
 
     private static func runShortcut(_ name: String) async -> String? {
+        guard !Task.isCancelled else { return nil }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
         process.arguments = ["run", name]
@@ -410,6 +462,7 @@ final class DesktopWorkspaceManager: ObservableObject {
     }
 
     func captureLayout(for id: UUID) {
+        guard modesEnabled, !applying else { return }
         guard WorkspaceWindows.permitted else {
             WorkspaceWindows.requestAccess()
             status = "Grant Accessibility access, then capture the layout again."

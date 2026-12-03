@@ -79,11 +79,12 @@ private struct WorkspaceModeEditor: View {
                 }
                     .disabled(manager.applying || !manager.modesEnabled).buttonStyle(.borderedProminent)
                 if manager.applying { Button("Stop") { manager.cancelApply() } }
-                Button("Capture Current Apps & Layout") { manager.captureLayout(for: mode.id) }.disabled(manager.applying)
+                Button("Capture Current Apps & Layout") { manager.captureLayout(for: mode.id) }
+                    .disabled(manager.applying || !manager.modesEnabled)
             }
             Text("Arrange your apps and windows, then capture. This replaces the mode’s app and window lists with the currently open apps and accessible standard windows across connected displays. Saved windows restore by title, with an app-window-order fallback. Anchor does not create missing documents. Full-screen windows are skipped. macOS desktops (Spaces) are not saved or changed.")
                 .font(.caption).foregroundStyle(.secondary)
-            if !WorkspaceWindows.permitted {
+            if manager.modesEnabled && !WorkspaceWindows.permitted {
                 Button("Allow Accessibility for Window Layouts…") { WorkspaceWindows.requestAccess() }
             }
         } header: { Text("Mode setup") }

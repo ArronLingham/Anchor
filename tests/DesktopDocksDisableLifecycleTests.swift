@@ -72,12 +72,27 @@ enum DesktopDocksDisableLifecycleTests {
         manager.modesEnabled = true
         precondition(manager.screenObserver != nil && manager.wakeObserver != nil)
         precondition(manager.dockController == nil && manager.recentsObserver == nil)
+        let retiredMode = manager.modeSession
+        let retiredCheck = manager.environmentCheckID!
         manager.docksEnabled = true
         precondition(manager.dockController?.visible.count == 1 && !manager.acceptsDockSession(oldSession))
         manager.modesEnabled = false
         precondition(manager.dockController?.visible.count == 1 && manager.screenObserver != nil && manager.wakeObserver == nil)
+        precondition(manager.environmentCheckID == nil && manager.environmentWork == nil)
+        manager.modesEnabled = true
+        let pending = manager.environmentCheckID!
+        manager.scheduleModeObservation(session: retiredMode)
+        manager.runEnvironmentCheck(id: retiredCheck)
+        precondition(manager.environmentCheckID == pending && manager.environmentScans == 0)
+        manager.scheduleModeObservation(session: manager.modeSession)
+        let replacement = manager.environmentCheckID!
+        precondition(replacement != pending)
+        manager.runEnvironmentCheck(id: pending)
+        manager.runEnvironmentCheck(id: replacement)
+        precondition(manager.environmentScans == 1 && manager.environmentCheckID == nil)
+        precondition(manager.dockController?.visible.count == 1)
         manager.stop()
         precondition(manager.dockController == nil && manager.screenObserver == nil && manager.runningAppObservers.isEmpty)
-        print("Desktop Docks persistence, panel closure, stale sessions and shared observation checks passed")
+        print("Desktop Docks and Workspace Modes ownership and retired callback checks passed")
     }
 }
