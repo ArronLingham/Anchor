@@ -360,13 +360,16 @@ struct ContentView: View {
     }
 
     private var currentNotchShape: NotchShape {
-        let simulatedTopRadius = (vm.notchState == .open && Defaults[.cornerRadiusScaling])
+        let isOpen = vm.notchState == .open
+        let scalesCorners = isOpen && Defaults[.cornerRadiusScaling]
+        let topRadius = scalesCorners
             ? activeCornerRadiusInsets.opened.top
             : activeCornerRadiusInsets.closed.top
-        let bottomRadius = (vm.notchState == .open && Defaults[.cornerRadiusScaling])
+        let bottomRadius = scalesCorners
             ? activeCornerRadiusInsets.opened.bottom
             : activeCornerRadiusInsets.closed.bottom
-        return NotchShape(topCornerRadius: isNonNotchScreen ? simulatedTopRadius : 0, bottomCornerRadius: bottomRadius)
+        return NotchShape(topCornerRadius: isOpen || isNonNotchScreen ? topRadius : 0,
+                          bottomCornerRadius: bottomRadius, roundsTopInward: isOpen)
     }
 
     /// Whether the current screen should render as a Dynamic Island pill
@@ -532,7 +535,7 @@ struct ContentView: View {
     }
 
 
-    private var activeClosedBatterySurfaceShape: AnyShape? {
+    private var activeClosedBatterySurfaceShape: NotchShape? {
         guard vm.notchState == .closed else { return nil }
         guard isBatteryHUDVisibleOnCurrentScreen else { return nil }
         guard let kind = batteryModel.activeTemporaryHUDKind else { return nil }
@@ -546,7 +549,7 @@ struct ContentView: View {
                 return kind == .fullBattery ? 36 : 40
             }
         }()
-        return AnyShape(NotchShape(topCornerRadius: topRadius, bottomCornerRadius: bottomRadius))
+        return NotchShape(topCornerRadius: topRadius, bottomCornerRadius: bottomRadius)
     }
 
     private func resolvedBatteryNotificationStyle(for kind: BatteryTemporaryHUDKind) -> BatteryNotificationStyle {
@@ -566,7 +569,7 @@ struct ContentView: View {
         if isDynamicIslandMode {
             return AnyShape(currentPillShape)
         }
-        return activeClosedBatterySurfaceShape ?? AnyShape(currentNotchShape)
+        return AnyShape(activeClosedBatterySurfaceShape ?? currentNotchShape)
     }
 
     var body: some View {
@@ -625,6 +628,7 @@ struct ContentView: View {
                 .clipShape(shape)
                 .anchorCornerContainer(radius: shape.cornerRadius)
         } else {
+            let shape = activeClosedBatterySurfaceShape ?? currentNotchShape
             notchContent
                 .background {
                     if vm.notchState == .open || isNonNotchScreen { AnchorDesign.canvas }
@@ -636,8 +640,8 @@ struct ContentView: View {
                         }
                     }
                 }
-                .overlay(resolvedClipShape.stroke(AnchorDesign.edge.opacity(vm.notchState == .open ? 1 : 0), lineWidth: 1))
-                .clipShape(resolvedClipShape)
+                .overlay(shape.stroke(AnchorDesign.edge.opacity(vm.notchState == .open ? 1 : 0), lineWidth: 1))
+                .clipShape(shape)
                 .anchorCornerContainer(radius: vm.notchState == .open ? 24 : 0)
         }
     }

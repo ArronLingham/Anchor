@@ -24,111 +24,115 @@
 import SwiftUI
 
 struct NotchShape: Shape {
-    private var topCornerRadius: CGFloat
+    // A negative curve rounds inside the outline. A positive one flares toward the bezel.
+    private var topCurve: CGFloat
     private var bottomCornerRadius: CGFloat
 
     init(
         topCornerRadius: CGFloat? = nil,
-        bottomCornerRadius: CGFloat? = nil
+        bottomCornerRadius: CGFloat? = nil,
+        roundsTopInward: Bool = false
     ) {
-        self.topCornerRadius = topCornerRadius ?? 6
+        let topRadius = max(0, topCornerRadius ?? 6)
+        self.topCurve = roundsTopInward ? -topRadius : topRadius
         self.bottomCornerRadius = bottomCornerRadius ?? 14
     }
 
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get {
             .init(
-                topCornerRadius,
+                topCurve,
                 bottomCornerRadius
             )
         }
         set {
-            topCornerRadius = newValue.first
+            topCurve = newValue.first
             bottomCornerRadius = newValue.second
         }
     }
 
     func path(in rect: CGRect) -> Path {
+        let topRadius = min(abs(topCurve), rect.width / 2, rect.height)
+        let topInset = topCurve < 0 ? topRadius : 0
+        let sideInset = topCurve > 0 ? topRadius : 0
+        let leftEdge = rect.minX + sideInset
+        let rightEdge = rect.maxX - sideInset
+        let bottomRadius = max(0, min(bottomCornerRadius, (rightEdge - leftEdge) / 2, rect.height - topRadius))
         var path = Path()
 
         path.move(
             to: CGPoint(
-                x: rect.minX,
+                x: rect.minX + topInset,
                 y: rect.minY
             )
         )
 
         path.addQuadCurve(
             to: CGPoint(
-                x: rect.minX + topCornerRadius,
-                y: rect.minY + topCornerRadius
+                x: leftEdge,
+                y: rect.minY + topRadius
             ),
             control: CGPoint(
-                x: rect.minX + topCornerRadius,
+                x: leftEdge,
                 y: rect.minY
             )
         )
 
         path.addLine(
             to: CGPoint(
-                x: rect.minX + topCornerRadius,
-                y: rect.maxY - bottomCornerRadius
+                x: leftEdge,
+                y: rect.maxY - bottomRadius
             )
         )
 
         path.addQuadCurve(
             to: CGPoint(
-                x: rect.minX + topCornerRadius + bottomCornerRadius,
+                x: leftEdge + bottomRadius,
                 y: rect.maxY
             ),
             control: CGPoint(
-                x: rect.minX + topCornerRadius,
+                x: leftEdge,
                 y: rect.maxY
             )
         )
 
         path.addLine(
             to: CGPoint(
-                x: rect.maxX - topCornerRadius - bottomCornerRadius,
+                x: rightEdge - bottomRadius,
                 y: rect.maxY
             )
         )
 
         path.addQuadCurve(
             to: CGPoint(
-                x: rect.maxX - topCornerRadius,
-                y: rect.maxY - bottomCornerRadius
+                x: rightEdge,
+                y: rect.maxY - bottomRadius
             ),
             control: CGPoint(
-                x: rect.maxX - topCornerRadius,
+                x: rightEdge,
                 y: rect.maxY
             )
         )
 
         path.addLine(
             to: CGPoint(
-                x: rect.maxX - topCornerRadius,
-                y: rect.minY + topCornerRadius
+                x: rightEdge,
+                y: rect.minY + topRadius
             )
         )
 
         path.addQuadCurve(
             to: CGPoint(
-                x: rect.maxX,
+                x: rect.maxX - topInset,
                 y: rect.minY
             ),
             control: CGPoint(
-                x: rect.maxX - topCornerRadius,
+                x: rightEdge,
                 y: rect.minY
             )
         )
 
-        path.addLine(
-            to: CGPoint(
-                x: rect.minX,
-                y: rect.minY
-            )
-        )
+        path.closeSubpath()
 
         return path
     }
