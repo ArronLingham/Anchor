@@ -2,6 +2,11 @@ import Foundation
 
 struct EKCalendar {}
 struct EKReminder: Equatable { let id: Int }
+enum Defaults {
+    enum Key { case enableTodoFeature }
+    static var todoEnabled = true
+    static subscript(_: Key) -> Bool { todoEnabled }
+}
 final class EKEventStore {
     private(set) var callbacks: [([EKReminder]?) -> Void] = []
     private(set) var cancelled: [Int] = []
@@ -16,7 +21,8 @@ final class EKEventStore {
 @MainActor
 final class ReminderFixture {
     enum SyncError: Error { case fetchFailed }
-    var generation = UUID()
+    let settingsEpoch = TodoRemindersSettingsEpoch()
+    lazy var generation = settingsEpoch.current.sync
     var activeListID: String? = "list"
     var configuredListID: String? = "list"
     var store: EKEventStore?
@@ -46,6 +52,23 @@ enum TodoRemindersDisableLifecycleTests {
 
         fixture.configuredListID = "list"
         precondition(!fixture.acceptsSync(oldGeneration, calendar: "list"))
+        fixture.generation = fixture.settingsEpoch.current.sync
+        let queuedSync = fixture.generation
+        let listAccess = fixture.settingsEpoch.current.todo
+        fixture.settingsEpoch.retire(todoChanged: false)
+        fixture.configuredListID = "other"
+        fixture.settingsEpoch.retire(todoChanged: false)
+        fixture.configuredListID = "list"
+        precondition(!fixture.acceptsSync(queuedSync, calendar: "list"), "Round trips must retire the old request before reconciliation")
+        precondition(fixture.acceptsListAccess(listAccess), "A list change must not retire an independent list permission request")
+        Defaults.todoEnabled = false
+        fixture.settingsEpoch.retire(todoChanged: true)
+        Defaults.todoEnabled = true
+        fixture.settingsEpoch.retire(todoChanged: true)
+        precondition(!fixture.acceptsListAccess(listAccess))
+        precondition(fixture.acceptsListAccess(fixture.settingsEpoch.current.todo))
+        fixture.generation = fixture.settingsEpoch.current.sync
+        precondition(fixture.acceptsSync(fixture.generation, calendar: "list"))
         let current = Task { try await fixture.fetchReminders(in: EKCalendar(), from: store) }
         while store.callbacks.count < 2 { await Task.yield() }
         store.callbacks[0]([EKReminder(id: 0)])

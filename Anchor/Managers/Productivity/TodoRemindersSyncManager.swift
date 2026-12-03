@@ -23,7 +23,9 @@ final class TodoRemindersSyncManager: ObservableObject {
     private var store: EKEventStore?
     private var activeListID: String?
     private var generation = UUID()
-    private var loadListsID: UUID?
+    private let settingsEpoch = TodoRemindersSettingsEpoch()
+    private var listRequest: (id: UUID, epoch: UUID)?
+    private var loadedListsEpoch: UUID?
     private var cancellables = Set<AnyCancellable>()
     private var syncObservers = Set<AnyCancellable>()
     private var scheduled: Task<Void, Never>?
@@ -40,13 +42,14 @@ final class TodoRemindersSyncManager: ObservableObject {
     private init() {
         guard !AppRuntimeEnvironment.isUITesting, UISnapshotHarness.requestedDirectory == nil else { return }
         Publishers.Merge3(
-            Defaults.publisher(.enableTodoFeature, options: []).filter { $0.oldValue != $0.newValue }.map { !$0.newValue },
+            Defaults.publisher(.enableTodoFeature, options: []).filter { $0.oldValue != $0.newValue }.map { _ in true },
             Defaults.publisher(.todoRemindersSyncEnabled, options: []).filter { $0.oldValue != $0.newValue }.map { _ in false },
             Defaults.publisher(.todoRemindersListID, options: []).filter { $0.oldValue != $0.newValue }.map { _ in false }
         )
+        .map { [settingsEpoch] todoChanged in settingsEpoch.retire(todoChanged: todoChanged) }
         .receive(on: DispatchQueue.main)
-        .sink { [weak self] tasksWereDisabled in
-            self?.reconcileSync(settingsChanged: true, tasksWereDisabled: tasksWereDisabled)
+        .sink { [weak self] _ in
+            self?.reconcileSync()
         }
         .store(in: &cancellables)
         reconcileSync()
@@ -58,14 +61,13 @@ final class TodoRemindersSyncManager: ObservableObject {
         return id.isEmpty ? nil : id
     }
 
-    private func reconcileSync(settingsChanged: Bool = false, tasksWereDisabled: Bool = false) {
-        if tasksWereDisabled || !Defaults[.enableTodoFeature] {
-            loadListsID = nil
-            if !lists.isEmpty { lists = [] }
-        }
+    private func reconcileSync() {
+        let (currentSync, currentTodo) = settingsEpoch.current
+        if listRequest?.epoch != currentTodo { listRequest = nil }
+        if loadedListsEpoch != currentTodo, !lists.isEmpty { lists = [] }
         let configured = configuredListID
-        guard configured != activeListID || (settingsChanged && configured != nil) else { return }
-        generation = UUID()
+        guard configured != activeListID || (generation != currentSync && configured != nil) else { return }
+        generation = currentSync
         scheduled?.cancel()
         scheduled = nil
         repeatRequested = false
@@ -78,25 +80,37 @@ final class TodoRemindersSyncManager: ObservableObject {
         let store = EKEventStore()
         self.store = store
         TodoManager.shared.$items.dropFirst().sink { [weak self] _ in
-            guard let self, !self.applying else { return }
+            guard let self, self.generation == currentSync, !self.applying else { return }
             self.requestSync()
         }.store(in: &syncObservers)
         NotificationCenter.default.publisher(for: .EKEventStoreChanged, object: store)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.requestSync() }.store(in: &syncObservers)
+            .sink { [weak self] _ in
+                guard let self, self.generation == currentSync else { return }
+                self.requestSync()
+            }.store(in: &syncObservers)
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-            .sink { [weak self] _ in self?.requestSync() }.store(in: &syncObservers)
+            .sink { [weak self] _ in
+                guard let self, self.generation == currentSync else { return }
+                self.requestSync()
+            }.store(in: &syncObservers)
         requestSync()
     }
 
-    func loadLists() async {
-        guard Defaults[.enableTodoFeature] else { return }
+    func requestLists() {
+        let epoch = settingsEpoch.current.todo
+        Task { await loadLists(epoch: epoch) }
+    }
+
+    private func loadLists(epoch: UUID) async {
+        guard acceptsListAccess(epoch) else { return }
         let token = UUID()
-        loadListsID = token
+        listRequest = (token, epoch)
         let store = self.store ?? EKEventStore()
+        defer { if listRequest?.id == token { listRequest = nil } }
         do {
             let granted = try await store.requestFullAccessToReminders()
-            guard loadListsID == token, Defaults[.enableTodoFeature] else { return }
+            guard listRequest?.id == token, acceptsListAccess(epoch) else { return }
             guard granted else {
                 status = "Allow Reminders access in System Settings → Privacy & Security → Reminders."
                 return
@@ -104,30 +118,35 @@ final class TodoRemindersSyncManager: ObservableObject {
             lists = store.calendars(for: .reminder).filter { $0.allowsContentModifications }
                 .map { List(id: $0.calendarIdentifier, name: "\($0.title) — \($0.source.title)") }
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            loadedListsEpoch = epoch
             if lists.isEmpty { status = "Create an iCloud list in Reminders, then refresh the lists here." }
         } catch {
-            guard loadListsID == token, Defaults[.enableTodoFeature] else { return }
+            guard listRequest?.id == token, acceptsListAccess(epoch) else { return }
             status = error.localizedDescription
         }
     }
 
     func requestSync() {
-        guard let calendar = activeListID, calendar == configuredListID else { return }
+        let token = generation
+        guard let calendar = activeListID, acceptsSync(token, calendar: calendar) else { return }
         if isSyncing { repeatRequested = true; return }
         scheduled?.cancel()
-        let token = generation
         scheduled = Task {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled, self.acceptsSync(token, calendar: calendar) else { return }
             self.scheduled = nil
-            await syncNow()
+            await syncNow(token: token)
         }
     }
 
-    func syncNow() async {
-        guard !isSyncing, let calendarID = activeListID, calendarID == configuredListID,
-              let store else { return }
+    func requestImmediateSync() {
         let token = generation
+        Task { await syncNow(token: token) }
+    }
+
+    private func syncNow(token: UUID) async {
+        guard !isSyncing, let calendarID = activeListID, acceptsSync(token, calendar: calendarID),
+              let store else { return }
         guard !TodoManager.shared.storageNeedsRecovery, TodoManager.shared.storageError == nil else {
             status = "Resolve the local storage error before syncing."
             return
@@ -152,6 +171,7 @@ final class TodoRemindersSyncManager: ObservableObject {
                 let saved = try JSONDecoder().decode(Checkpoint.self, from: Data(contentsOf: checkpointURL))
                 if saved.calendarID == calendarID { checkpoint = saved }
             }
+            guard acceptsSync(token, calendar: calendarID) else { return }
             let reminders = try await fetchReminders(in: calendar, from: store)
             // Fetch is asynchronous: settings and tasks may change while waiting.
             guard acceptsSync(token, calendar: calendarID),
@@ -168,6 +188,7 @@ final class TodoRemindersSyncManager: ObservableObject {
 
             // Persist phone edits before committing outbound changes. There are
             // no suspension points between this snapshot and the local save.
+            guard acceptsSync(token, calendar: calendarID) else { return }
             applying = true
             defer { applying = false }
             try TodoManager.shared.applySyncedItems(plan.items)
@@ -203,7 +224,12 @@ final class TodoRemindersSyncManager: ObservableObject {
     }
 
     private func acceptsSync(_ token: UUID, calendar: String) -> Bool {
-        generation == token && activeListID == calendar && configuredListID == calendar
+        settingsEpoch.current.sync == token && generation == token
+            && activeListID == calendar && configuredListID == calendar
+    }
+
+    private func acceptsListAccess(_ epoch: UUID) -> Bool {
+        settingsEpoch.current.todo == epoch && Defaults[.enableTodoFeature]
     }
 
     private func fetchReminders(in calendar: EKCalendar, from store: EKEventStore) async throws -> [EKReminder] {
@@ -273,5 +299,20 @@ final class TodoRemindersSyncManager: ObservableObject {
         }
         reminder.isCompleted = item.isDone
         reminder.completionDate = item.isDone ? item.completedAt : nil
+    }
+}
+
+private final class TodoRemindersSettingsEpoch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var sync = UUID()
+    private var todo = UUID()
+
+    var current: (sync: UUID, todo: UUID) { lock.withLock { (sync, todo) } }
+
+    func retire(todoChanged: Bool) {
+        lock.withLock {
+            sync = UUID()
+            if todoChanged { todo = UUID() }
+        }
     }
 }

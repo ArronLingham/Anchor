@@ -179,7 +179,7 @@ struct TodoSettings: View {
         Section("iPhone Access") {
             Text("Use Apple Reminders on your iPhone to add tasks, mark them complete, and edit dates or priority. Choose a dedicated iCloud list that appears on both devices.")
                 .font(.caption).foregroundStyle(.secondary)
-            Button("Load Reminders Lists") { Task { await remindersSync.loadLists() } }
+            Button("Load Reminders Lists") { remindersSync.requestLists() }
             if !remindersSync.lists.isEmpty {
                 Picker("Reminders list", selection: $remindersListID) {
                     Text("Choose a list…").tag("")
@@ -198,7 +198,7 @@ struct TodoSettings: View {
             }
             HStack {
                 Button(remindersSync.isSyncing ? "Syncing…" : "Sync Now") {
-                    Task { await remindersSync.syncNow() }
+                    remindersSync.requestImmediateSync()
                 }
                 .disabled(!remindersEnabled || remindersSync.isSyncing)
                 Button("Open Reminders") {
