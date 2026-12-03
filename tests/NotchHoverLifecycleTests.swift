@@ -78,6 +78,48 @@ final class IslandLockFixture {
     func adjustWindowPosition(changeAlpha: Bool) {}
 }
 
+struct NSScreen: Hashable {
+    static let main: Self? = nil
+    static let screens: [Self] = []
+    let name: String
+    let frame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+
+    func hash(into hasher: inout Hasher) { hasher.combine(name) }
+}
+
+final class NSWindow {
+    let screen: NSScreen?
+    var frame = CGRect.zero
+    init(screen: NSScreen) { self.screen = screen }
+}
+
+final class AnchorViewModel {
+    var targetSize: CGSize
+    init(_ targetSize: CGSize) { self.targetSize = targetSize }
+}
+
+@MainActor
+final class NotchResizeFixture {
+    let shouldUseMultiWindow = true
+    var window: NSWindow?
+    var windows: [NSScreen: NSWindow] = [:]
+    var viewModels: [NSScreen: AnchorViewModel] = [:]
+    var tabSwitchResizeTask: Task<Void, Never>?
+    let vm = AnchorViewModel(CGSize(width: 320, height: 42))
+    var pendingTabTransition: CheckedContinuation<Void, Never>?
+
+    func waitForTabTransition() async {
+        await withCheckedContinuation { pendingTabTransition = $0 }
+    }
+
+    func calculateRequiredNotchSize(for model: AnchorViewModel) -> CGSize { model.targetSize }
+    func adjustedSizeForScreen(_ size: CGSize, screen: NSScreen) -> CGSize { size }
+    func shouldAnimateResize(for size: CGSize) -> Bool { false }
+    func resizeWindow(_ window: NSWindow, on screen: NSScreen, to size: CGSize, animated: Bool) {
+        window.frame.size = size
+    }
+}
+
 @main
 enum NotchHoverLifecycleTests {
     @MainActor
@@ -139,6 +181,40 @@ enum NotchHoverLifecycleTests {
         island.pendingRestore?()
         precondition(island.reveals == 1)
         print("Hover visibility, retired callbacks, and lock transitions passed")
+
+        await checkNotchResizing()
+    }
+
+    @MainActor
+    private static func checkNotchResizing() async {
+        let fixture = NotchResizeFixture()
+        let builtIn = NSScreen(name: "Built-in")
+        let external = NSScreen(name: "External")
+        let builtInWindow = NSWindow(screen: builtIn)
+        let externalWindow = NSWindow(screen: external)
+        let closedAlert = CGSize(width: 320, height: 42)
+        let openPanel = CGSize(width: 620, height: 210)
+        let builtInModel = AnchorViewModel(openPanel)
+        let externalModel = AnchorViewModel(closedAlert)
+        fixture.windows = [builtIn: builtInWindow, external: externalWindow]
+        fixture.viewModels = [builtIn: builtInModel, external: externalModel]
+
+        fixture.updateWindowSizeIfNeeded()
+        precondition(builtInWindow.frame.size == openPanel && externalWindow.frame.size == closedAlert)
+
+        let narrowerTab = CGSize(width: 500, height: 190)
+        builtInModel.targetSize = narrowerTab
+        fixture.updateWindowSizeForTabSwitch()
+        precondition(builtInWindow.frame.size == openPanel)
+        precondition(fixture.tabSwitchResizeTask != nil)
+        while fixture.pendingTabTransition == nil { await Task.yield() }
+        externalModel.targetSize = openPanel
+        fixture.ensureWindowSize(openPanel, for: externalModel, animated: false)
+        precondition(builtInWindow.frame.size == openPanel && externalWindow.frame.size == openPanel)
+        fixture.pendingTabTransition?.resume()
+        await fixture.tabSwitchResizeTask?.value
+        precondition(builtInWindow.frame.size == narrowerTab && externalWindow.frame.size == openPanel)
+        print("Notification resize and delayed tab shrink use each display's current notch state")
     }
 
     private static func settle() async {

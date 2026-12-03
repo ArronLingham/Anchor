@@ -156,6 +156,7 @@ class AnchorViewModel: NSObject, ObservableObject {
                 if let delegate = AppDelegate.shared {
                     delegate.ensureWindowSize(
                         addShadowPadding(to: updatedTarget, isMinimalistic: Defaults[.enableMinimalisticUI]),
+                        for: self,
                         animated: true,
                         force: false
                     )
@@ -182,6 +183,7 @@ class AnchorViewModel: NSObject, ObservableObject {
                 if let delegate = AppDelegate.shared {
                     delegate.ensureWindowSize(
                         addShadowPadding(to: updatedTarget, isMinimalistic: Defaults[.enableMinimalisticUI]),
+                        for: self,
                         animated: true,
                         force: false
                     )
@@ -211,6 +213,7 @@ class AnchorViewModel: NSObject, ObservableObject {
                 if let delegate = AppDelegate.shared {
                     delegate.ensureWindowSize(
                         addShadowPadding(to: updatedTarget, isMinimalistic: Defaults[.enableMinimalisticUI]),
+                        for: self,
                         animated: false,
                         force: false
                     )
@@ -232,6 +235,7 @@ class AnchorViewModel: NSObject, ObservableObject {
                 if let delegate = AppDelegate.shared {
                     delegate.ensureWindowSize(
                         addShadowPadding(to: updatedTarget, isMinimalistic: Defaults[.enableMinimalisticUI]),
+                        for: self,
                         animated: true,
                         force: false
                     )
@@ -255,6 +259,7 @@ class AnchorViewModel: NSObject, ObservableObject {
                 if let delegate = AppDelegate.shared {
                     delegate.ensureWindowSize(
                         addShadowPadding(to: updatedTarget, isMinimalistic: false),
+                        for: self,
                         animated: true,
                         force: false
                     )
@@ -276,6 +281,7 @@ class AnchorViewModel: NSObject, ObservableObject {
                 if let delegate = AppDelegate.shared {
                     delegate.ensureWindowSize(
                         addShadowPadding(to: updatedTarget, isMinimalistic: Defaults[.enableMinimalisticUI]),
+                        for: self,
                         animated: true,
                         force: false
                     )
@@ -295,6 +301,7 @@ class AnchorViewModel: NSObject, ObservableObject {
         if let delegate = AppDelegate.shared {
             delegate.ensureWindowSize(
                 addShadowPadding(to: updatedTarget, isMinimalistic: Defaults[.enableMinimalisticUI]),
+                for: self,
                 animated: true,
                 force: false
             )
@@ -364,6 +371,7 @@ class AnchorViewModel: NSObject, ObservableObject {
             guard let delegate = AppDelegate.shared else { return }
             delegate.ensureWindowSize(
                 addShadowPadding(to: targetSize, isMinimalistic: Defaults[.enableMinimalisticUI]),
+                for: self,
                 animated: false,
                 force: true
             )

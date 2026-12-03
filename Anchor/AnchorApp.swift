@@ -442,7 +442,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         -> NSWindow
     {
         // Use the current required size instead of always using openNotchSize
-        let baseSize = calculateRequiredNotchSize()
+        let baseSize = calculateRequiredNotchSize(for: viewModel)
         let requiredSize = adjustedSizeForScreen(baseSize, screen: screen)
         let roundedWidth = requiredSize.width.rounded()
         let roundedHeight = requiredSize.height.rounded()
@@ -518,45 +518,47 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     
+    private var notchWindowTargets: [(screen: NSScreen, window: NSWindow, model: AnchorViewModel)] {
+        if shouldUseMultiWindow {
+            return windows.compactMap { screen, window in
+                viewModels[screen].map { (screen, window, $0) }
+            }
+        }
+        guard let window,
+              let screen = window.screen ?? NSScreen.screens.first(where: { $0.frame.intersects(window.frame) })
+                ?? NSScreen.main ?? NSScreen.screens.first else { return [] }
+        return [(screen, window, vm)]
+    }
+
     private func updateWindowSizeIfNeeded() {
-        // Calculate required size based on current state
-        let requiredSize = calculateRequiredNotchSize()
-        let animateResize = shouldAnimateResize(for: requiredSize)
-        resizeWindows(to: requiredSize, animated: animateResize, force: false)
+        for (screen, window, model) in notchWindowTargets {
+            let target = adjustedSizeForScreen(calculateRequiredNotchSize(for: model), screen: screen)
+            resizeWindow(window, on: screen, to: target, animated: shouldAnimateResize(for: target))
+        }
     }
 
     private var tabSwitchResizeTask: Task<Void, Never>?
 
     private func updateWindowSizeForTabSwitch() {
-        let requiredSize = calculateRequiredNotchSize()
-        let currentWindowSize = windows.values.first?.frame.size ?? window?.frame.size ?? .zero
         tabSwitchResizeTask?.cancel()
-
-        if requiredSize.width >= currentWindowSize.width && requiredSize.height >= currentWindowSize.height {
-            resizeWindows(to: requiredSize, animated: false, force: true)
-        } else if requiredSize.width > currentWindowSize.width || requiredSize.height > currentWindowSize.height {
-            // One dimension grew, one shrank: expand the smaller dimension immediately to avoid clipping, then shrink after animation
-            let expandedSize = CGSize(
-                width: max(requiredSize.width, currentWindowSize.width),
-                height: max(requiredSize.height, currentWindowSize.height)
-            )
-            resizeWindows(to: expandedSize, animated: false, force: true)
-            tabSwitchResizeTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 350_000_000)
-                guard !Task.isCancelled else { return }
-                self.resizeWindows(to: requiredSize, animated: false, force: true)
-            }
-        } else {
-            // Shrinking: wait for SwiftUI 0.35s transition before shrinking the NSWindow frame
-            tabSwitchResizeTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 350_000_000)
-                guard !Task.isCancelled else { return }
-                self.resizeWindows(to: requiredSize, animated: false, force: true)
-            }
+        var needsDelayedShrink = false
+        for (screen, window, model) in notchWindowTargets {
+            let required = adjustedSizeForScreen(calculateRequiredNotchSize(for: model), screen: screen)
+            let current = window.frame.size
+            let expanded = CGSize(width: max(required.width, current.width), height: max(required.height, current.height))
+            resizeWindow(window, on: screen, to: expanded, animated: false)
+            needsDelayedShrink = needsDelayedShrink || expanded != required
+        }
+        guard needsDelayedShrink else { return }
+        tabSwitchResizeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled else { return }
+            // A display may have opened or received an alert during the tab transition.
+            self?.updateWindowSizeIfNeeded()
         }
     }
-    
-    private func calculateRequiredNotchSize() -> CGSize {
+
+    private func calculateRequiredNotchSize(for vm: AnchorViewModel) -> CGSize {
         // Check if inline sneak peek is showing and notch is closed
         let airPodsListeningModeSneakActive = vm.notchState == .closed &&
                                       coordinator.sneakPeek.show &&
@@ -626,8 +628,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
         if vm.notchState == .closed && SystemAlertManager.shared.visibleAlert != nil && !vm.hideOnClosed {
             let horizontalPadding = cornerRadiusInsets.closed.bottom * 2
-            let width = vm.closedNotchSize.width + 260 + horizontalPadding
-            return addShadowPadding(to: CGSize(width: width, height: vm.effectiveClosedNotchHeight), isMinimalistic: Defaults[.enableMinimalisticUI])
+            let width = max(vm.closedNotchSize.width, SystemAlertLiveActivity.noticeWidth + horizontalPadding)
+            return addShadowPadding(to: CGSize(width: width, height: SystemAlertLiveActivity.noticeHeight), isMinimalistic: Defaults[.enableMinimalisticUI])
         }
         
         // Use minimalistic or normal size based on settings
@@ -657,27 +659,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return adjusted
     }
 
-    func ensureWindowSize(_ size: CGSize, animated: Bool, force: Bool = false) {
-        resizeWindows(to: size, animated: animated, force: force)
-    }
-
-    private func resizeWindows(to size: CGSize, animated: Bool, force: Bool) {
-        guard size.width > 0, size.height > 0 else { return }
-
-        if shouldUseMultiWindow {
-            for (screen, window) in windows {
-                let screenSize = adjustedSizeForScreen(size, screen: screen)
-                if force || window.frame.size != screenSize {
-                    resizeWindow(window, on: screen, to: screenSize, animated: animated)
-                }
-            }
-        } else if let window {
-            let screen = window.screen ?? NSScreen.screens.first { $0.frame.intersects(window.frame) } ?? NSScreen.main ?? NSScreen.screens.first
-            guard let screen else { return }
-            let screenSize = adjustedSizeForScreen(size, screen: screen)
-            if force || window.frame.size != screenSize {
-                resizeWindow(window, on: screen, to: screenSize, animated: animated)
-            }
+    func ensureWindowSize(_ size: CGSize, for model: AnchorViewModel, animated: Bool, force: Bool = false) {
+        guard size.width > 0, size.height > 0,
+              let target = notchWindowTargets.first(where: { $0.model === model }) else { return }
+        let screenSize = adjustedSizeForScreen(size, screen: target.screen)
+        if force || target.window.frame.size != screenSize {
+            resizeWindow(target.window, on: target.screen, to: screenSize, animated: animated)
         }
     }
 

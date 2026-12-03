@@ -168,8 +168,8 @@ struct ContentView: View {
 
         if vm.notchState == .closed && systemAlertManager.visibleAlert != nil && !vm.hideOnClosed {
             return CGSize(
-                width: vm.closedNotchSize.width + 260 + notchHorizontalPadding * 2,
-                height: vm.effectiveClosedNotchHeight
+                width: max(vm.closedNotchSize.width, SystemAlertLiveActivity.noticeWidth + notchHorizontalPadding * 2),
+                height: SystemAlertLiveActivity.noticeHeight
             )
         }
 
@@ -384,10 +384,70 @@ struct ContentView: View {
         return currentScreenName == targetScreenName
     }
 
+    private var blocksHoverOpen: Bool {
+        guard isSneakPeekVisibleOnCurrentScreen else { return false }
+        switch coordinator.sneakPeek.type {
+        case .volume, .brightness, .backlight, .music: return true
+        default: return false
+        }
+    }
+
+    private var openStatusNotice: NotchStatusNotice? {
+        guard vm.notchState == .open, !coordinator.firstLaunch, !lockScreenManager.isLocked else { return nil }
+        if isSneakPeekVisibleOnCurrentScreen {
+            let peek = coordinator.sneakPeek
+            switch peek.type {
+            case .bluetoothAudio:
+                if peek.value < 0, let mode = AirPodsListeningMode.fromHUDSymbol(peek.icon) {
+                    return .init(title: mode.displayName, detail: "Listening mode", icon: peek.icon)
+                }
+                let detail = peek.subtitle.isEmpty ? peek.title : [peek.title, peek.subtitle].filter { !$0.isEmpty }.joined(separator: " · ")
+                return .init(title: "Audio connected", detail: detail,
+                             icon: peek.icon.isEmpty ? "headphones" : peek.icon)
+            case .mic:
+                let muted = peek.value <= 0
+                return .init(title: muted ? "Microphone muted" : "Microphone unmuted",
+                             detail: "", icon: muted ? "mic.slash" : "mic")
+            case .timer:
+                let name = timerManager.timerName.isEmpty ? "Timer" : timerManager.timerName
+                return .init(title: name, detail: timerManager.formattedRemainingTime(), icon: "timer")
+            case .reminder:
+                if let reminder = reminderManager.activeReminder {
+                    return .init(title: reminder.event.title.isEmpty ? "Reminder" : reminder.event.title,
+                                 detail: reminder.event.start.formatted(date: .omitted, time: .shortened),
+                                 icon: peek.icon.isEmpty ? "calendar" : peek.icon)
+                }
+            case .claudeUsage:
+                if !peek.title.isEmpty, !peek.icon.isEmpty {
+                    return .init(title: peek.title, detail: peek.subtitle, icon: peek.icon,
+                                 tint: peek.accentColor ?? AnchorDesign.text)
+                }
+            case .contrast:
+                let percentage = Double(peek.value).formatted(.percent.precision(.fractionLength(0)))
+                return .init(title: "Contrast", detail: percentage,
+                             icon: peek.icon.isEmpty ? "circle.lefthalf.filled" : peek.icon)
+            default: break
+            }
+        }
+        if isBatteryHUDVisibleOnCurrentScreen, let kind = batteryModel.activeTemporaryHUDKind {
+            let title: String
+            let icon: String
+            switch kind {
+            case .charging: (title, icon) = ("Power connected", "bolt.fill")
+            case .disconnected: (title, icon) = ("Power disconnected", "bolt.slash")
+            case .lowBattery: (title, icon) = ("Battery low", "battery.25")
+            case .fullBattery: (title, icon) = ("Battery fully charged", "battery.100")
+            }
+            return .init(title: title, detail: "\(displayedBatteryHUDLevel)%", icon: icon)
+        }
+        return systemAlertManager.visibleAlert.map { .init(alert: $0) }
+    }
+
     /// Whether the notch/island should hide off-screen when closed on a non-notch display.
     /// Temporarily reveals the notch when a sneakPeek HUD (volume, brightness, music, etc.) is active.
     private var shouldHideUntilHover: Bool {
-        hideNonNotchUntilHover && !alwaysShowOnExternalDisplays && isNonNotchScreen && vm.notchState == .closed && !isSneakPeekVisibleOnCurrentScreen
+        hideNonNotchUntilHover && !alwaysShowOnExternalDisplays && isNonNotchScreen && vm.notchState == .closed
+            && !isSneakPeekVisibleOnCurrentScreen && !isBatteryHUDVisibleOnCurrentScreen && systemAlertManager.visibleAlert == nil
     }
 
     /// Whether the fallback top-edge hover detector should run.
@@ -516,6 +576,9 @@ struct ContentView: View {
                         .frame(height: notchScreen?.safeAreaInsets.top ?? 0)
                         .transition(.opacity)
                 }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                NotchStatusNoticeOverlay(notice: openStatusNotice, dismissSystemAlert: systemAlertManager.dismissVisibleAlert)
             }
     }
 
@@ -750,16 +813,6 @@ struct ContentView: View {
                     }
                 }
             }
-            .onChange(of: coordinator.sneakPeek.show) { _, sneakPeekShowing in
-                // When sneak peek finishes, check if user is still hovering and open notch if needed
-                if !sneakPeekShowing {
-                    runAfter(0.2) {
-                        if isHovering && vm.notchState == .closed && !coordinator.isHoverOpenSuppressed {
-                            openNotch()
-                        }
-                    }
-                }
-            }
             .onChange(of: coordinator.currentView) { _, newValue in
                 syncStickyTerminalOutsideClickMonitor()
             }
@@ -822,10 +875,12 @@ struct ContentView: View {
                 }
                 musicControlWindow.clearVisibilityDeadlineIfExpired()
                 musicControlWindow.enqueueSync(forceRefresh: true)
-                syncHiddenEdgeHoverPolling()
                 // Deterministic teardown for borderless panels (`.onDisappear` is
                 // unreliable); the window-cleanup path calls this before closing.
                 vm.onViewTeardown = { performViewTeardown() }
+            }
+            .onChange(of: shouldUseHiddenEdgeHoverPolling, initial: true) { _, _ in
+                syncHiddenEdgeHoverPolling()
             }
             .onChange(of: terminalStickyMode) { _, _ in
                 syncStickyTerminalOutsideClickMonitor()
@@ -976,7 +1031,7 @@ struct ContentView: View {
                             styleOverride: batteryModel.activeTemporaryHUDKind.map { resolvedBatteryNotificationStyle(for: $0) }
                         )
                         .id(batteryModel.activeTemporaryHUDToken)
-                      } else if isSneakPeekVisibleOnCurrentScreen && (Defaults[.inlineHUD] || isAirPodsListeningModeSneak) && (coordinator.sneakPeek.type != .music) && (coordinator.sneakPeek.type != .battery) && (coordinator.sneakPeek.type != .timer) && (coordinator.sneakPeek.type != .reminder) && (coordinator.sneakPeek.type != .claudeUsage) && ((coordinator.sneakPeek.type != .volume && coordinator.sneakPeek.type != .brightness && coordinator.sneakPeek.type != .backlight) || vm.notchState == .closed) {
+                      } else if vm.notchState == .closed && isSneakPeekVisibleOnCurrentScreen && (Defaults[.inlineHUD] || isAirPodsListeningModeSneak) && (coordinator.sneakPeek.type != .music) && (coordinator.sneakPeek.type != .battery) && (coordinator.sneakPeek.type != .timer) && (coordinator.sneakPeek.type != .reminder) && (coordinator.sneakPeek.type != .claudeUsage)  {
                           InlineHUD(type: $coordinator.sneakPeek.type, value: $coordinator.sneakPeek.value, icon: $coordinator.sneakPeek.icon, hoverAnimation: isDynamicIslandMode ? .constant(false) : $isHovering, gestureProgress: $gestureProgress)
                               .transition(
                                   coordinator.sneakPeek.type == .capsLock
@@ -1051,8 +1106,8 @@ struct ContentView: View {
                            )
                        }
                       
-                      if isSneakPeekVisibleOnCurrentScreen {
-                          if (coordinator.sneakPeek.type != .music) && (coordinator.sneakPeek.type != .battery) && (coordinator.sneakPeek.type != .timer) && (coordinator.sneakPeek.type != .reminder) && (coordinator.sneakPeek.type != .capsLock) && (coordinator.sneakPeek.type != .claudeUsage) && !Defaults[.inlineHUD] && !isAirPodsListeningModeSneak && ((coordinator.sneakPeek.type != .volume && coordinator.sneakPeek.type != .brightness && coordinator.sneakPeek.type != .backlight) || vm.notchState == .closed) {
+                      if vm.notchState == .closed && isSneakPeekVisibleOnCurrentScreen {
+                          if (coordinator.sneakPeek.type != .music) && (coordinator.sneakPeek.type != .battery) && (coordinator.sneakPeek.type != .timer) && (coordinator.sneakPeek.type != .reminder) && (coordinator.sneakPeek.type != .capsLock) && (coordinator.sneakPeek.type != .claudeUsage) && !Defaults[.inlineHUD] && !isAirPodsListeningModeSneak  {
                               SystemEventIndicatorModifier(eventType: $coordinator.sneakPeek.type, value: $coordinator.sneakPeek.value, icon: $coordinator.sneakPeek.icon, sendEventBack: { _ in
                                   //
                               })
@@ -1745,7 +1800,9 @@ struct ContentView: View {
                 try? await Task.sleep(for: .milliseconds(50))
             }
 
-            self.hiddenEdgeHoverPollingTask = nil
+            if !Task.isCancelled {
+                self.hiddenEdgeHoverPollingTask = nil
+            }
         }
     }
 
@@ -1886,25 +1943,11 @@ struct ContentView: View {
                 try? await Task.sleep(for: .seconds(Defaults[.minimumHoverDuration]))
                 guard !Task.isCancelled else { return }
 
-                // A sneak-peek HUD (volume, brightness, caps lock, music …)
-                // blocks hover-open, and it is transient — so wait it out
-                // rather than giving up. Bailing on it is why hovering
-                // "sometimes" did nothing: change the volume, hover the notch
-                // while that HUD is still on screen, and the whole gesture was
-                // discarded with no retry, so only moving away and hovering
-                // again worked. It was checked twice — once before the task was
-                // even scheduled, once after the dwell — so a HUD appearing at
-                // either moment killed the open.
-                //
-                // `isHoverOpenSuppressed` is deliberately NOT waited out: it is
-                // set when the terminal view closes, precisely to stop the
-                // notch reopening under the pointer, so honouring it means
-                // bailing. The deadline keeps a stuck sneak-peek from leaving
-                // this polling forever while the pointer rests on the notch.
+                // Give closed-only controls time to finish. Status notices follow the notch into the open layout.
                 let deadline = Date().addingTimeInterval(5)
                 while !Task.isCancelled {
                     let state = await MainActor.run {
-                        (blocked: self.isSneakPeekVisibleOnCurrentScreen,
+                        (blocked: self.blocksHoverOpen,
                          canStillOpen: self.isHovering && self.vm.notchState == .closed)
                     }
                     guard state.canStillOpen else { return }
@@ -1917,7 +1960,7 @@ struct ContentView: View {
                 await MainActor.run {
                     guard self.vm.notchState == .closed,
                           self.isHovering,
-                          !self.isSneakPeekVisibleOnCurrentScreen,
+                          !self.blocksHoverOpen,
                           !self.coordinator.isHoverOpenSuppressed else { return }
 
                     if shouldFocusTimerTab {
@@ -2118,7 +2161,7 @@ struct ContentView: View {
 
     
     private func shouldFixSizeForSneakPeek() -> Bool {
-        guard isSneakPeekVisibleOnCurrentScreen else { return false }
+        guard vm.notchState == .closed, isSneakPeekVisibleOnCurrentScreen else { return false }
         let style = resolvedSneakPeekStyle()
         
         // Original logic for other types

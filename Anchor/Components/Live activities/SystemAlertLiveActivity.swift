@@ -19,67 +19,106 @@
 
 import SwiftUI
 
-/// The closed-notch banner for a battery, disk or CPU warning.
-///
-/// This view exists because the alerts had **nowhere to appear**. The manager
-/// posted an `anchorSystemAlert` notification that nothing in the app observed,
-/// and `enableAudioDeviceHUD`'s sibling setting promised a HUD that was never
-/// built — a switch wired to a publisher with no subscriber, which is the same
-/// class of failure as a settings key with no pane.
-///
-/// It follows `EyeBreakLiveActivity` rather than inventing a pattern: the
-/// manager publishes what to show, this draws it, and `ContentView` picks it in
-/// the closed-notch chain. Nothing ticks — an alert is static text until the
-/// manager clears it.
-struct SystemAlertLiveActivity: View {
-    @EnvironmentObject var vm: AnchorViewModel
-    @ObservedObject private var manager = SystemAlertManager.shared
+struct NotchStatusNotice: Equatable {
+    let title: String
+    let detail: String
+    let icon: String
+    var tint: Color = AnchorDesign.text
+    var isSystemAlert = false
 
-    private let wingWidth: CGFloat = 130
+    init(title: String, detail: String, icon: String, tint: Color = AnchorDesign.text, isSystemAlert: Bool = false) {
+        self.title = title
+        self.detail = detail
+        self.icon = icon
+        self.tint = tint
+        self.isSystemAlert = isSystemAlert
+    }
+
+    init(alert: SystemAlertManager.VisibleAlert) {
+        self.init(title: alert.title, detail: alert.detail, icon: alert.icon,
+                  tint: alert.tint, isSystemAlert: true)
+    }
+}
+
+struct NotchStatusNoticeView: View {
+    let notice: NotchStatusNotice
+    var onDismiss: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 9) {
+            Image(systemName: notice.icon)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(notice.tint)
+                .frame(width: 28, height: 28)
+                .background(AnchorDesign.raised, in: Circle())
+                .accessibilityHidden(true)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(notice.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(AnchorDesign.text)
+                if !notice.detail.isEmpty {
+                    Text(notice.detail)
+                        .font(.system(size: 11))
+                        .foregroundStyle(AnchorDesign.muted)
+                }
+            }
+            .lineLimit(1)
+            .accessibilityElement(children: .combine)
+
+            if let onDismiss {
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(AnchorDesign.text)
+                        .frame(width: 23, height: 23)
+                        .background(AnchorDesign.raised, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss notification")
+                .help("Dismiss notification")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(AnchorDesign.surface, in: Capsule())
+        .overlay { Capsule().strokeBorder(AnchorDesign.edge) }
+        .allowsHitTesting(onDismiss != nil)
+    }
+}
+
+struct NotchStatusNoticeOverlay: View {
+    let notice: NotchStatusNotice?
+    let dismissSystemAlert: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var transition: AnyTransition {
+        reduceMotion ? .opacity : AnyTransition.offset(x: 0, y: 5).combined(with: .opacity)
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            if let notice {
+                NotchStatusNoticeView(notice: notice, onDismiss: notice.isSystemAlert ? dismissSystemAlert : nil)
+                    .id(notice.isSystemAlert ? "system-alert" : notice.title)
+                    .transition(transition)
+            }
+        }
+        .frame(maxWidth: SystemAlertLiveActivity.noticeWidth, alignment: .trailing)
+        .padding(12)
+        .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.18), value: notice?.title)
+    }
+}
+
+struct SystemAlertLiveActivity: View {
+    static let noticeHeight: CGFloat = 42
+    static let noticeWidth: CGFloat = 296
+    @ObservedObject private var manager = SystemAlertManager.shared
 
     var body: some View {
         if let alert = manager.visibleAlert {
-            HStack(spacing: 0) {
-                // Leading wing: icon + alert title
-                HStack(spacing: 6) {
-                    Image(systemName: alert.icon)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(alert.tint)
-
-                    Text(alert.title)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                }
-                .padding(.leading, 12)
-                .frame(width: wingWidth, height: vm.effectiveClosedNotchHeight, alignment: .leading)
-
-                // Center spacer: keeps content clear of the hardware notch cutout
-                Rectangle()
-                    .fill(.clear)
-                    .frame(width: vm.closedNotchSize.width, height: vm.effectiveClosedNotchHeight)
-
-                // Trailing wing: detail + dismiss button
-                HStack(spacing: 6) {
-                    Text(alert.detail)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.75))
-                        .lineLimit(1)
-
-                    Button {
-                        manager.dismissVisibleAlert()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.5))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Dismiss")
-                }
-                .padding(.trailing, 12)
-                .frame(width: wingWidth, height: vm.effectiveClosedNotchHeight, alignment: .trailing)
-            }
-            .frame(height: vm.effectiveClosedNotchHeight)
+            NotchStatusNoticeView(notice: .init(alert: alert), onDismiss: manager.dismissVisibleAlert)
+                .frame(width: Self.noticeWidth, height: Self.noticeHeight, alignment: .center)
         }
     }
 }

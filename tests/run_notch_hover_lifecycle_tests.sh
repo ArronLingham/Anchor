@@ -29,6 +29,17 @@ transitions = transitions.replace("DispatchQueue.main.asyncAfter(deadline: .now(
 (output / "IslandLockMethods.swift").write_text(
     "import Foundation\n\nextension IslandLockFixture {\n" + transitions + "}\n"
 )
+
+start = delegate.index("    private var notchWindowTargets:")
+end = delegate.index("    private func calculateRequiredNotchSize", start)
+resize = delegate[start:end].replace("    private func updateWindowSize", "    func updateWindowSize")
+resize = resize.replace("    private var tabSwitchResizeTask: Task<Void, Never>?\n", "")
+resize = resize.replace("try? await Task.sleep(for: .milliseconds(350))", "await self?.waitForTabTransition()")
+start = delegate.index("    func ensureWindowSize")
+end = delegate.index("    private func resizeWindow(", start)
+(output / "NotchResizeMethods.swift").write_text(
+    "import Foundation\n\nextension NotchResizeFixture {\n" + resize + delegate[start:end] + "}\n"
+)
 PY
-xcrun swiftc -swift-version 5 "$output"/{NotchHoverManager,IslandLockMethods}.swift Anchor/Managers/Input/NotchHoverGeometry.swift tests/NotchHoverLifecycleTests.swift -o "$output/check"
+xcrun swiftc -swift-version 5 "$output"/{NotchHoverManager,IslandLockMethods,NotchResizeMethods}.swift Anchor/Managers/Input/NotchHoverGeometry.swift tests/NotchHoverLifecycleTests.swift -o "$output/check"
 "$output/check"

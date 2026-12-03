@@ -1956,13 +1956,16 @@ class BluetoothAudioManager: ObservableObject {
         }
 
         let generation = connectionAlertGeneration
+        let batterySubtitle = batteryLevel.map { "\(clampBatteryPercentage($0))%" } ?? ""
         Task { @MainActor [weak self] in
             self?.coordinator.toggleSneakPeek(
                 status: true,
                 type: .bluetoothAudio,
                 duration: 2.5,
                 value: batteryValue,
-                icon: device.deviceType.sfSymbol
+                icon: device.deviceType.sfSymbol,
+                title: device.name,
+                subtitle: batterySubtitle
             ) { [weak self] in
                 guard let self, self.connectionAlertGeneration == generation,
                       Defaults[.showBluetoothDeviceConnections],
