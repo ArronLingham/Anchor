@@ -114,6 +114,8 @@ final class BetterDisplayManager: ObservableObject {
     // MARK: Private
 
     private var osdObserver: NSObjectProtocol?
+    private let settingsEpoch = BetterDisplaySettingsEpoch()
+    private var osdRegistration: (id: UUID, settings: UUID)?
     private var responseObserver: NSObjectProtocol?
     private var workspaceObserver: NSObjectProtocol?
     private var workspaceTermObserver: NSObjectProtocol?
@@ -186,7 +188,11 @@ final class BetterDisplayManager: ObservableObject {
     // MARK: - OSD Listening
 
     private func startListening() {
-        guard osdObserver == nil else { return }
+        let epoch = settingsEpoch.current
+        guard osdRegistration?.settings != epoch || osdObserver == nil else { return }
+        stopListening()
+        let registration = UUID()
+        osdRegistration = (registration, epoch)
 
         osdObserver = DistributedNotificationCenter.default().addObserver(
             forName: Self.osdNotificationName,
@@ -194,7 +200,8 @@ final class BetterDisplayManager: ObservableObject {
             queue: .main
         ) { [weak self] notification in
             Task { @MainActor in
-                self?.handleOSDNotification(notification)
+                guard let self, self.acceptsOSD(registration) else { return }
+                self.handleOSDNotification(notification)
             }
         }
 
@@ -202,11 +209,16 @@ final class BetterDisplayManager: ObservableObject {
     }
 
     private func stopListening() {
+        osdRegistration = nil
         if let observer = osdObserver {
             DistributedNotificationCenter.default().removeObserver(observer)
             osdObserver = nil
             NSLog("⏹ BetterDisplay OSD listener stopped")
         }
+    }
+
+    private func acceptsOSD(_ id: UUID) -> Bool {
+        osdRegistration?.id == id && osdRegistration?.settings == settingsEpoch.current && canSendRequest
     }
 
     // MARK: - OSD Handling
@@ -417,8 +429,7 @@ final class BetterDisplayManager: ObservableObject {
         parameters: [String: String?],
         completion: (@MainActor @Sendable (BetterDisplayResponseData?) -> Void)? = nil
     ) {
-        guard isRunning else {
-            NSLog("⚠️ BetterDisplay sendRequest skipped — app is not running")
+        guard canSendRequest else {
             completion?(nil)
             return
         }
@@ -488,6 +499,8 @@ final class BetterDisplayManager: ObservableObject {
             completion?(nil)
         }
     }
+
+    private var canSendRequest: Bool { isBetterDisplayIntegrationEnabled && isRunning }
 
     // MARK: - Workspace Observer (detect install/uninstall)
 
@@ -567,19 +580,16 @@ final class BetterDisplayManager: ObservableObject {
     }
 
     private func setupSettingsObserver() {
-        Defaults.publisher(.enableThirdPartyDDCIntegration, options: [])
+        Publishers.Merge(
+            Defaults.publisher(.enableThirdPartyDDCIntegration, options: [])
+                .filter { $0.oldValue != $0.newValue }.map { _ in () },
+            Defaults.publisher(.thirdPartyDDCProvider, options: [])
+                .filter { $0.oldValue != $0.newValue }.map { _ in () }
+        )
+            .map { [settingsEpoch] in settingsEpoch.retire() }
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                Task { @MainActor in
-                    self?.refreshListeningState()
-                }
-            }
-            .store(in: &cancellables)
-
-        Defaults.publisher(.thirdPartyDDCProvider, options: [])
-            .sink { [weak self] _ in
-                Task { @MainActor in
-                    self?.refreshListeningState()
-                }
+                self?.refreshListeningState()
             }
             .store(in: &cancellables)
     }
@@ -602,4 +612,13 @@ final class BetterDisplayManager: ObservableObject {
         }
         cancellables.removeAll()
     }
+}
+
+private final class BetterDisplaySettingsEpoch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var id = UUID()
+
+    var current: UUID { lock.withLock { id } }
+
+    func retire() { lock.withLock { id = UUID() } }
 }

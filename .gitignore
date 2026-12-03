@@ -100,6 +100,7 @@ __pycache__/
 !/tests/run_focus_detection_lifecycle_tests.sh
 !/tests/AirPlayPresentationLifecycleTests.swift
 !/tests/run_airplay_presentation_lifecycle_tests.sh
+!/tests/run_betterdisplay_lifecycle_tests.sh
 !/tests/CleanerSchedulerDisablementTests.swift
 !/tests/run_cleaner_scheduler_disablement_tests.sh
 !/tests/NativeShelfTests.swift
