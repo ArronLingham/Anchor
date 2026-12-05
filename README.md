@@ -267,6 +267,12 @@ It derives interval CPU from cumulative CPU time, reports RSS in MiB, and reject
 
 ## Development
 
+AI coding agents must read and follow [the repository workflow](AGENTS.md) before modifying Anchor. The full workflow and project guidance live in that file. Claude Code and Gemini CLI import it through their project instruction files. The Copilot repository instructions direct clients to the same file.
+
+Open a workspace at the checkout root for agent clients that scope instructions to the workspace. From a subdirectory or worktree, find its root with `git rev-parse --show-toplevel`. The workflow applies on branches and checkouts that include it. Clients with instruction loading disabled, restricted, or truncated must read the file directly.
+
+Run `python3 scripts/check-agent-instructions.py` to check the tracked entry points and the size of the root instructions. GitHub Actions runs this check when the instruction files or check change. Tool configuration and agent behaviour determine whether the workflow is read and followed.
+
 | Path | Purpose |
 | --- | --- |
 | `Anchor/` | Host app, native views, managers, audio processing, and resources. |

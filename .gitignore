@@ -51,6 +51,8 @@ __pycache__/
 /docs/
 /*.md
 !/AGENTS.md
+!/CLAUDE.md
+!/GEMINI.md
 !/README.md
 /.github/instructions/
 /.github/assets/
@@ -81,6 +83,7 @@ __pycache__/
 
 # Keep the maintained tooling; leave ad hoc local experiments untracked.
 /scripts/*
+!/scripts/check-agent-instructions.py
 !/scripts/measure.sh
 !/scripts/regen-settings-indexes.sh
 !/scripts/settings_index.py

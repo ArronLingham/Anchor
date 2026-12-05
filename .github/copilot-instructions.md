@@ -1,0 +1,1 @@
+Before modifying Anchor, read and follow the complete [root AGENTS.md](../AGENTS.md) from the current checkout. It is Anchor's authoritative workflow for every code change. If your client did not load it, open it directly before editing.

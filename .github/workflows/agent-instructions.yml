@@ -1,0 +1,33 @@
+name: Agent instructions
+
+on:
+  pull_request:
+    paths:
+      - AGENTS.md
+      - CLAUDE.md
+      - GEMINI.md
+      - README.md
+      - .github/copilot-instructions.md
+      - .github/workflows/agent-instructions.yml
+      - scripts/check-agent-instructions.py
+  push:
+    paths:
+      - AGENTS.md
+      - CLAUDE.md
+      - GEMINI.md
+      - README.md
+      - .github/copilot-instructions.md
+      - .github/workflows/agent-instructions.yml
+      - scripts/check-agent-instructions.py
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/check-agent-instructions.py
