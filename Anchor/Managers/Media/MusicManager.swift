@@ -483,6 +483,9 @@ class MusicManager: ObservableObject {
     @Published var artistName: String = ""
     @Published var albumArt: NSImage = defaultImage
     @Published var isPlaying = false
+    @Published private(set) var showsPhysicalTrackNotice = false
+    private var trackNotice = NotchTrackNotice()
+    private var trackNoticeDismissal: Task<Void, Never>?
     @Published var album: String = ""
     @Published var isPlayerIdle: Bool = true
     @Published var isCurrentTrackExplicit: Bool = false
@@ -672,6 +675,8 @@ class MusicManager: ObservableObject {
 
     @MainActor
     private func stopPlaybackMonitoring() {
+        trackNotice = NotchTrackNotice()
+        dismissPhysicalTrackNotice()
         playbackSession = nil
         playbackStartup?.cancel()
         playbackStartup = nil
@@ -924,6 +929,20 @@ class MusicManager: ObservableObject {
 
         if state.album != self.album {
             self.album = state.album
+        }
+
+        switch trackNotice.update(state) {
+        case .show:
+            trackNoticeDismissal?.cancel()
+            if !showsPhysicalTrackNotice { showsPhysicalTrackNotice = true }
+            trackNoticeDismissal = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .seconds(NotchTrackNotice.duration)) }
+                catch { return }
+                guard !Task.isCancelled else { return }
+                self?.dismissPhysicalTrackNotice()
+            }
+        case .hide: dismissPhysicalTrackNotice()
+        case .unchanged: break
         }
 
         // Handle artwork and visual transitions for changed content
@@ -1299,6 +1318,13 @@ class MusicManager: ObservableObject {
                 }
             }
         }
+    }
+
+    @MainActor
+    private func dismissPhysicalTrackNotice() {
+        trackNoticeDismissal?.cancel()
+        trackNoticeDismissal = nil
+        if showsPhysicalTrackNotice { showsPhysicalTrackNotice = false }
     }
 
     private func updateSneakPeek() {

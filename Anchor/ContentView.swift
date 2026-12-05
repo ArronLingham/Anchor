@@ -78,7 +78,6 @@ struct ContentView: View {
     @Default(.enableScreenRecordingDetection) var enableScreenRecordingDetection
     @Default(.enableCapsLockIndicator) var enableCapsLockIndicator
     @Default(.showStandardMediaControls) var showStandardMediaControls
-    @Default(.showSongMetadataInClosedNotch) private var showClosedSongDetails
     @Default(.externalDisplayStyle) var externalDisplayStyle
     @Default(.hideNonNotchUntilHover) var hideNonNotchUntilHover
     @Default(.alwaysShowOnExternalDisplays) var alwaysShowOnExternalDisplays
@@ -1321,9 +1320,9 @@ struct ContentView: View {
 
     private var showsPhysicalTrackDetails: Bool {
         guard musicManager.isPlaying, !musicManager.songTitle.isEmpty else { return false }
-        if showClosedSongDetails { return true }
-        return (isSneakPeekVisibleOnCurrentScreen && coordinator.sneakPeek.type == .music)
-            || (coordinator.expandingView.show && coordinator.expandingView.type == .music)
+        return musicManager.showsPhysicalTrackNotice
+            || (isSneakPeekVisibleOnCurrentScreen && coordinator.sneakPeek.type == .music
+                && coordinator.sneakPeek.explicitMusicDetails)
     }
 
     private var physicalMusicActivity: some View {

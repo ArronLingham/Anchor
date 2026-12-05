@@ -107,5 +107,31 @@ struct NotchClickRoutingTests {
         check(window.ignoresMouseEvents, "A closed window must release input")
         print("Notch click routing: \(checks) checks passed; no pointer or lock events")
         NotchActivityBackdropTests.run()
+
+        var notice = NotchTrackNotice()
+        var playback = PlaybackState(bundleIdentifier: "test.player", title: "First track")
+        precondition(notice.update(playback) == .unchanged)
+        playback.isPlaying = true
+        precondition(notice.update(playback) == .show)
+        playback.contentIdentifier = "first"
+        playback.artist = "Artist"
+        precondition(notice.update(playback) == .unchanged, "Late metadata must not renew a notice")
+        playback.currentTime = 60
+        precondition(notice.update(playback) == .unchanged, "Seeking must not renew a notice")
+        playback.artwork = Data([1])
+        precondition(notice.update(playback) == .unchanged, "Artwork updates must not renew a notice")
+        playback.contentIdentifier = nil
+        precondition(notice.update(playback) == .unchanged)
+        playback.contentIdentifier = "second"
+        precondition(notice.update(playback) == .show, "Distinct tracks can share a title")
+        playback.isPlaying = false
+        precondition(notice.update(playback) == .hide)
+        precondition(notice.update(playback) == .unchanged)
+        playback.isPlaying = true
+        precondition(notice.update(playback) == .show, "Resuming must show the notice")
+        playback.title = "Another track"
+        playback.contentIdentifier = nil
+        precondition(notice.update(playback) == .show)
+        print("Notch track notice: playback transition and duplicate update checks passed")
     }
 }

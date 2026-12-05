@@ -71,6 +71,7 @@ extension SneakContentType {
 }
 
 struct sneakPeek {
+    var explicitMusicDetails = false
     var show: Bool = false
     var type: SneakContentType = .music
     var value: CGFloat = 0
@@ -296,6 +297,7 @@ class AnchorViewCoordinator: ObservableObject {
         accentColor: Color? = nil,
         styleOverride: SneakPeekStyle? = nil,
         onScreen targetScreen: NSScreen? = nil,
+        explicitMusicDetails: Bool = false,
         shouldDeliver: (() -> Bool)? = nil
     ) {
         var resolvedDuration: TimeInterval
@@ -340,6 +342,7 @@ class AnchorViewCoordinator: ObservableObject {
             var updated = self.sneakPeek
             updated.show = status
             updated.type = type
+            updated.explicitMusicDetails = explicitMusicDetails
             updated.value = value
             updated.icon = icon
             updated.title = title

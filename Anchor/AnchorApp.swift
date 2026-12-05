@@ -1188,7 +1188,8 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             self.coordinator.toggleSneakPeek(
                 status: !self.coordinator.sneakPeek.show,
                 type: .music,
-                duration: 3.0
+                duration: 3.0,
+                explicitMusicDetails: true
             )
         }
 
