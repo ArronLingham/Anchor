@@ -33,22 +33,22 @@ public enum AnchorPalette {
         var nsColor: NSColor { NSColor(srgbRed: red, green: green, blue: blue, alpha: 1) }
     }
 
-    private static let charcoalRGB = RGB(0x1B1B1B)
+    private static let charcoalRGB = RGB(0x1E1E1E)
     private static let whiteRGB = RGB(0xFFFFFF)
-    private static let navyRGB = RGB(0x123152)
-    private static let darkAccentRGB = navyRGB.mixed(with: whiteRGB, fraction: 0.60)
+    private static let accentRGB = RGB(0x305CDE)
+    private static let darkAccentRGB = accentRGB.mixed(with: whiteRGB, fraction: 0.60)
 
     public static let charcoal = charcoalRGB.color
     public static let white = whiteRGB.color
-    public static let accent = navyRGB.color
-    public static let accentNSColor = navyRGB.nsColor
+    public static let accent = accentRGB.color
+    public static let accentNSColor = accentRGB.nsColor
     public static let onAccent = white
     public static let accentOnDark = darkAccentRGB.color
 
-    /// Navy is a fill on dark surfaces. Thin strokes and accent text use a
+    /// Royal blue is a fill on dark surfaces. Thin strokes and accent text use a
     /// lighter shade so they are still distinguishable against charcoal.
     public static let accentInk = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? darkAccentRGB.nsColor : navyRGB.nsColor
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? darkAccentRGB.nsColor : accentRGB.nsColor
     })
 
     public static func accentInk(for scheme: ColorScheme) -> Color {
@@ -87,7 +87,11 @@ public enum AnchorPalette {
             : charcoalRGB.mixed(with: whiteRGB, fraction: 0.27).color
     }
 
+    public static func selectedAccentInk(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? onAccent : accent
+    }
+
     public static func selection(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? accent : navyRGB.mixed(with: whiteRGB, fraction: 0.88).color
+        scheme == .dark ? accent : accentRGB.mixed(with: whiteRGB, fraction: 0.88).color
     }
 }

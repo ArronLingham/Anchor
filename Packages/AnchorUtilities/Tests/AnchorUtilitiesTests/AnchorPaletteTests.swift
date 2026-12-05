@@ -5,9 +5,9 @@ import XCTest
 
 final class AnchorPaletteTests: XCTestCase {
     func testCoreColoursMatchTheBrand() throws {
-        try assertRGB(AnchorPalette.charcoal, red: 27, green: 27, blue: 27)
+        try assertRGB(AnchorPalette.charcoal, red: 30, green: 30, blue: 30)
         try assertRGB(AnchorPalette.white, red: 255, green: 255, blue: 255)
-        try assertRGB(AnchorPalette.accent, red: 18, green: 49, blue: 82)
+        try assertRGB(AnchorPalette.accent, red: 48, green: 92, blue: 222)
     }
 
     func testPrimaryActionsAndSelectedRowsHaveReadableText() throws {
@@ -21,7 +21,7 @@ final class AnchorPaletteTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(try contrast(ink, selected), 4.5)
             XCTAssertGreaterThanOrEqual(try contrast(AnchorPalette.muted(for: scheme), surface), 4.5)
             XCTAssertGreaterThanOrEqual(try contrast(focus, surface), 4.5)
-            XCTAssertGreaterThanOrEqual(try contrast(focus, selected), 4.5)
+            XCTAssertGreaterThanOrEqual(try contrast(AnchorPalette.selectedAccentInk(for: scheme), selected), 4.5)
         }
     }
 

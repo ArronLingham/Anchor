@@ -559,6 +559,7 @@ struct CommandBarView: View {
 
     private func row(_ entry: CommandBarEntry, index: Int) -> some View {
         let isSelected = index == service.selectedIndex
+        let rowInk = isSelected ? AnchorPalette.selectedAccentInk(for: chromeScheme) : accentInk
         return Button {
             // By identity, not by position: a background load can rebuild the
             // list between the click and this call.
@@ -567,31 +568,31 @@ struct CommandBarView: View {
             HStack(spacing: 10) {
                 iconView(entry)
                 VStack(alignment: .leading, spacing: 1.5) {
-                    titleView(entry)
-                    subtitleView(entry)
+                    titleView(entry, matchInk: rowInk)
+                    subtitleView(entry, isSelected: isSelected)
                 }
                 Spacer(minLength: 12)
                 if service.commandIsHeld, index < 9 {
                     // Holding Command turns the list into nine numbered rows.
                     Text("⌘\(index + 1)")
                         .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .foregroundStyle(accentInk)
+                        .foregroundStyle(rowInk)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2.5)
                         .background(
                             AnchorCorners.rectangle(cornerRadius: 5)
-                                .fill(accentInk.opacity(0.12))
+                                .fill(isSelected ? .clear : accentInk.opacity(0.12))
                         )
                 } else if let value = entry.answerValue {
                     Text(value)
                         .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundStyle(accentInk)
+                        .foregroundStyle(rowInk)
                         .monospacedDigit()
                 } else if let shortcut = service.rowShortcut(for: entry)?.displayString
                             ?? entry.shortcut?.displayString ?? entry.menuShortcut {
                     Text(shortcut)
                         .font(.system(size: 10, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(isSelected ? AnchorPalette.text(for: chromeScheme) : .secondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2.5)
                         .background(
@@ -601,7 +602,7 @@ struct CommandBarView: View {
                 }
                 Image(systemName: "return")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(AnchorPalette.text(for: chromeScheme))
                     // Always laid out, only drawn on the selected row: without
                     // the reserved width every row shifted as the selection
                     // moved.
@@ -648,7 +649,7 @@ struct CommandBarView: View {
     /// The title with the letters that actually matched in accent, so the row
     /// shows why it is here. The calculator's result gets the loud treatment.
     @ViewBuilder
-    private func titleView(_ entry: CommandBarEntry) -> some View {
+    private func titleView(_ entry: CommandBarEntry, matchInk: Color) -> some View {
         if entry.isAnswer {
             let font = Font.system(size: 17, weight: .semibold, design: .rounded)
             Text(entry.title)
@@ -668,7 +669,7 @@ struct CommandBarView: View {
                     .truncationMode(.tail)
                     .help(entry.title)
             } else {
-                Text(highlighted(entry.title, offsets: offsets))
+                Text(highlighted(entry.title, offsets: offsets, ink: matchInk))
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -676,12 +677,12 @@ struct CommandBarView: View {
         }
     }
 
-    private func highlighted(_ title: String, offsets: Set<Int>) -> AttributedString {
+    private func highlighted(_ title: String, offsets: Set<Int>, ink: Color) -> AttributedString {
         var result = AttributedString()
         for (index, character) in title.enumerated() {
             var piece = AttributedString(String(character))
             if offsets.contains(index) {
-                piece.foregroundColor = accentInk
+                piece.foregroundColor = ink
                 piece.font = .system(size: 13, weight: .bold)
             } else {
                 piece.foregroundColor = .primary
@@ -692,17 +693,17 @@ struct CommandBarView: View {
     }
 
     @ViewBuilder
-    private func subtitleView(_ entry: CommandBarEntry) -> some View {
+    private func subtitleView(_ entry: CommandBarEntry, isSelected: Bool) -> some View {
         switch entry.trouble {
         case .needsSetup(let featureTitle, _):
             Text(String(format: text.needsSetupFormat, featureTitle))
                 .font(.system(size: 10.5))
-                .foregroundStyle(.orange)
+                .foregroundStyle(isSelected && chromeScheme == .dark ? AnchorPalette.onAccent : .orange)
                 .lineLimit(1)
         case .needsPermission:
             Text(text.needsPermissionHint)
                 .font(.system(size: 10.5))
-                .foregroundStyle(.orange)
+                .foregroundStyle(isSelected && chromeScheme == .dark ? AnchorPalette.onAccent : .orange)
                 .lineLimit(1)
         case nil:
             // A row under a heading that already names its area carries no
@@ -711,7 +712,7 @@ struct CommandBarView: View {
             if !entry.subtitle.isEmpty {
                 Text(entry.subtitle)
                     .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(isSelected ? AnchorPalette.text(for: chromeScheme) : .secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
