@@ -8,9 +8,9 @@ enum Theme {
     /// Near-black background behind the brand mark. Neutral greys into black, no
     /// colour cast, with just a hint of depth so the badge does not read as flat.
     static let spaceGradient = LinearGradient(
-        colors: [Color(white: 0.10),
-                 Color(white: 0.04),
-                 Color.black],
+        colors: [AnchorPalette.surface(for: .dark),
+                 AnchorPalette.charcoal,
+                 AnchorPalette.inset(for: .dark)],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
@@ -70,15 +70,15 @@ enum PanelSurface {
     }
 
     static func baseFill(for scheme: ColorScheme) -> Color {
-        scheme == .light ? Color.white.opacity(0.68) : Color.black.opacity(0.42)
+        AnchorPalette.canvas(for: scheme).opacity(scheme == .light ? 0.75 : 0.68)
     }
 
     static func cardFill(for scheme: ColorScheme) -> Color {
-        scheme == .light ? Color.white.opacity(0.38) : Color.white.opacity(0.075)
+        AnchorPalette.white.opacity(scheme == .light ? 0.38 : 0.075)
     }
 
     static func controlFill(for scheme: ColorScheme) -> Color {
-        scheme == .light ? Color.black.opacity(0.055) : Color.white.opacity(0.085)
+        AnchorPalette.text(for: scheme).opacity(scheme == .light ? 0.055 : 0.085)
     }
 
     /// Raised contrast is asked for by someone who cannot see a hairline at a
@@ -88,22 +88,22 @@ enum PanelSurface {
     static func border(for scheme: ColorScheme) -> Color {
         let raised = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         return scheme == .light
-            ? Color.black.opacity(raised ? 0.24 : 0.09)
-            : Color.white.opacity(raised ? 0.28 : 0.11)
+            ? AnchorPalette.charcoal.opacity(raised ? 0.24 : 0.09)
+            : AnchorPalette.white.opacity(raised ? 0.28 : 0.11)
     }
 
     /// A control that sits ON a glass surface rather than in it: the system's
     /// own round toggles read as physical because they are lighter than what
     /// is behind them and carry their own shadow.
     static func raisedFill(for scheme: ColorScheme) -> Color {
-        scheme == .light ? Color.white.opacity(0.88) : Color.white.opacity(0.14)
+        AnchorPalette.white.opacity(scheme == .light ? 0.88 : 0.14)
     }
 
     static func raisedBorder(for scheme: ColorScheme) -> Color {
         let raised = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
         return scheme == .light
-            ? Color.black.opacity(raised ? 0.22 : 0.07)
-            : Color.white.opacity(raised ? 0.32 : 0.16)
+            ? AnchorPalette.charcoal.opacity(raised ? 0.22 : 0.07)
+            : AnchorPalette.white.opacity(raised ? 0.32 : 0.16)
     }
 
     static func raisedShadow(for scheme: ColorScheme) -> Color {
@@ -215,9 +215,13 @@ private struct PanelGlassSurface: View {
 
     @ViewBuilder
     private var standardSurface: some View {
-        Rectangle()
-            .fill(.regularMaterial)
-            .overlay(Rectangle().fill(PanelSurface.baseFill(for: colorScheme)))
+        if reduceTransparency {
+            Rectangle().fill(AnchorPalette.canvas(for: colorScheme))
+        } else {
+            Rectangle()
+                .fill(.regularMaterial)
+                .overlay(Rectangle().fill(PanelSurface.baseFill(for: colorScheme)))
+        }
     }
 
     /// The panel as a card inside a popover that insets its content (before

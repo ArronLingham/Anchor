@@ -517,11 +517,12 @@ struct PlayerElementView: View {
         return Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: (primary ? 15 : 13) * style.textScale, weight: .semibold))
-                .foregroundStyle(primary ? AnchorDesign.canvas : active ? style.accent : style.ink)
+                .foregroundStyle(primary ? AnchorPalette.onAccent : active ? style.accent : style.ink)
                 .frame(width: circleSize, height: circleSize)
                 .background {
                     if primary || active {
-                        Circle().fill(style.accent.opacity(primary ? 1 : 0.14))
+                        Circle().fill(primary ? AnchorPalette.accent : style.accent.opacity(0.14))
+                            .overlay { Circle().strokeBorder(style.accent.opacity(primary ? 0.72 : 0)) }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

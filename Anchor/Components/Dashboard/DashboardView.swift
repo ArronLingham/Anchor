@@ -102,6 +102,7 @@ struct DashboardView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 15)
                         .foregroundStyle(section == item ? AnchorDesign.text : AnchorDesign.muted)
+                        .background(AnchorPalette.accent.opacity(section == item ? 1 : 0))
                         .overlay(alignment: .bottom) {
                             if section == item {
                                 Rectangle().fill(AnchorDesign.accent).frame(height: 2)

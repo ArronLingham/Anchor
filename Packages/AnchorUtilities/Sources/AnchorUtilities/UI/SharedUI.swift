@@ -131,8 +131,7 @@ struct UninstallFailureNote: View {
 /// sits behind it that such a list over a bright document stops being readable,
 /// and the darker the theme the worse it reads: light text against a page of
 /// white. The plate keeps the frost visible and gives the text something to sit
-/// on. Where the system is already told to reduce transparency it makes the
-/// material opaque by itself, so the plate stays out of the way.
+/// on. Reduce Transparency uses the opaque canvas colour.
 ///
 /// `opacity` fades the material itself, for the one panel that lets the user
 /// choose how much of the screen shows through. Reduce transparency wins over
@@ -159,16 +158,13 @@ struct HUDBackdrop: View {
         reduceTransparency ? 1 : min(max(opacity, 0), 1)
     }
 
-    /// Chosen from the worst case rather than by eye: a panel over a full white
-    /// window in the dark theme, or over a full black one in the light theme,
-    /// with the material assumed to hold nothing back. At these values the
-    /// plate alone carries white text to 4.8:1 and black text to 5.3:1, both
-    /// past the 4.5:1 the accessibility guidelines ask of body text, and the
-    /// real material only ever adds to that.
-    static func plateOpacity(dark: Bool) -> Double { dark ? 0.55 : 0.5 }
+    /// The plate alone supports body text over the opposite extreme (white
+    /// behind charcoal, black behind white), before the material does any work.
+    static func plateOpacity(dark: Bool) -> Double { dark ? 0.86 : 0.62 }
 
     private var plateOpacity: Double {
-        guard contrast == .high, !reduceTransparency else { return 0 }
+        if reduceTransparency { return 1 }
+        guard contrast == .high else { return 0.24 * materialOpacity }
         return Self.plateOpacity(dark: colorScheme == .dark)
     }
 
@@ -190,12 +186,12 @@ struct HUDBackdrop: View {
                 .anchorLiquidGlass(.regular, in: AnchorCorners.rectangle(cornerRadius: cornerRadius))
                 .overlay(
                     AnchorCorners.rectangle(cornerRadius: cornerRadius)
-                        .fill(colorScheme == .dark ? Color.black : Color.white)
+                        .fill(AnchorPalette.canvas(for: colorScheme))
                         .opacity(plateOpacity)
                 )
                 .overlay(
                     AnchorCorners.rectangle(cornerRadius: cornerRadius)
-                        .anchorStrokeBorder(colorScheme == .dark ? Color.white.opacity(0.12) : Color.black.opacity(0.08), lineWidth: 0.8)
+                        .anchorStrokeBorder(AnchorPalette.text(for: colorScheme).opacity(0.12), lineWidth: 0.8)
                 )
         } else {
             classicBackdrop
@@ -210,7 +206,7 @@ struct HUDBackdrop: View {
         HUDBackdropMaterial(cornerRadius: cornerRadius, opacity: materialOpacity)
             .overlay(
                 AnchorCorners.rectangle(cornerRadius: cornerRadius)
-                    .fill(colorScheme == .dark ? Color.black : Color.white)
+                    .fill(AnchorPalette.canvas(for: colorScheme))
                     .opacity(plateOpacity)
             )
     }

@@ -61,7 +61,7 @@ private struct SettingsSectionFocusModifier: ViewModifier {
                                 .fill(Color.accentColor.opacity(0.10))
                                 .overlay {
                                     AnchorCorners.rectangle(cornerRadius: first.cornerRadius)
-                                        .anchorStrokeBorder(Color.accentColor.opacity(0.9), lineWidth: 2)
+                                        .anchorStrokeBorder(AnchorPalette.accentInk.opacity(0.9), lineWidth: 2)
                                         .shadow(color: Color.accentColor.opacity(0.5), radius: 14)
                                 }
                                 .frame(width: rect.width, height: rect.height)

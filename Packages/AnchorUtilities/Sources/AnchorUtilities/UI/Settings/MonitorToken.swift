@@ -40,7 +40,7 @@ struct MonitorToken: View {
                     .anchorCornerContainer(radius: large ? 10 : 8)
         .overlay {
             AnchorCorners.rectangle(cornerRadius: large ? 10 : 8)
-                .anchorStrokeBorder(selected ? Color.accentColor.opacity(0.7) : .clear, lineWidth: 1)
+                .anchorStrokeBorder(selected ? AnchorPalette.accentInk.opacity(0.7) : .clear, lineWidth: 1)
         }
         .popover(isPresented: $showsOptions, arrowEdge: .bottom) {
             VStack(alignment: .leading, spacing: 10) {
@@ -66,7 +66,7 @@ struct MonitorToken: View {
             HStack(spacing: 4) {
                 Button { included.toggle() } label: {
                     Image(systemName: included ? "checkmark.circle.fill" : "circle")
-                        .foregroundStyle(on ? Color.accentColor : .secondary)
+                        .foregroundStyle(on ? AnchorPalette.accentInk : .secondary)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(title)
@@ -102,7 +102,7 @@ struct MonitorToken: View {
                         }
                         Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold))
                     }
-                    .foregroundStyle(on ? Color.accentColor : .secondary)
+                    .foregroundStyle(on ? AnchorPalette.accentInk : .secondary)
                     .padding(.horizontal, 8)
                     .frame(maxHeight: .infinity)
                     .contentShape(Rectangle())

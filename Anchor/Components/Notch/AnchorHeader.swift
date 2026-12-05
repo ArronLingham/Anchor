@@ -17,6 +17,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+import AnchorUtilities
 import Defaults
 import SwiftUI
 
@@ -287,11 +288,12 @@ struct AnchorHeader: View {
             Defaults[.notchPinnedOpen].toggle()
         } label: {
             Capsule()
-                .fill(pinnedOpen ? AnchorDesign.accent : AnchorDesign.surface)
+                .fill(pinnedOpen ? AnchorPalette.accent : AnchorDesign.surface)
                 .frame(width: 30, height: 30)
+                .overlay { Capsule().strokeBorder(AnchorDesign.accent.opacity(pinnedOpen ? 0.72 : 0)) }
                 .overlay {
                     Image(systemName: pinnedOpen ? "pin.fill" : "pin")
-                        .foregroundStyle(pinnedOpen ? AnchorDesign.canvas : AnchorDesign.text)
+                        .foregroundStyle(pinnedOpen ? AnchorPalette.onAccent : AnchorDesign.text)
                         .padding()
                         .imageScale(.medium)
                         .rotationEffect(.degrees(pinnedOpen ? 0 : 32))

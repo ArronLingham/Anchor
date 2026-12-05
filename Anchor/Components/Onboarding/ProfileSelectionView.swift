@@ -26,7 +26,6 @@ struct UserProfile: Identifiable, Hashable {
     let name: String
     let icon: String
     let description: String
-    let gradient: [Color]
 }
 
 struct ProfileSelectionView: View {
@@ -38,29 +37,25 @@ struct ProfileSelectionView: View {
             id: "developer",
             name: String(localized: "Developer"),
             icon: "terminal.fill",
-            description: String(localized: "Code and debug with color picker, stats monitoring, and screen assistant."),
-            gradient: [Color.blue, Color.purple]
+            description: String(localized: "Code and debug with color picker, stats monitoring, and screen assistant.")
         ),
         UserProfile(
             id: "designer",
             name: String(localized: "Designer"),
             icon: "paintbrush.fill",
-            description: String(localized: "Create and design with color picker, mirror, and visual effects."),
-            gradient: [Color.pink, Color.orange]
+            description: String(localized: "Create and design with color picker, mirror, and visual effects.")
         ),
         UserProfile(
             id: "lightuse",
             name: String(localized: "Light Use"),
             icon: "sparkles",
-            description: String(localized: "Simple and minimal interface with just the essentials for everyday tasks."),
-            gradient: [Color.green, Color.mint]
+            description: String(localized: "Simple and minimal interface with just the essentials for everyday tasks.")
         ),
         UserProfile(
             id: "student",
             name: String(localized: "Student"),
             icon: "book.fill",
-            description: String(localized: "Stay organized with calendar, timer, and battery monitoring."),
-            gradient: [Color.indigo, Color.cyan]
+            description: String(localized: "Stay organized with calendar, timer, and battery monitoring.")
         )
     ]
     
@@ -71,7 +66,7 @@ struct ProfileSelectionView: View {
             VStack(spacing: 8) {
                 Image(systemName: "person.3.fill")
                     .font(.system(size: 50))
-                    .foregroundStyle(.linearGradient(colors: [.blue, .purple], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .foregroundStyle(AnchorDesign.text)
                     .padding(.bottom, 8)
                 
                 Text("Choose Your Profile")
@@ -151,14 +146,14 @@ struct ProfileCard: View {
                 HStack {
                     Image(systemName: profile.icon)
                         .font(.system(size: 28))
-                        .foregroundStyle(.linearGradient(colors: profile.gradient, startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .foregroundStyle(isSelected ? AnchorDesign.accent : AnchorDesign.text)
                     
                     Spacer()
                     
                     if isSelected {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.system(size: 22))
-                            .foregroundStyle(.linearGradient(colors: profile.gradient, startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .foregroundStyle(AnchorDesign.accent)
                             .transition(.scale.combined(with: .opacity))
                     }
                 }
@@ -178,23 +173,16 @@ struct ProfileCard: View {
             .frame(height: 160)
             .background(
                 AnchorCorners.rectangle(cornerRadius: 16)
-                    .fill(isSelected ? 
-                          LinearGradient(colors: profile.gradient.map { $0.opacity(0.15) }, startPoint: .topLeading, endPoint: .bottomTrailing) :
-                          LinearGradient(colors: [Color.gray.opacity(0.1)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                    )
+                    .fill(isSelected ? AnchorPalette.accent : AnchorDesign.surface)
             )
             .anchorCornerContainer(radius: 16)
             .overlay(
                 AnchorCorners.rectangle(cornerRadius: 16)
-                    .anchorStrokeBorder(
-                        isSelected ? 
-                        LinearGradient(colors: profile.gradient, startPoint: .topLeading, endPoint: .bottomTrailing) :
-                        LinearGradient(colors: [Color.clear], startPoint: .topLeading, endPoint: .bottomTrailing),
-                        lineWidth: isSelected ? 2 : 0
-                    )
+                    .anchorStrokeBorder(isSelected ? AnchorDesign.accent : AnchorDesign.edge,
+                                        lineWidth: isSelected ? 2 : 1)
             )
             .scaleEffect(isHovering ? 1.02 : 1.0)
-            .shadow(color: isSelected ? profile.gradient[0].opacity(0.3) : .clear, radius: 8, x: 0, y: 4)
+            .shadow(color: isSelected ? AnchorPalette.accent.opacity(0.3) : .clear, radius: 8, x: 0, y: 4)
         }
         .buttonStyle(.plain)
         .onHover { hovering in

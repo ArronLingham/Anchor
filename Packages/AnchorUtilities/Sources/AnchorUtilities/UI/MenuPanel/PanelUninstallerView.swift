@@ -134,7 +134,7 @@ struct PanelUninstallerView: View {
     private var dropZone: some View {
         AnchorCorners.rectangle(cornerRadius: 12)
             .anchorStrokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
-            .foregroundStyle(dropTargeted ? Color.accentColor : Color.secondary.opacity(0.35))
+            .foregroundStyle(dropTargeted ? AnchorPalette.accentInk : Color.secondary.opacity(0.35))
             .background(
                 AnchorCorners.rectangle(cornerRadius: 12)
                     .fill(dropTargeted ? Color.accentColor.opacity(0.08) : Color.primary.opacity(0.025))
@@ -144,7 +144,7 @@ struct PanelUninstallerView: View {
                 VStack(spacing: 6) {
                     Image(systemName: "arrow.down.app")
                         .font(.system(size: 28, weight: .light))
-                        .foregroundStyle(dropTargeted ? Color.accentColor : .secondary)
+                        .foregroundStyle(dropTargeted ? AnchorPalette.accentInk : .secondary)
                     Text(l10n.s.uninstallerDropTitle)
                         .font(.system(size: 12, weight: .semibold))
                     Text(l10n.s.uninstallerDropSubtitle)

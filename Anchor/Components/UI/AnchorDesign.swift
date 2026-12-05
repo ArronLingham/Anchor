@@ -3,14 +3,14 @@ import AnchorUtilities
 import SwiftUI
 
 enum AnchorDesign {
-    static let canvas = Color(white: 34.0 / 255)
-    static let surface = Color(white: 43.0 / 255)
-    static let raised = Color(white: 54.0 / 255)
-    static let inset = Color(white: 25.0 / 255)
-    static let accent = Color.white
-    static let text = Color.white
-    static let muted = Color(white: 0.72)
-    static let edge = Color.white.opacity(0.10)
+    static let canvas = AnchorPalette.charcoal
+    static let surface = AnchorPalette.surface(for: .dark)
+    static let raised = AnchorPalette.raised(for: .dark)
+    static let inset = AnchorPalette.inset(for: .dark)
+    static let accent = AnchorPalette.accentOnDark
+    static let text = AnchorPalette.white
+    static let muted = AnchorPalette.muted(for: .dark)
+    static let edge = text.opacity(0.10)
     static let radius: CGFloat = 22
 }
 
@@ -50,12 +50,14 @@ struct AnchorButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(configuration.role == .destructive ? Color(red: 1, green: 0.52, blue: 0.55) : prominent ? AnchorDesign.canvas : AnchorDesign.text)
+            .foregroundStyle(configuration.role == .destructive ? Color(red: 1, green: 0.52, blue: 0.55) : AnchorPalette.white)
             .padding(.horizontal, 13).padding(.vertical, 8)
             .background {
                 if prominent {
-                    AnchorCorners.rectangle(cornerRadius: 11).fill(AnchorDesign.accent.opacity(configuration.isPressed ? 0.75 : 1))
-                        .shadow(color: AnchorDesign.accent.opacity(0.15), radius: 8, y: 3)
+                    let shape = AnchorCorners.rectangle(cornerRadius: 11)
+                    shape.fill(AnchorPalette.accent)
+                        .overlay { shape.fill(AnchorPalette.white.opacity(configuration.isPressed ? 0.12 : 0)) }
+                        .overlay { shape.anchorStrokeBorder(AnchorDesign.accent.opacity(0.72)) }
                 } else { AnchorSurface(depth: configuration.isPressed ? .inset : .raised, radius: 11) }
             }
             .contentShape(AnchorCorners.rectangle(cornerRadius: 11))
@@ -72,11 +74,12 @@ struct AnchorToggleStyle: ToggleStyle {
             HStack(spacing: 18) {
                 configuration.label.foregroundStyle(AnchorDesign.text)
                 Spacer(minLength: 12)
-                Capsule().fill(configuration.isOn ? AnchorDesign.accent : AnchorDesign.inset)
+                Capsule().fill(configuration.isOn ? AnchorPalette.accent : AnchorDesign.inset)
                     .frame(width: 38, height: 22)
-                    .overlay(Capsule().strokeBorder(.white.opacity(0.13)))
+                    .overlay(Capsule().strokeBorder(configuration.isOn
+                        ? AnchorDesign.accent.opacity(0.72) : AnchorDesign.text.opacity(0.34)))
                     .overlay(alignment: configuration.isOn ? .trailing : .leading) {
-                        Circle().fill(configuration.isOn ? AnchorDesign.canvas : AnchorDesign.accent)
+                        Circle().fill(configuration.isOn ? AnchorPalette.onAccent : AnchorDesign.muted)
                             .frame(width: 16, height: 16).padding(3)
                             .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
                     }
@@ -157,7 +160,7 @@ private struct AnchorFormSection: View {
 struct AnchorThemeModifier: ViewModifier {
     func body(content: Content) -> some View {
         content.preferredColorScheme(.dark).environment(\.colorScheme, .dark)
-            .tint(AnchorDesign.accent).accentColor(AnchorDesign.accent)
+            .tint(AnchorPalette.accent).accentColor(AnchorPalette.accent)
             .foregroundStyle(AnchorDesign.text)
             .buttonStyle(AnchorButtonStyle()).toggleStyle(AnchorToggleStyle())
             .textFieldStyle(AnchorFieldStyle()).groupBoxStyle(AnchorGroupBoxStyle())
@@ -179,7 +182,7 @@ struct AnchorPageHeader: View {
     var body: some View {
         HStack(spacing: 16) {
             Image(systemName: symbol).font(.system(size: 21, weight: .medium))
-                .foregroundStyle(AnchorDesign.accent).frame(width: 50, height: 50)
+                .foregroundStyle(AnchorDesign.text).frame(width: 50, height: 50)
                 .background(AnchorSurface(depth: .raised, radius: 15))
                 .anchorCornerContainer(radius: 15)
             VStack(alignment: .leading, spacing: 5) {

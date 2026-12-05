@@ -158,7 +158,7 @@ struct RadialMenuSettings: View {
                                   systemImage: "chevron.backward")
                         }
                         .buttonStyle(.plain)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(AnchorPalette.accentInk)
                     }
                     if level.isEmpty {
                         Text(text.emptyCaption)
@@ -911,7 +911,7 @@ private struct RadialItemEditor: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(AnchorPalette.accentInk)
                 }
             }
 
@@ -1180,7 +1180,7 @@ private struct RadialSymbolPicker: View {
             )
             .overlay(
                 AnchorCorners.rectangle(cornerRadius: 7)
-                    .anchorStrokeBorder(selected ? Color.accentColor.opacity(0.75) : Color.secondary.opacity(0.13),
+                    .anchorStrokeBorder(selected ? AnchorPalette.accentInk.opacity(0.75) : Color.secondary.opacity(0.13),
                                   lineWidth: selected ? 1.2 : 1)
             )
         }

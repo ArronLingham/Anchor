@@ -747,9 +747,9 @@ struct NotchSettings: View {
                 Image(systemName: symbol).font(.system(size: 20, weight: .medium))
                 Text(title).font(.system(size: 11, weight: .medium)).lineLimit(2).multilineTextAlignment(.center)
             }.frame(maxWidth: .infinity, minHeight: 68).padding(8)
-                .foregroundStyle(selected ? Color.accentColor : .primary)
+                .foregroundStyle(selected ? AnchorPalette.accentInk : .primary)
                 .background(selected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.06), in: AnchorCorners.rectangle(cornerRadius: 12))
-                .overlay { AnchorCorners.rectangle(cornerRadius: 12).anchorStrokeBorder(selected ? Color.accentColor.opacity(0.7) : .clear, lineWidth: 1) }
+                .overlay { AnchorCorners.rectangle(cornerRadius: 12).anchorStrokeBorder(selected ? AnchorPalette.accentInk.opacity(0.7) : .clear, lineWidth: 1) }
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -761,9 +761,9 @@ struct NotchSettings: View {
                 NotchSilhouetteSample(silhouette: item)
                 Text(title).font(.system(size: 11, weight: .medium)).lineLimit(2).multilineTextAlignment(.center)
             }.frame(maxWidth: .infinity, minHeight: 68).padding(8)
-                .foregroundStyle(selected ? Color.accentColor : .primary)
+                .foregroundStyle(selected ? AnchorPalette.accentInk : .primary)
                 .background(selected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.06), in: AnchorCorners.rectangle(cornerRadius: 12))
-                .overlay { AnchorCorners.rectangle(cornerRadius: 12).anchorStrokeBorder(selected ? Color.accentColor.opacity(0.7) : .clear, lineWidth: 1) }
+                .overlay { AnchorCorners.rectangle(cornerRadius: 12).anchorStrokeBorder(selected ? AnchorPalette.accentInk.opacity(0.7) : .clear, lineWidth: 1) }
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -912,7 +912,7 @@ struct NotchSettings: View {
                 Button(reason, action: fix)
                     .buttonStyle(.plain)
                     .font(.caption2)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(AnchorPalette.accentInk)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }

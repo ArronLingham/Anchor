@@ -404,7 +404,7 @@ struct MenuPanelView: View {
                 }
                 .buttonStyle(.plain)
                 .focused($focusedSection, equals: id)
-                .foregroundStyle(isActive ? (notchSize != nil ? Color.white : Color.accentColor) : Color.secondary.opacity(0.86))
+                .foregroundStyle(isActive ? (notchSize != nil ? Color.white : AnchorPalette.accentInk) : Color.secondary.opacity(0.86))
                 .background(
                     AnchorCorners.rectangle(cornerRadius: 8)
                         .fill(isActive ? navigationActiveFill : Color.clear)
@@ -565,7 +565,7 @@ private struct MenuPanelHeader: View {
     }
 
     private var markTint: Color {
-        colorScheme == .light ? Color(white: 0.03) : .white
+        AnchorPalette.text(for: colorScheme)
     }
 }
 
@@ -1320,7 +1320,7 @@ struct QuickControlsSection: View {
                 Spacer(minLength: 0)
                 Text("\(enabledCount)/\(categoryItems.count)")
                     .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                    .foregroundStyle(enabledCount > 0 ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(enabledCount > 0 ? AnchorPalette.accentInk : Color.secondary)
                     .monospacedDigit()
             }
             .contentShape(Rectangle())
@@ -2944,7 +2944,7 @@ struct KeepAwakeCard: View {
     private func automationSystemBadge(_ icon: String) -> some View {
         Image(systemName: icon)
             .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(Color.accentColor)
+            .foregroundStyle(AnchorPalette.accentInk)
             .frame(width: 17, height: 17)
             .background(Circle().fill(Color.accentColor.opacity(0.12)))
     }
@@ -3232,13 +3232,15 @@ struct KeepAwakeChipStyle: ButtonStyle {
             .font(.system(size: 11, weight: .medium))
             .monospacedDigit()
             .lineLimit(1)
-            .foregroundStyle(isSelected ? Color.white : Color.primary)
+            .foregroundStyle(isSelected ? AnchorPalette.onAccent : Color.primary)
             .padding(.horizontal, 8)
             .frame(minHeight: 22)
             .frame(maxWidth: .infinity)
             .background(Capsule().fill(isSelected
-                ? Color.accentColor.opacity(configuration.isPressed ? 0.8 : 1)
+                ? AnchorPalette.accent
                 : Color.primary.opacity(configuration.isPressed ? 0.16 : 0.07)))
+            .overlay(Capsule().strokeBorder(AnchorPalette.accentInk.opacity(isSelected ? 0.72 : 0)))
+            .overlay(Capsule().fill(AnchorPalette.white.opacity(isSelected && configuration.isPressed ? 0.12 : 0)))
             .contentShape(Capsule())
     }
 }

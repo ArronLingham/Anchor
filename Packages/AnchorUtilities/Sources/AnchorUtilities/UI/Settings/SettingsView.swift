@@ -62,6 +62,7 @@ public struct SettingsView: View {
     @ObservedObject private var l10n = L10n.shared
     @ObservedObject private var router = SettingsRouter.shared
     @ObservedObject private var features = FeatureRuntime.shared
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage(DefaultsKey.superKeySource, store: UtilityPreferences.standard) private var superKeySourceRaw =
         SuperKeySource.capsLock.rawValue
     @State private var searchQuery = ""
@@ -171,6 +172,7 @@ public struct SettingsView: View {
                     .settingsSectionFocus(for: router.page)
                     .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
             }
+            .background(AnchorPalette.canvas(for: colorScheme))
         }
         .navigationSplitViewStyle(.balanced)
         .toolbar {
@@ -333,7 +335,7 @@ public struct SettingsView: View {
                             HStack(spacing: 9) {
                             Image(systemName: item.icon)
                                 .foregroundStyle(selectedID == item.id
-                                    ? AnyShapeStyle(.primary) : AnyShapeStyle(.tint))
+                                    ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                                 .frame(width: 18)
                             Text(item.title)
                         }
@@ -834,7 +836,7 @@ struct ReleaseNotesSettings: View {
         HStack(alignment: .top, spacing: 9) {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(AnchorPalette.accentInk)
                 .frame(width: 18, alignment: .center)
             Text(l10n.s.obWhatsNewFallback)
                 .font(.system(size: 12.5))
@@ -869,7 +871,7 @@ struct ReleaseNotesSettings: View {
             HStack(alignment: .top, spacing: 9) {
                 Image(systemName: iconName(for: sectionTitle))
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(AnchorPalette.accentInk)
                     .frame(width: 18, alignment: .center)
                 Text(text)
                     .font(.system(size: 12.5))
@@ -1069,7 +1071,7 @@ struct SupportSettings: View {
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.large)
-        .tint(Color(red: 0.35, green: 0.40, blue: 0.94))
+        .tint(AnchorPalette.accent)
     }
 
     private var socialButton: some View {
@@ -1308,14 +1310,27 @@ private struct SidebarSearchField: View {
 
 private extension View {
     func searchResultRowStyle(isSelected: Bool) -> some View {
-        frame(maxWidth: .infinity, alignment: .leading)
+        modifier(SettingsSearchRowStyle(isSelected: isSelected))
+    }
+}
+
+private struct SettingsSearchRowStyle: ViewModifier {
+    let isSelected: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        content.frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .padding(.vertical, 4)
             .padding(.horizontal, 6)
-            .foregroundStyle(isSelected ? Color.accentColor : Color.primary)
+            .foregroundStyle(AnchorPalette.text(for: colorScheme))
             .background {
                 AnchorCorners.rectangle(cornerRadius: 6)
-                    .fill(isSelected ? Color.accentColor.opacity(0.18) : .clear)
+                    .fill(isSelected ? AnchorPalette.selection(for: colorScheme) : .clear)
+                    .overlay {
+                        AnchorCorners.rectangle(cornerRadius: 6)
+                            .anchorStrokeBorder(AnchorPalette.accentInk.opacity(isSelected ? 0.72 : 0))
+                    }
             }
     }
 }

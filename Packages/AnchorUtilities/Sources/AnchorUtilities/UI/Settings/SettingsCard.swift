@@ -83,7 +83,7 @@ struct SettingsRow<Accessory: View>: View {
         if let symbol {
             Image(systemName: symbol)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(AnchorPalette.accentInk)
                 .frame(width: 26, height: 26)
                 .background(Color.accentColor.opacity(0.12),
                             in: AnchorCorners.rectangle(cornerRadius: 7))

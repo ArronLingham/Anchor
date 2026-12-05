@@ -208,14 +208,14 @@ struct MonitorSettings: View {
             Text(title)
                 .font(.system(size: 11, weight: .medium))
                 .lineLimit(1)
-                .foregroundStyle(selected ? Color.accentColor : .primary)
+                .foregroundStyle(selected ? AnchorPalette.accentInk : .primary)
                 .padding(.horizontal, 10)
                 .frame(height: 26)
                 .background(selected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.06),
                             in: AnchorCorners.rectangle(cornerRadius: 8))
                 .overlay {
                     AnchorCorners.rectangle(cornerRadius: 8)
-                        .anchorStrokeBorder(selected ? Color.accentColor.opacity(0.7) : .clear, lineWidth: 1)
+                        .anchorStrokeBorder(selected ? AnchorPalette.accentInk.opacity(0.7) : .clear, lineWidth: 1)
                 }
                 .contentShape(AnchorCorners.rectangle(cornerRadius: 8))
         }
@@ -273,7 +273,7 @@ private struct MenuBarStyleChoice: View {
                     .background(Color.black.opacity(0.82), in: AnchorCorners.rectangle(cornerRadius: 8))
                 Text(title)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(selected ? Color.accentColor : .primary)
+                    .foregroundStyle(selected ? AnchorPalette.accentInk : .primary)
             }
             .padding(8)
             .frame(maxWidth: .infinity)
@@ -281,7 +281,7 @@ private struct MenuBarStyleChoice: View {
                         in: AnchorCorners.rectangle(cornerRadius: 12))
             .overlay {
                 AnchorCorners.rectangle(cornerRadius: 12)
-                    .anchorStrokeBorder(selected ? Color.accentColor.opacity(0.55) : .clear, lineWidth: 1)
+                    .anchorStrokeBorder(selected ? AnchorPalette.accentInk.opacity(0.55) : .clear, lineWidth: 1)
             }
             .contentShape(AnchorCorners.rectangle(cornerRadius: 12))
         }

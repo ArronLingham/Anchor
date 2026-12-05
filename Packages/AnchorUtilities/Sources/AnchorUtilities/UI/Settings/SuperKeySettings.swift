@@ -154,7 +154,7 @@ struct SuperKeySettings: View {
             Text(choice.symbol)
                 .font(.system(size: 12, weight: .medium))
                 .frame(minWidth: 30, minHeight: 30)
-                .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                .foregroundStyle(selected ? AnchorPalette.accentInk : Color.secondary)
                 .background(
                     AnchorCorners.rectangle(cornerRadius: 7)
                         .fill(selected

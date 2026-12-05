@@ -182,7 +182,7 @@ private struct PanelSectionRow: View {
                     .frame(width: 14)
                 Image(systemName: id.symbolName)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(shown ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(shown ? AnchorPalette.accentInk : Color.secondary)
                     .frame(width: 26, height: 26)
                     .background((shown ? Color.accentColor : Color.secondary).opacity(0.12),
                                 in: AnchorCorners.rectangle(cornerRadius: 7))
@@ -314,7 +314,7 @@ private struct MenuBarPanelMiniature: View {
                         .contentShape(AnchorCorners.rectangle(cornerRadius: 5))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(isActive ? Color.accentColor : Color.secondary.opacity(0.86))
+                .foregroundStyle(isActive ? AnchorPalette.accentInk : Color.secondary.opacity(0.86))
                 .background(isActive ? activeFill : Color.clear,
                             in: AnchorCorners.rectangle(cornerRadius: 5))
                 .help(id.title(l10n.s))

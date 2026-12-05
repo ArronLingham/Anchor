@@ -136,12 +136,12 @@ private struct AppearanceChoice: View {
                     .clipShape(AnchorCorners.rectangle(cornerRadius: 9))
                     .overlay {
                         AnchorCorners.rectangle(cornerRadius: 9)
-                            .anchorStrokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.12),
+                            .anchorStrokeBorder(selected ? AnchorPalette.accentInk : Color.primary.opacity(0.12),
                                           lineWidth: selected ? 2 : 1)
                     }
                 Text(title)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(selected ? Color.accentColor : .primary)
+                    .foregroundStyle(selected ? AnchorPalette.accentInk : .primary)
             }
             .frame(maxWidth: .infinity)
             .padding(8)

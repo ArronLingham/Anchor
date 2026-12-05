@@ -323,7 +323,7 @@ private struct WallpaperThumbButton: View {
                 .clipShape(AnchorCorners.rectangle(cornerRadius: 6))
                 .overlay(
                     AnchorCorners.rectangle(cornerRadius: 6)
-                        .anchorStrokeBorder(isApplied ? Color.accentColor : Color.clear, lineWidth: 2)
+                        .anchorStrokeBorder(isApplied ? AnchorPalette.accentInk : Color.clear, lineWidth: 2)
                 )
             }
             .buttonStyle(.plain)

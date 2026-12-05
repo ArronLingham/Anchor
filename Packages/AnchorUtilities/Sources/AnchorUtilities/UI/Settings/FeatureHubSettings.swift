@@ -192,7 +192,7 @@ struct FeatureHubSettings: View {
         HStack(spacing: 12) {
             Image(systemName: "arrow.clockwise.circle.fill")
                 .font(.system(size: 24))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(AnchorPalette.accentInk)
             Text(hub.restartNote)
                 .font(.callout)
                 .fixedSize(horizontal: false, vertical: true)
@@ -422,7 +422,7 @@ struct FeatureHubSettings: View {
         HStack(spacing: 10) {
             Image(systemName: group.symbolName)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(AnchorPalette.accentInk)
                 .frame(width: 26, height: 26)
                 .background(Color.accentColor.opacity(0.12),
                             in: AnchorCorners.rectangle(cornerRadius: 7))
@@ -546,7 +546,7 @@ private struct PresetCard: View {
         VStack(alignment: .leading, spacing: 8) {
             Image(systemName: preset.symbolName)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(AnchorPalette.accentInk)
                 .frame(width: 34, height: 34)
                 .background(Color.accentColor.opacity(0.12),
                             in: AnchorCorners.rectangle(cornerRadius: 9))

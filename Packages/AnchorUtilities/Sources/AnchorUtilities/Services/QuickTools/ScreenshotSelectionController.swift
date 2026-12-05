@@ -1796,7 +1796,7 @@ private struct CaptureChromeBackdrop<S: Shape>: View {
 
     var body: some View {
         shape.fill(material)
-            .overlay(shape.fill(colorScheme == .dark ? Color.black : Color.white)
+            .overlay(shape.fill(AnchorPalette.canvas(for: colorScheme))
                         .opacity(plateOpacity))
     }
 }

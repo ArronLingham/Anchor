@@ -199,14 +199,14 @@ struct EnergySettings: View {
                 .font(.system(size: 11, weight: .medium))
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-                .foregroundStyle(selected ? Color.accentColor : .primary)
+                .foregroundStyle(selected ? AnchorPalette.accentInk : .primary)
                 .frame(maxWidth: .infinity)
                 .frame(height: 28)
                 .background(selected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.06),
                             in: AnchorCorners.rectangle(cornerRadius: 8))
                 .overlay {
                     AnchorCorners.rectangle(cornerRadius: 8)
-                        .anchorStrokeBorder(selected ? Color.accentColor.opacity(0.7) : .clear, lineWidth: 1)
+                        .anchorStrokeBorder(selected ? AnchorPalette.accentInk.opacity(0.7) : .clear, lineWidth: 1)
                 }
                 .contentShape(AnchorCorners.rectangle(cornerRadius: 8))
         }
@@ -388,7 +388,7 @@ struct EnergySettings: View {
         HStack(spacing: 12) {
             Image(systemName: display.isBuiltIn ? "laptopcomputer" : "display")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(display.isActive ? Color.accentColor : Color.secondary)
+                .foregroundStyle(display.isActive ? AnchorPalette.accentInk : Color.secondary)
                 .frame(width: 26, height: 26)
                 .background((display.isActive ? Color.accentColor : Color.secondary).opacity(0.12),
                             in: AnchorCorners.rectangle(cornerRadius: 7))

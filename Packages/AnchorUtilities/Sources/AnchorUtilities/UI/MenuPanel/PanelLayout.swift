@@ -431,7 +431,7 @@ struct PanelInlineHideButton: View {
         } label: {
             Image(systemName: isVisible ? "eye.slash.fill" : "eye.fill")
                 .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(isVisible ? Color.secondary : Color.accentColor)
+                .foregroundStyle(isVisible ? Color.secondary : AnchorPalette.accentInk)
                 .frame(width: 24, height: 22)
                 .background(
                     AnchorCorners.rectangle(cornerRadius: 7)

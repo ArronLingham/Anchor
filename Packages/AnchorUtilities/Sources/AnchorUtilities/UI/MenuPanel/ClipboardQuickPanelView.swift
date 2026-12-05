@@ -82,7 +82,7 @@ struct ClipboardQuickPanelView: View {
             } label: {
                 Label(text.previewLabel,
                       systemImage: history.quickPreviewPresented ? "sidebar.right" : "eye")
-                    .foregroundStyle(history.quickPreviewPresented ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(history.quickPreviewPresented ? AnchorPalette.accentInk : Color.secondary)
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -461,7 +461,7 @@ private struct QuickEntryView: View, Equatable {
         )
         .overlay(
             AnchorCorners.rectangle(cornerRadius: 7)
-                .anchorStrokeBorder(isBatchSelected ? Color.accentColor.opacity(0.38)
+                .anchorStrokeBorder(isBatchSelected ? AnchorPalette.accentInk.opacity(0.38)
                               : isSelected ? Color.accentColor.opacity(0.24) : Color.clear,
                               lineWidth: 1)
         )
@@ -489,7 +489,7 @@ private struct QuickEntryView: View, Equatable {
         )
         .overlay(
             AnchorCorners.rectangle(cornerRadius: 12)
-                .anchorStrokeBorder(isBatchSelected || isSelected ? Color.accentColor : Color.primary.opacity(0.1),
+                .anchorStrokeBorder(isBatchSelected || isSelected ? AnchorPalette.accentInk : Color.primary.opacity(0.1),
                               lineWidth: isBatchSelected || isSelected ? 2.5 : 0.5)
         )
     }
@@ -706,7 +706,7 @@ private struct QuickEntryView: View, Equatable {
             // The app's or the file's icon took the pin's place on the left.
             Image(systemName: "pin.fill")
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(AnchorPalette.accentInk)
         }
     }
 
@@ -764,11 +764,11 @@ private struct QuickEntryView: View, Equatable {
                                isHovered: Bool) -> some View {
         if isBatchSelected {
             Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(AnchorPalette.accentInk)
                 .frame(width: 25, height: 25)
         } else if isHovered {
             Image(systemName: "circle")
-                .foregroundStyle(Color.accentColor.opacity(0.7))
+                .foregroundStyle(AnchorPalette.accentInk.opacity(0.7))
                 .frame(width: 25, height: 25)
         } else if !isRow, let app = sourceApp, !showsFileIcon {
             // A row keeps the kind's symbol, as the list always showed.
@@ -782,7 +782,7 @@ private struct QuickEntryView: View, Equatable {
                   ClipboardImageStore.isImageFile(atPath: path) {
             Image(systemName: entry.isPinned ? "pin.fill" : "photo")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(entry.isPinned ? Color.accentColor : Color.secondary)
+                .foregroundStyle(entry.isPinned ? AnchorPalette.accentInk : Color.secondary)
                 .frame(width: 25, height: 25)
         } else if let icon = fileIcon(for: entry) {
             Image(nsImage: icon)
@@ -792,7 +792,7 @@ private struct QuickEntryView: View, Equatable {
         } else {
             Image(systemName: entry.isPinned ? "pin.fill" : kindSymbol(entry.kind))
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(entry.isPinned ? Color.accentColor : Color.secondary)
+                .foregroundStyle(entry.isPinned ? AnchorPalette.accentInk : Color.secondary)
                 .frame(width: 25, height: 25)
         }
     }

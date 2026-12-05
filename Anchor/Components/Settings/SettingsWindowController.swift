@@ -121,7 +121,7 @@ class SettingsWindowController: NSWindowController {
         window.titleVisibility = .hidden
         window.appearance = NSAppearance(named: .darkAqua)
         window.minSize = NSSize(width: 900, height: 640)
-        window.backgroundColor = NSColor(red: 0.065, green: 0.067, blue: 0.072, alpha: 1)
+        window.backgroundColor = NSColor(AnchorPalette.charcoal)
         window.toolbarStyle = .unified
         window.isMovableByWindowBackground = true
         window.level = .normal

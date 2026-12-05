@@ -196,7 +196,7 @@ struct ClipboardSettings: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
                                     Image(systemName: item.type.icon)
-                                        .foregroundColor(.blue)
+                                        .foregroundColor(AnchorDesign.accent)
                                         .frame(width: 16)
                                     Text(item.type.displayName)
                                         .font(.caption)

@@ -157,7 +157,7 @@ private struct TimeDigitWheel: View {
             Text(String(format: "%02d", value))
                 .font(.system(size: 26, weight: .medium))
                 .monospacedDigit()
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(AnchorPalette.accentInk)
                 .frame(width: 52, height: 36)
                 .background(AnchorCorners.rectangle(cornerRadius: 7)
                     .fill(Color.accentColor.opacity(hovering ? 0.2 : 0.13)))

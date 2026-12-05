@@ -186,7 +186,7 @@ private struct PriorityDeviceList: View {
                     if isCurrent {
                         Text(l10n.s.audioPriorityCurrent)
                             .font(.system(size: 9))
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(AnchorPalette.accentInk)
                             .fixedSize()
                     }
                 }

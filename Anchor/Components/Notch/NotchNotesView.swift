@@ -590,7 +590,7 @@ struct NotchClipboardItemRow: View {
             } else {
                 Image(systemName: justCopied ? "checkmark.circle.fill" : item.type.icon)
                     .font(.system(size: 14))
-                    .foregroundColor(justCopied ? .green : .blue)
+                    .foregroundColor(justCopied ? .green : AnchorPalette.accentOnDark)
                     .frame(width: 20)
             }
             
@@ -717,7 +717,7 @@ struct NoteListView: View {
                             .font(.system(size: 14, weight: isSearchExpanded ? .bold : .medium))
                             .symbolVariant(isSearchExpanded ? .circle.fill : .none)
                             .frame(width: 16, height: 16) // Fixed frame to stabilize
-                            .foregroundStyle(isSearchExpanded ? .blue : .white.opacity(0.6))
+                            .foregroundStyle(isSearchExpanded ? AnchorPalette.accentOnDark : AnchorDesign.muted)
                             .padding(5)
                             .background(Color.white.opacity(0.1))
                             .clipShape(Circle())
@@ -802,7 +802,7 @@ struct NoteListView: View {
                                         .font(.system(size: 10, weight: .medium))
                                         .padding(.horizontal, 6)
                                         .padding(.vertical, 3)
-                                        .background(selectedColorFilter == nil ? Color.blue.opacity(0.3) : Color.white.opacity(0.1))
+                                        .background(selectedColorFilter == nil ? AnchorPalette.accent : AnchorDesign.raised)
                                         .clipShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
@@ -1023,7 +1023,7 @@ struct NoteRow: View {
                     .padding(.vertical, isCompact ? 2 : 3)
                     .background(
                         Capsule()
-                            .fill(Color(white: 0.12)) // Softer dark gray, not solid black
+                            .fill(AnchorDesign.inset)
                             .overlay(
                                 Capsule()
                                     .stroke(Color.white.opacity(0.1), lineWidth: 1)

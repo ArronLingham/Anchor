@@ -86,7 +86,7 @@ struct NotchMascotSettings: View {
         return HStack(spacing: 12) {
             Image(systemName: AppFeature.notch.symbolName)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(AnchorPalette.accentInk)
                 .frame(width: 26, height: 26)
                 .background(Color.accentColor.opacity(0.12), in: AnchorCorners.rectangle(cornerRadius: 7))
             VStack(alignment: .leading, spacing: 2) {
@@ -157,7 +157,7 @@ struct NotchMascotSettings: View {
                         .background(Color.black, in: AnchorCorners.rectangle(cornerRadius: 10))
                         .padding(2)
                         .overlay(AnchorCorners.rectangle(cornerRadius: 12)
-                            .anchorStrokeBorder(selected ? Color.accentColor : .clear, lineWidth: 2))
+                            .anchorStrokeBorder(selected ? AnchorPalette.accentInk : .clear, lineWidth: 2))
                         .contentShape(AnchorCorners.rectangle(cornerRadius: 12))
                 }
                 .buttonStyle(.plain)
@@ -181,7 +181,7 @@ struct NotchMascotSettings: View {
                         .frame(width: 22, height: 22)
                         .overlay(Circle().strokeBorder(Color.primary.opacity(0.15), lineWidth: 0.5))
                         .padding(3)
-                        .overlay(Circle().strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 2))
+                        .overlay(Circle().strokeBorder(selected ? AnchorPalette.accentInk : .clear, lineWidth: 2))
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -705,10 +705,10 @@ private struct NotchMascotMomentChip: View {
                 .lineLimit(1)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .foregroundStyle(playing ? Color.accentColor : .primary)
+                .foregroundStyle(playing ? AnchorPalette.accentInk : .primary)
                 .background(Capsule().fill(playing ? Color.accentColor.opacity(0.16)
                                            : Color.primary.opacity(hovering && isEnabled ? 0.11 : 0.06)))
-                .overlay(Capsule().strokeBorder(playing ? Color.accentColor.opacity(0.5) : .clear, lineWidth: 1))
+                .overlay(Capsule().strokeBorder(playing ? AnchorPalette.accentInk.opacity(0.5) : .clear, lineWidth: 1))
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -738,12 +738,12 @@ private struct NotchMascotChoiceTile<Preview: View>: View {
             }
             .frame(maxWidth: .infinity, minHeight: 68)
             .padding(8)
-            .foregroundStyle(selected ? Color.accentColor : .primary)
+            .foregroundStyle(selected ? AnchorPalette.accentInk : .primary)
             .background(selected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.06),
                         in: AnchorCorners.rectangle(cornerRadius: 12))
             .overlay {
                 AnchorCorners.rectangle(cornerRadius: 12)
-                    .anchorStrokeBorder(selected ? Color.accentColor.opacity(0.7) : .clear, lineWidth: 1)
+                    .anchorStrokeBorder(selected ? AnchorPalette.accentInk.opacity(0.7) : .clear, lineWidth: 1)
             }
             .contentShape(AnchorCorners.rectangle(cornerRadius: 12))
         }

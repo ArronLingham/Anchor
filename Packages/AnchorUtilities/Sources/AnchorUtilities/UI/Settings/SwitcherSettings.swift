@@ -273,14 +273,14 @@ struct SwitcherSettings: View {
                         Text(label)
                             .font(.system(size: 11, weight: .medium))
                             .lineLimit(1)
-                            .foregroundStyle(selected ? Color.accentColor : .primary)
+                            .foregroundStyle(selected ? AnchorPalette.accentInk : .primary)
                             .padding(.horizontal, 10)
                             .frame(height: 28)
                             .background(selected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.06),
                                         in: AnchorCorners.rectangle(cornerRadius: 8))
                             .overlay {
                                 AnchorCorners.rectangle(cornerRadius: 8)
-                                    .anchorStrokeBorder(selected ? Color.accentColor.opacity(0.7) : .clear, lineWidth: 1)
+                                    .anchorStrokeBorder(selected ? AnchorPalette.accentInk.opacity(0.7) : .clear, lineWidth: 1)
                             }
                             .contentShape(AnchorCorners.rectangle(cornerRadius: 8))
                     }
@@ -362,7 +362,7 @@ struct WindowPreviewsCard: View {
                     .frame(height: 42)
                 Text(title)
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(selected ? Color.accentColor : .primary)
+                    .foregroundStyle(selected ? AnchorPalette.accentInk : .primary)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
@@ -371,7 +371,7 @@ struct WindowPreviewsCard: View {
                         in: AnchorCorners.rectangle(cornerRadius: 12))
             .overlay {
                 AnchorCorners.rectangle(cornerRadius: 12)
-                    .anchorStrokeBorder(selected ? Color.accentColor.opacity(0.55) : .clear, lineWidth: 1)
+                    .anchorStrokeBorder(selected ? AnchorPalette.accentInk.opacity(0.55) : .clear, lineWidth: 1)
             }
             .contentShape(AnchorCorners.rectangle(cornerRadius: 12))
         }
@@ -400,7 +400,7 @@ private struct SwitcherLayoutChoice: View {
                     .background(Color.black.opacity(0.82), in: AnchorCorners.rectangle(cornerRadius: 10))
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(selected ? Color.accentColor : .primary)
+                    .foregroundStyle(selected ? AnchorPalette.accentInk : .primary)
                 Text(caption)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -413,7 +413,7 @@ private struct SwitcherLayoutChoice: View {
                         in: AnchorCorners.rectangle(cornerRadius: 12))
             .overlay {
                 AnchorCorners.rectangle(cornerRadius: 12)
-                    .anchorStrokeBorder(selected ? Color.accentColor.opacity(0.55) : .clear, lineWidth: 1)
+                    .anchorStrokeBorder(selected ? AnchorPalette.accentInk.opacity(0.55) : .clear, lineWidth: 1)
             }
             .contentShape(AnchorCorners.rectangle(cornerRadius: 12))
         }
@@ -475,7 +475,7 @@ private struct SwitcherLayoutChoice: View {
             }
             .overlay {
                 RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .strokeBorder(selected ? Color.accentColor : .clear, lineWidth: 1.5)
+                    .strokeBorder(selected ? AnchorPalette.accentInk : .clear, lineWidth: 1.5)
             }
     }
 }

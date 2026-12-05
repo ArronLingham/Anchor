@@ -251,7 +251,7 @@ struct Media: View {
                             .font(.caption)
                         Link("https://github.com/th-ch/youtube-music", destination: URL(string: "https://github.com/th-ch/youtube-music")!)
                             .font(.caption)
-                            .foregroundColor(.blue) // Ensures it's visibly a link
+                            .foregroundColor(AnchorDesign.accent)
                     }
                 } else {
                     VStack(alignment: .leading, spacing: 6) {
