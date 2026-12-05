@@ -11,6 +11,8 @@ extension EnvironmentValues {
 struct DashboardView: View {
     let hardware: DashboardHardwareState
     @State private var section: DashboardSection = .overview
+    @State private var hoveredSection: DashboardSection?
+    @FocusState private var focusedSection: DashboardSection?
     @Default(.enableTodoFeature) private var tasksEnabled
     @Default(.enableClipboardManager) private var clipboardEnabled
     @Default(.enableShelfFeature) private var shelfEnabled
@@ -96,22 +98,42 @@ struct DashboardView: View {
     private var sectionPicker: some View {
         HStack(spacing: 24) {
             ForEach(DashboardSection.allCases) { item in
+                let selected = section == item
+                let hovered = hoveredSection == item
+                let shape = AnchorCorners.rectangle(cornerRadius: 8)
                 Button { section = item } label: {
                     Label(item.title, systemImage: item.symbol)
-                        .font(.system(size: 12, weight: section == item ? .semibold : .medium))
+                        .font(.system(size: 12, weight: selected ? .semibold : .medium))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 15)
-                        .foregroundStyle(section == item ? AnchorDesign.text : AnchorDesign.muted)
-                        .background(AnchorPalette.accent.opacity(section == item ? 1 : 0))
-                        .overlay(alignment: .bottom) {
-                            if section == item {
-                                Rectangle().fill(AnchorDesign.accent).frame(height: 2)
+                        .foregroundStyle(selected ? AnchorDesign.text : AnchorDesign.muted)
+                        .background {
+                            shape.fill(selected ? AnchorDesign.raised : hovered ? AnchorDesign.surface : Color.clear)
+                                .overlay {
+                                    if selected && hovered {
+                                        shape.fill(AnchorDesign.text.opacity(0.05))
+                                    }
+                                }
+                        }
+                        .overlay {
+                            if focusedSection == item {
+                                shape.anchorStrokeBorder(AnchorDesign.text.opacity(0.65), lineWidth: 2)
+                                    .allowsHitTesting(false)
                             }
                         }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityAddTraits(section == item ? .isSelected : [])
+                .focused($focusedSection, equals: item)
+                .focusEffectDisabled()
+                .onHover { inside in
+                    if inside {
+                        hoveredSection = item
+                    } else if hoveredSection == item {
+                        hoveredSection = nil
+                    }
+                }
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
         .background(alignment: .bottom) { DashboardDivider() }
