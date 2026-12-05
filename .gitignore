@@ -185,6 +185,7 @@ __pycache__/
 !/tests/LiquidGlassRenderingTests.swift
 !/tests/LockSoundAudioTests.swift
 !/tests/NotchClickRoutingTests.swift
+!/tests/NotchActivityBackdropTests.swift
 !/tests/ProductivityWorkflowTests.swift
 !/tests/ShelfFileActionTests.swift
 !/tests/SwitcherDashboardTests.swift

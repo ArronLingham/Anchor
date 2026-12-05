@@ -630,16 +630,8 @@ struct ContentView: View {
         } else {
             let shape = activeClosedBatterySurfaceShape ?? currentNotchShape
             notchContent
-                .background {
-                    if vm.notchState == .open || isNonNotchScreen { AnchorDesign.canvas }
-                    else if !showsPhysicalMusicActivity {
-                        GeometryReader { geometry in
-                            // The idle hover region stays active underneath the camera.
-                            // Paint a backing only when content actually extends below it.
-                            AnchorDesign.canvas.opacity(geometry.size.height > physicalNotchContentInset + 0.5 ? 1 : 0)
-                        }
-                    }
-                }
+                .notchActivityBackdrop(AnchorDesign.canvas,
+                                       alwaysVisible: vm.notchState == .open || isNonNotchScreen)
                 .overlay(shape.stroke(AnchorDesign.edge.opacity(vm.notchState == .open ? 1 : 0), lineWidth: 1))
                 .clipShape(shape)
                 .anchorCornerContainer(radius: vm.notchState == .open ? 24 : 0)
@@ -1016,6 +1008,7 @@ struct ContentView: View {
                           vm.closeHello()
                       })
                       .padding(.top, 40)
+                      .requestsNotchActivityBackdrop()
                       Spacer()
                   } else {
                       let musicPairingEligible = closedMusicPairingEligible(hasActiveMusicSnapshot: hasActiveMusicSnapshot)
@@ -1060,8 +1053,10 @@ struct ContentView: View {
                             styleOverride: batteryModel.activeTemporaryHUDKind.map { resolvedBatteryNotificationStyle(for: $0) }
                         )
                         .id(batteryModel.activeTemporaryHUDToken)
+                        .requestsNotchActivityBackdrop()
                       } else if vm.notchState == .closed && isSneakPeekVisibleOnCurrentScreen && (Defaults[.inlineHUD] || isAirPodsListeningModeSneak) && (coordinator.sneakPeek.type != .music) && (coordinator.sneakPeek.type != .battery) && (coordinator.sneakPeek.type != .timer) && (coordinator.sneakPeek.type != .reminder) && (coordinator.sneakPeek.type != .claudeUsage)  {
                           InlineHUD(type: $coordinator.sneakPeek.type, value: $coordinator.sneakPeek.value, icon: $coordinator.sneakPeek.icon, hoverAnimation: isDynamicIslandMode ? .constant(false) : $isHovering, gestureProgress: $gestureProgress)
+                              .requestsNotchActivityBackdrop()
                               .transition(
                                   coordinator.sneakPeek.type == .capsLock
                                       ? AnyTransition.move(edge: .trailing).combined(with: .opacity)
@@ -1070,9 +1065,11 @@ struct ContentView: View {
                       } else if vm.notchState == .closed && dictationManager.state.isActive && showDictationLiveActivity && !vm.hideOnClosed {
                           DictationLiveActivity()
                               .id("dictation-live-activity")
+                              .requestsNotchActivityBackdrop()
                               .transition(closedLiveActivitySwapTransition)
                       } else if vm.notchState == .closed && capsLockManager.isCapsLockActive && Defaults[.enableCapsLockIndicator] && !vm.hideOnClosed && !lockScreenManager.isLocked {
                           InlineHUD(type: .constant(.capsLock), value: .constant(1.0), icon: .constant(""), hoverAnimation: isDynamicIslandMode ? .constant(false) : $isHovering, gestureProgress: $gestureProgress)
+                              .requestsNotchActivityBackdrop()
                               .transition(AnyTransition.move(edge: .trailing).combined(with: .opacity))
                       } else if isNonNotchScreen && canShowMusicDuringExpansion && musicPairingEligible {
                           MusicLiveActivity(secondary: musicSecondary)
@@ -1090,6 +1087,7 @@ struct ContentView: View {
                       } else if vm.notchState == .closed && eyeBreakManager.isResting && !vm.hideOnClosed {
                           EyeBreakLiveActivity()
                               .id("eye-break-live-activity")
+                              .requestsNotchActivityBackdrop()
                               .transition(closedLiveActivitySwapTransition)
                       // Below the eye break, which is a twenty-second ask
                       // that must not queue; above the usage countdown, which
@@ -1099,30 +1097,39 @@ struct ContentView: View {
                       } else if vm.notchState == .closed && systemAlertManager.visibleAlert != nil && !vm.hideOnClosed {
                           SystemAlertLiveActivity()
                               .id("system-alert-live-activity")
+                              .requestsNotchActivityBackdrop()
                               .transition(closedLiveActivitySwapTransition)
                       } else if vm.notchState == .closed && claudeUsageManager.isLiveActivityVisible && !vm.hideOnClosed {
                           ClaudeUsageLiveActivity()
                               .id("claude-usage-live-activity")
+                              .requestsNotchActivityBackdrop()
                               .transition(closedLiveActivitySwapTransition)
                       } else if enableTimerFeature && (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .timer) && vm.notchState == .closed && timerManager.isTimerActive && coordinator.timerLiveActivityEnabled && !vm.hideOnClosed {
                           TimerLiveActivity()
+                              .requestsNotchActivityBackdrop()
                       } else if (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .reminder) && vm.notchState == .closed && reminderManager.isActive && enableReminderLiveActivity && !vm.hideOnClosed {
                           ReminderLiveActivity()
+                              .requestsNotchActivityBackdrop()
                       } else if (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .recording) && vm.notchState == .closed && (recordingManager.isRecording || !recordingManager.isRecorderIdle) && Defaults[.enableScreenRecordingDetection] && !vm.hideOnClosed && !musicPairingEligible {
                           RecordingLiveActivity()
+                              .requestsNotchActivityBackdrop()
                       } else if (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .download) && vm.notchState == .closed && downloadManager.isDownloading && Defaults[.enableDownloadListener] && !vm.hideOnClosed {
                           DownloadLiveActivity()
+                              .requestsNotchActivityBackdrop()
                               .transition(.blurReplace.animation(.interactiveSpring(dampingFraction: 1.2)))
                       } else if (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .doNotDisturb) && vm.notchState == .closed && Defaults[.enableDoNotDisturbDetection] && Defaults[.showDoNotDisturbIndicator] && (doNotDisturbManager.isDoNotDisturbActive || doNotDisturbManager.isFocusToastDismissing) && !vm.hideOnClosed && !lockScreenManager.isLocked {
                           DoNotDisturbLiveActivity()
+                              .requestsNotchActivityBackdrop()
                     } else if (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .lockScreen) && vm.notchState == .closed && (lockScreenManager.isLocked || !lockScreenManager.isLockIdle) && Defaults[.enableLockScreenLiveActivity] && !vm.hideOnClosed {
                         LockScreenLiveActivity()
                             .id("lock-screen-live-activity")
+                            .requestsNotchActivityBackdrop()
                             .transition(closedLiveActivitySwapTransition)
                     } else if isNonNotchScreen && (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .privacy) && vm.notchState == .closed && privacyManager.hasAnyIndicator && (Defaults[.enableCameraDetection] || Defaults[.enableMicrophoneDetection]) && !vm.hideOnClosed {
                         PrivacyLiveActivity()
                       } else if !isCurrentScreenExpansionVisible && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && Defaults[.showNotHumanFace] && !vm.hideOnClosed  {
                           AnchorFaceAnimation().animation(.interactiveSpring, value: musicManager.isPlayerIdle)
+                              .requestsNotchActivityBackdrop()
                       } else if vm.notchState == .open {
                           if isNonNotchScreen {
                               AnchorHeader()
@@ -1143,6 +1150,7 @@ struct ContentView: View {
                               .padding(.bottom, 10)
                               .padding(.leading, 4)
                               .padding(.trailing, 8)
+                              .requestsNotchActivityBackdrop()
                           }
                           // Old sneak peek music
                           else if coordinator.sneakPeek.type == .music {
@@ -1155,6 +1163,7 @@ struct ContentView: View {
                                   }
                                   .foregroundStyle(.gray)
                                   .padding(.bottom, 10)
+                                  .requestsNotchActivityBackdrop()
                               }
                           }
                           // Timer sneak peek
@@ -1168,6 +1177,7 @@ struct ContentView: View {
                                   }
                                   .foregroundStyle(timerManager.timerColor)
                                   .padding(.bottom, 10)
+                                  .requestsNotchActivityBackdrop()
                               }
                           }
                           else if coordinator.sneakPeek.type == .reminder {
@@ -1187,6 +1197,7 @@ struct ContentView: View {
                                       }
                                   }
                                   .padding(.bottom, 10)
+                                  .requestsNotchActivityBackdrop()
                               }
                           }
                       }

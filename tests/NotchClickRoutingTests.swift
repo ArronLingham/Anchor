@@ -106,5 +106,6 @@ struct NotchClickRoutingTests {
         window.close()
         check(window.ignoresMouseEvents, "A closed window must release input")
         print("Notch click routing: \(checks) checks passed; no pointer or lock events")
+        NotchActivityBackdropTests.run()
     }
 }
