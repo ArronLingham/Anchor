@@ -69,15 +69,6 @@ final class UtilityIntegration: ObservableObject {
             }
         }
         workspace.onShowAnchorMenuIcon = { Defaults[.menubarIcon] = true }
-        workspace.onOpenControls = {
-            SettingsWindowController.shared.showWindow(tab: .features)
-            workspace.controlsVisible = true
-        }
-        workspace.onOpenAnchorSettings = { SettingsWindowController.shared.showWindow(tab: .general) }
-        workspace.onOpenIslandSettings = {
-            SettingsWindowController.shared.showWindow(tab: .general,
-                highlightID: SettingsTab.general.highlightID(for: "Dynamic Island"))
-        }
         islandSubscription = Defaults.publisher(.enableDynamicIsland, options: [])
             .sink { [weak delegate, weak workspace] _ in
                 Task { @MainActor in
@@ -85,7 +76,6 @@ final class UtilityIntegration: ObservableObject {
                     delegate?.setUtilityIslandActive(workspace.controlOwners.contains("notch"))
                 }
             }
-        workspace.onOpenFeatureLibrary = { SettingsWindowController.shared.showWindow(tab: .features) }
         workspace.onWindowActivityChange = { active in
             MainActor.assumeIsolated {
                 AnchorApplicationPresentation.shared.setUtilityWindowsActive(active)

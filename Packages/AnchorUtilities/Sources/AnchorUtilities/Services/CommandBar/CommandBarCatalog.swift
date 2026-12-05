@@ -191,7 +191,7 @@ enum CommandBarCatalog {
                                                  automationDenied: automationDenied))
         entries.append(contentsOf: toggleEntries(s, language: language, bar: bar))
         entries.append(contentsOf: systemAnswerEntries(s, bar: bar))
-        entries.append(contentsOf: settingsEntries(s, language: language, bar: bar))
+        entries.append(contentsOf: settingsEntries(s, language: language))
         entries.append(contentsOf: snippetEntries(bar))
         entries.append(contentsOf: linkEntries(
             CommandBarLinks.decode(UtilityPreferences.standard.data(forKey: DefaultsKey.commandBarLinks)),
@@ -871,29 +871,33 @@ enum CommandBarCatalog {
         .general, .cleaner, .uninstaller, .appUpdates,
     ]
 
-    private static func settingsEntries(_ s: Strings,
-                                        language: AppLanguage,
-                                        bar: CommandBarFeatureStrings) -> [CommandBarEntry] {
-        SettingsDirectory.searchItems(s, language: language).compactMap { item in
+    static func settingsEntries(_ s: Strings, language: AppLanguage) -> [CommandBarEntry] {
+        SettingsDirectory.searchItems(s, language: language, includeHostSettingRows: false).compactMap { item in
             let id: String
             switch item.id {
             case .page(let page):
                 guard !pagesCoveredByActions.contains(page),
-                      FeatureVisibilitySupport.isPageVisible(page, isAvailable: { $0.isAvailable })
+                      SettingsRouter.shared.isPageVisible(page, isAvailable: { $0.isAvailable })
                 else { return nil }
-                id = "settings.\(page)"
+                if case .host(let rawValue) = page {
+                    id = "settings.host.\(rawValue)"
+                } else {
+                    id = "settings.\(page)"
+                }
             case .feature(let feature):
                 guard feature.isAvailable,
-                      FeatureVisibilitySupport.isPageVisible(
+                      SettingsRouter.shared.isPageVisible(
                         item.destination.page, isAvailable: { $0.isAvailable })
                 else { return nil }
                 id = "settings.feature.\(feature.rawValue)"
             case .setting(let anchor):
                 guard item.feature.map(\.isAvailable) ?? true,
-                      FeatureVisibilitySupport.isPageVisible(
+                      SettingsRouter.shared.isPageVisible(
                         item.destination.page, isAvailable: { $0.isAvailable })
                 else { return nil }
                 id = "settings.setting.\(anchor.rawValue)"
+            case .hostSetting:
+                return nil
             }
             return CommandBarEntry(
                 id: id,
@@ -1788,9 +1792,8 @@ enum CommandBarCatalog {
     private static func openSettings(at destination: FeatureSettingsDestination,
                                      targetFeature: AppFeature? = nil,
                                      sidebarFeature: AppFeature? = nil) {
-        SettingsRouter.shared.request(destination, targetFeature: targetFeature,
-                                      sidebarFeature: sidebarFeature)
-        appDelegate()?.openSettingsWindow()
+        UtilityWorkspace.shared.showSettings(at: destination, targetFeature: targetFeature,
+                                             sidebarFeature: sidebarFeature)
     }
 
     /// Reads through the shared lane like every other clipboard row: a direct

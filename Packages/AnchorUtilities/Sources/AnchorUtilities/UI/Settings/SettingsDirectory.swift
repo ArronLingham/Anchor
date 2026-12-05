@@ -47,6 +47,7 @@ enum SettingsDirectory {
                                 superKeySource: SuperKeySource = SuperKeyService.shared.source,
                                 isAvailable: (AppFeature) -> Bool) -> [SettingsSidebarSection] {
         let hub = FeatureStrings.hub(language)
+        let hostPanes = SettingsRouter.shared.hostPanes
         let grouped: [SettingsSidebarSection] = sections(
             s, language: language, superKeySource: superKeySource
         ).enumerated().compactMap { index, section -> SettingsSidebarSection? in
@@ -79,7 +80,6 @@ enum SettingsDirectory {
                     }
                     return rows
                 }
-                guard !items.isEmpty else { return nil }
                 return SettingsSidebarSection(id: index, title: section.title, items: items)
             }
         guard let essentials = grouped.first(where: { $0.id == 0 }) else { return grouped }
@@ -87,7 +87,7 @@ enum SettingsDirectory {
         // Monitor keeps its tool rows, such as Fan Control, beside it.
         let core = essentials.items.filter { item in
             switch item.id {
-            case .page(.general), .page(.features),
+            case .page(.general), .page(.features), .page(.utilityPreferences),
                  .setting(.panelConfiguration): return true
             default: return item.destination.page == .monitor
             }
@@ -124,7 +124,20 @@ enum SettingsDirectory {
             SettingsSidebarSection(id: 2, title: categories.files, items: rows(2) + byGroup.files),
         ]
         let remaining = grouped.filter { ![0, 1, 2, 4].contains($0.id) }
-        return [featured[0]] + featured.dropFirst().filter { !$0.items.isEmpty } + remaining
+        return (featured + remaining).compactMap { section in
+            let hostItems = hostPanes.compactMap { pane -> SettingsSidebarItem? in
+                guard pane.category.rawValue == section.id,
+                      pane.page != .general, pane.page != .notch, pane.isVisible() else { return nil }
+                return SettingsSidebarItem(id: .page(pane.page),
+                                           destination: FeatureSettingsDestination(pane.page),
+                                           title: pane.title, icon: pane.icon)
+            }
+            let items = section.id == HostSettingsPane.Category.essentials.rawValue
+                ? Array(section.items.prefix(1)) + hostItems + Array(section.items.dropFirst())
+                : section.items + hostItems
+            guard !items.isEmpty else { return nil }
+            return SettingsSidebarSection(id: section.id, title: section.title, items: items)
+        }
     }
 
     static func sidebarItems(_ s: Strings,
@@ -138,16 +151,27 @@ enum SettingsDirectory {
     /// Destination-aware rows for focused Settings and Command Bar search.
     static func searchItems(_ s: Strings,
                             language: AppLanguage,
-                            superKeySource: SuperKeySource = SuperKeyService.shared.source) -> [SettingsSearchItem] {
-        let pageItems = sections(s, language: language, superKeySource: superKeySource)
-            .flatMap(\.items).map { item in
-                SettingsSearchItem(id: .page(item.page),
-                                   destination: FeatureSettingsDestination(item.page),
-                                   title: item.title,
-                                   icon: item.icon,
-                                   keywords: item.keywords,
-                                   keywordFeatures: item.keywordFeatures)
-            }
+                            superKeySource: SuperKeySource = SuperKeyService.shared.source,
+                            includeHostSettingRows: Bool = true) -> [SettingsSearchItem] {
+        let hostPanes = SettingsRouter.shared.hostPanes
+        let directory = sections(s, language: language, superKeySource: superKeySource).flatMap(\.items)
+        var pageItems = directory.map { item in
+            let host = hostPanes.first { $0.page == item.page }
+            let keywords = includeHostSettingRows ? [] : hostSearchKeywords(host)
+            return SettingsSearchItem(id: .page(item.page),
+                                      destination: FeatureSettingsDestination(item.page),
+                                      title: item.title,
+                                      icon: item.icon,
+                                      keywords: item.keywords + keywords,
+                                      keywordFeatures: item.keywordFeatures)
+        }
+        let utilityPages = Set(directory.map(\.page))
+        for pane in hostPanes where pane.isVisible() && !utilityPages.contains(pane.page) {
+            pageItems.append(SettingsSearchItem(id: .page(pane.page),
+                                                destination: FeatureSettingsDestination(pane.page),
+                                                title: pane.title, icon: pane.icon,
+                                                keywords: includeHostSettingRows ? [] : hostSearchKeywords(pane)))
+        }
         let hub = FeatureStrings.hub(language)
         let featureItems = SettingsSearchSupport.featureItems(language: language) { feature in
             feature.hubTitle(s, hub: hub)
@@ -160,10 +184,24 @@ enum SettingsDirectory {
                 .general, sectionAnchor: .panelConfiguration),
             title: s.menuBarSection, icon: "menubar.rectangle",
             keywords: [s.showMenuBarIcon, FeatureStrings.generalSettings(language).menuBarIconTitle, "SF Symbols"]))
-        if BrightnessService.keyboardLightIsSupported {
+        if AppFeature.brightness.isAvailable, BrightnessService.keyboardLightIsSupported {
             items.append(SettingsSearchSupport.keyboardBrightnessShortcutItem(language: language))
         }
+        if includeHostSettingRows {
+            for pane in hostPanes where pane.isVisible() {
+                for (index, entry) in pane.searchEntries().enumerated() {
+                    items.append(SettingsSearchItem(
+                        id: .hostSetting(index),
+                        destination: FeatureSettingsDestination(pane.page, highlightID: entry.highlightID),
+                        title: entry.title, icon: pane.icon, keywords: entry.keywords))
+                }
+            }
+        }
         return items
+    }
+
+    private static func hostSearchKeywords(_ pane: HostSettingsPane?) -> [String] {
+        pane?.searchEntries().flatMap { [$0.title] + $0.keywords } ?? []
     }
 
     static func sections(_ s: Strings,
@@ -172,18 +210,26 @@ enum SettingsDirectory {
         -> [(title: String, items: [SettingsDirectoryItem])] {
         let categories = FeatureStrings.settingsCategories(language)
         let quitProtection = FeatureStrings.quitProtection(language)
+        let hostGeneral = SettingsRouter.shared.hostPanes.first { $0.page == .general }
+        let hasHostGeneral = hostGeneral != nil
+        let utilityGeneral = SettingsDirectoryItem(
+            page: hasHostGeneral ? .utilityPreferences : .general,
+            title: hasHostGeneral ? String(localized: "Utility Preferences") : s.tabGeneral,
+            icon: "gearshape",
+            keywords: [s.launchAtLogin, s.languageLabel, FeatureStrings.appearance(language).label,
+                       FeatureStrings.appearance(language).dark])
+        let general = SettingsDirectoryItem(page: .general, title: hostGeneral?.title ?? s.tabGeneral,
+                                            icon: hostGeneral?.icon ?? "gearshape",
+                                            keywords: hasHostGeneral ? [] : utilityGeneral.keywords,
+                                            featureKeywords: [(.musicBlock, [s.musicBlockTitle, s.musicBlockSection])])
+        let generalItems = hasHostGeneral ? [general, utilityGeneral] : [general]
         return [
-            (categories.essentials, [
-                SettingsDirectoryItem(page: .general, title: s.tabGeneral, icon: "gearshape",
-                                       keywords: [s.launchAtLogin, s.languageLabel,
-                                                  FeatureStrings.appearance(language).label,
-                                                  FeatureStrings.appearance(language).dark],
-                                       featureKeywords: [
-                                        (.musicBlock, [s.musicBlockTitle, s.musicBlockSection]),
-                                       ]),
+            (categories.essentials, generalItems + [
                 // Searching any feature name lands here even when the feature
                 // is hidden, so the hub is always the way back.
-                SettingsDirectoryItem(page: .features, title: FeatureStrings.hub(language).pageTitle,
+                SettingsDirectoryItem(page: .features,
+                                       title: hasHostGeneral ? String(localized: "Tool Settings & Permissions")
+                                           : FeatureStrings.hub(language).pageTitle,
                                        icon: "square.grid.2x2",
                                        featureKeywords: AppFeature.allCases.map {
                                         ($0, [$0.hubTitle(s, hub: FeatureStrings.hub(language))])
@@ -326,7 +372,9 @@ enum SettingsDirectory {
                                                  s.shelfClearOnClose, s.shelfShortcutFinderSelection,
                                                  FeatureStrings.notch(language).title,
                                                  FeatureStrings.notchEditor(language).separate]),
-                SettingsDirectoryItem(page: .media, title: s.mediaName, icon: "photo.on.rectangle.angled",
+                SettingsDirectoryItem(page: .media,
+                                      title: hasHostGeneral ? String(localized: "Media Tools") : s.mediaName,
+                                      icon: "photo.on.rectangle.angled",
                                       keywords: ["PDF", "GIF", "PNG", "JPEG", "convert", "resize", "watermark",
                                                  "rename", "profile", "fit", "fill", "crop",
                                                  s.mediaStartConvertPDF, s.ocrName]),
@@ -435,7 +483,9 @@ enum SettingsDirectory {
                                                  FeatureStrings.radialMenu(language).mouseTriggerRequirement]),
             ]),
             (categories.app, [
-                SettingsDirectoryItem(page: .shortcuts, title: s.shortcutsPageTitle, icon: "command",
+                SettingsDirectoryItem(page: .shortcuts,
+                                      title: hasHostGeneral ? String(localized: "Utility Shortcuts") : s.shortcutsPageTitle,
+                                      icon: "command",
                                       keywords: [s.hotkeyToggle]),
                 SettingsDirectoryItem(page: .advanced, title: s.tabAdvanced, icon: "wrench.and.screwdriver"),
                 SettingsDirectoryItem(page: .about, title: s.tabAbout, icon: "info.circle",

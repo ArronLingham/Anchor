@@ -482,8 +482,7 @@ struct MenuPanelView: View {
                          horizontalPadding: 7) {
                 // The hosted utility's own page, or the general one from the
                 // panel's lists: the router is sticky, so it is set every time.
-                SettingsRouter.shared.page = PanelInteractionState.shared.hostedSettingsPage ?? .general
-                appDelegate()?.openSettingsWindow()
+                UtilityWorkspace.shared.showSettings(at: FeatureSettingsDestination(PanelInteractionState.shared.hostedSettingsPage ?? .general))
             }
 
             footerButton(l10n.s.panelQuit,
@@ -1734,8 +1733,7 @@ struct QuickControlsSection: View {
                            permissionAction: accessibilityPermissionAction(textSnippetsEnabled),
                            accessoryTitle: textSnippetsEnabled ? snippetStrings.manageButton : nil,
                            accessoryAction: {
-                               SettingsRouter.shared.page = .textSnippets
-                               appDelegate()?.openSettingsWindow()
+                               UtilityWorkspace.shared.showSettings(at: FeatureSettingsDestination(.textSnippets))
                            })
                 .onChange(of: textSnippetsEnabled) { _, enabled in
                     TextSnippetService.shared.syncWithPreferences()
@@ -1752,8 +1750,7 @@ struct QuickControlsSection: View {
                            visibility: $showNotch,
                            accessoryTitle: l10n.s.menuSettings,
                            accessoryAction: {
-                               SettingsRouter.shared.page = .notch
-                               appDelegate()?.openSettingsWindow()
+                               UtilityWorkspace.shared.showSettings(at: FeatureSettingsDestination(.notch))
                            })
                 .onChange(of: notchEnabled) { _, _ in
                     NotchService.shared.syncWithPreferences()
@@ -1781,8 +1778,7 @@ struct QuickControlsSection: View {
                                : nil,
                            accessoryTitle: radialMenuEnabled ? radialStrings.manageButton : nil,
                            accessoryAction: {
-                               SettingsRouter.shared.page = .radialMenu
-                               appDelegate()?.openSettingsWindow()
+                               UtilityWorkspace.shared.showSettings(at: FeatureSettingsDestination(.radialMenu))
                            })
                 .onChange(of: radialMenuEnabled) { _, enabled in
                     RadialMenuService.shared.syncWithPreferences()
@@ -1810,8 +1806,7 @@ struct QuickControlsSection: View {
                            permissionAction: accessibilityPermissionAction(buttonsEngaged),
                            accessoryTitle: buttonsEngaged ? buttonStrings.manageButton : nil,
                            accessoryAction: {
-                               SettingsRouter.shared.page = .mouse
-                               appDelegate()?.openSettingsWindow()
+                               UtilityWorkspace.shared.showSettings(at: FeatureSettingsDestination(.mouse))
                            })
                 .onChange(of: mouseButtonShortcutsEnabled) { _, enabled in
                     MouseButtonShortcutService.shared.syncWithPreferences()
@@ -1838,8 +1833,7 @@ struct QuickControlsSection: View {
                            permissionAction: accessibilityPermissionAction(superKeyEnabled),
                            accessoryTitle: superKeyEnabled ? superKeyStrings.manageButton : nil,
                            accessoryAction: {
-                               SettingsRouter.shared.page = .superKey
-                               appDelegate()?.openSettingsWindow()
+                               UtilityWorkspace.shared.showSettings(at: FeatureSettingsDestination(.superKey))
                            })
                 .onChange(of: superKeyEnabled) { _, enabled in
                     SuperKeyService.shared.syncWithPreferences()

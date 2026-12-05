@@ -1,27 +1,97 @@
+import SwiftUI
 import XCTest
 @testable import AnchorUtilities
 
 final class SettingsIntegrationTests: XCTestCase {
-    func testNativePagesUseOneHostRoute() {
+    func testCommandBarAndSidebarResolveThroughOneSettingsRouter() throws {
         let workspace = UtilityWorkspace.shared
-        let oldLibrary = workspace.onOpenFeatureLibrary
-        let oldIsland = workspace.onOpenIslandSettings
-        let oldSettings = workspace.onOpenAnchorSettings
-        defer { workspace.onOpenFeatureLibrary = oldLibrary; workspace.onOpenIslandSettings = oldIsland; workspace.onOpenAnchorSettings = oldSettings }
-        var libraryVisits = 0, islandVisits = 0, settingsVisits = 0
-        workspace.onOpenFeatureLibrary = { libraryVisits += 1 }
-        workspace.onOpenIslandSettings = { islandVisits += 1 }
-        workspace.onOpenAnchorSettings = { settingsVisits += 1 }
-        XCTAssertTrue(workspace.routeNativeSettingsPage(.features))
-        XCTAssertTrue(workspace.routeNativeSettingsPage(.features)) // selecting the same row again
-        XCTAssertTrue(workspace.routeNativeSettingsPage(.notch))
-        XCTAssertTrue(workspace.routeNativeSettingsPage(.notchMascot))
-        XCTAssertTrue(workspace.routeNativeSettingsPage(.general))
-        XCTAssertFalse(workspace.routeNativeSettingsPage(.general, hasSection: true))
-        XCTAssertEqual(settingsVisits, 1)
-        XCTAssertEqual(libraryVisits, 2)
-        XCTAssertEqual(islandVisits, 2)
-        XCTAssertTrue(FeatureVisibilitySupport.isPageVisible(.notch, isAvailable: { _ in false }))
+        let router = SettingsRouter.shared
+        let previousOpen = workspace.onOpenSettings
+        let previousDestination = router.destination
+        let defaults = UtilityPreferences.standard
+        let colorKey = AppFeature.colorPicker.availabilityKey
+        let previousAvailability = defaults.object(forKey: colorKey)
+        defer {
+            workspace.onOpenSettings = previousOpen
+            router.request(previousDestination, replacingVisit: true)
+            if let previousAvailability {
+                defaults.set(previousAvailability, forKey: colorKey)
+            } else {
+                defaults.removeObject(forKey: colorKey)
+            }
+        }
+        defaults.set(true, forKey: colorKey)
+        var presentations: [FeatureSettingsDestination] = []
+        workspace.onOpenSettings = { presentations.append(router.destination) }
+
+        router.request(FeatureSettingsDestination(.general))
+        let action = try XCTUnwrap(CommandBarCatalog.settingsEntries(L10n.shared.s, language: L10n.shared.language)
+            .first { $0.id == "settings.feature.colorPicker" })
+        action.run(nil)
+        XCTAssertEqual(presentations, [AppFeature.colorPicker.settingsDestination])
+
+        let sidebar = SettingsDirectory.sidebarItems(L10n.shared.s, language: L10n.shared.language,
+                                                    isAvailable: { $0 == .colorPicker || $0 == .spacesOrder })
+        XCTAssertEqual(SettingsSidebarSupport.selection(for: router.destination, in: sidebar),
+                       .feature(.colorPicker))
+        let utilities = HostSettingsPane.Category.utilities.rawValue
+        let collapsedBefore = router.collapsedSections
+        if collapsedBefore.contains(utilities) { router.toggleSection(utilities) }
+        router.toggleSection(utilities)
+        defer {
+            if !collapsedBefore.contains(utilities) { router.toggleSection(utilities) }
+        }
+        let general = try XCTUnwrap(sidebar.first { $0.id == .page(.general) })
+        router.request(general.destination)
+        let spaces = try XCTUnwrap(sidebar.first { $0.id == .feature(.spacesOrder) })
+        router.request(spaces.destination, sidebarFeature: .spacesOrder)
+        XCTAssertEqual(router.destination, AppFeature.spacesOrder.settingsDestination)
+        XCTAssertEqual(SettingsSidebarSupport.selection(for: router.destination, in: sidebar),
+                       .feature(.spacesOrder))
+        XCTAssertEqual(presentations.count, 1, "Sidebar selections only change the destination")
+        XCTAssertEqual(router.collapsedSections, collapsedBefore.union([utilities]))
+
+        router.goBack()
+        XCTAssertEqual(router.destination, general.destination)
+        router.goBack()
+        XCTAssertEqual(router.destination, AppFeature.colorPicker.settingsDestination)
+        XCTAssertTrue(router.collapsedSections.contains(utilities), "History preserves the selected tool's collapsed category")
+        router.goForward()
+        XCTAssertEqual(router.destination, general.destination)
+    }
+
+    func testHostPanesShareSidebarSearchAndVisibility() throws {
+        let router = SettingsRouter.shared
+        let previous = router.hostPanes
+        defer { router.registerHostPanes(previous) }
+        let page = SettingsPage.host("workspaceModes")
+        let hiddenPage = SettingsPage.host("hidden")
+        router.registerHostPanes([
+            HostSettingsPane(page: .general, category: .essentials, title: "General", icon: "gear") { _, _ in
+                AnyView(EmptyView())
+            },
+            HostSettingsPane(page: page, category: .windowsDock, title: "Workspace Modes", icon: "rectangle.3.group",
+                             searchEntries: { [.init(title: "Add mode", keywords: ["layout"], highlightID: "mode-add")] }) { _, _ in
+                AnyView(EmptyView())
+            },
+            HostSettingsPane(page: hiddenPage, category: .files, title: "Hidden", icon: "eye.slash",
+                             isVisible: { false }) { _, _ in AnyView(EmptyView()) },
+        ])
+        let strings = L10n.shared.s
+        let language = L10n.shared.language
+        let sections = SettingsDirectory.sidebarSections(strings, language: language, isAvailable: { _ in false })
+        XCTAssertEqual(sections.flatMap(\.items).filter { $0.id == .page(.general) }.count, 1)
+        XCTAssertTrue(sections.flatMap(\.items).contains { $0.id == .page(.utilityPreferences) })
+        XCTAssertTrue(sections.first { $0.id == HostSettingsPane.Category.windowsDock.rawValue }?
+            .items.contains { $0.id == .page(page) } ?? false)
+        XCTAssertFalse(sections.flatMap(\.items).contains { $0.id == .page(hiddenPage) })
+
+        let items = SettingsDirectory.searchItems(strings, language: language)
+        let groups = SettingsSearchSupport.groupedMatchingItems(query: "Add mode", items: items,
+                                                               isAvailable: { _ in false })
+        let result = try XCTUnwrap(groups.first { $0.id == page }?.suggestions.first)
+        XCTAssertEqual(SettingsSearchSupport.route(for: result).destination,
+                       FeatureSettingsDestination(page, highlightID: "mode-add"))
     }
 
     func testImportedRendererCannotStartAnotherIsland() {

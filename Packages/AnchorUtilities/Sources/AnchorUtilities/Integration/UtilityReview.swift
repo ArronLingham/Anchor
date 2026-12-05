@@ -45,7 +45,7 @@ public enum UtilityReview {
             ("shortcuts", .shortcuts), ("backup", .advanced),
         ]
         for (name, page) in pages {
-            SettingsRouter.shared.page = page
+            SettingsRouter.shared.request(FeatureSettingsDestination(page))
             try await capture(SettingsView(), named: name, size: CGSize(width: 1130, height: 760), into: directory)
             captured.append(name)
         }

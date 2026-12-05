@@ -36,8 +36,7 @@ struct PanelAppUpdatesView: View {
             // The panel's own footer already has a plain Settings button, so
             // this one is an icon: same row, no second word saying Settings.
             Button {
-                SettingsRouter.shared.page = .appUpdates
-                appDelegate()?.openSettingsWindow()
+                UtilityWorkspace.shared.showSettings(at: FeatureSettingsDestination(.appUpdates))
             } label: {
                 Image(systemName: "gearshape")
                     .font(.system(size: 12))

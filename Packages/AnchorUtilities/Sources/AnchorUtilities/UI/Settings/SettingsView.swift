@@ -11,6 +11,7 @@ private final class SettingsDirectoryCache {
         let language: AppLanguage
         let superKeySource: SuperKeySource
         let featureRevision: Int
+        let hostPanesRevision: Int
     }
 
     private var navigationKey: Key?
@@ -23,7 +24,7 @@ private final class SettingsDirectoryCache {
                     superKeySource: SuperKeySource, featureRevision: Int,
                     isAvailable: (AppFeature) -> Bool) -> [SettingsSidebarSection] {
         let key = Key(language: language, superKeySource: superKeySource,
-                      featureRevision: featureRevision)
+                      featureRevision: featureRevision, hostPanesRevision: SettingsRouter.shared.hostPanesRevision)
         if navigationKey != key {
             sections = SettingsDirectory.sidebarSections(
                 strings, language: language, superKeySource: superKeySource,
@@ -37,7 +38,7 @@ private final class SettingsDirectoryCache {
     func search(strings: Strings, language: AppLanguage,
                 superKeySource: SuperKeySource, featureRevision: Int) -> [SettingsSearchItem] {
         let key = Key(language: language, superKeySource: superKeySource,
-                      featureRevision: featureRevision)
+                      featureRevision: featureRevision, hostPanesRevision: SettingsRouter.shared.hostPanesRevision)
         if searchKey != key {
             searchItems = SettingsDirectory.searchItems(
                 strings, language: language, superKeySource: superKeySource)
@@ -49,7 +50,15 @@ private final class SettingsDirectoryCache {
 
 /// Settings window with named tools in the sidebar. The detail keeps each
 /// tool's existing settings and section anchor.
-struct SettingsView: View {
+public struct SettingsView: View {
+    private let openDashboard: (() -> Void)?
+    private let updateTitle: ((String) -> Void)?
+
+    public init(openDashboard: (() -> Void)? = nil, updateTitle: ((String) -> Void)? = nil) {
+        self.openDashboard = openDashboard
+        self.updateTitle = updateTitle
+    }
+
     @ObservedObject private var l10n = L10n.shared
     @ObservedObject private var router = SettingsRouter.shared
     @ObservedObject private var features = FeatureRuntime.shared
@@ -58,7 +67,6 @@ struct SettingsView: View {
     @State private var searchQuery = ""
     @State private var activeSearchIndex: Int?
     @State private var directoryCache = SettingsDirectoryCache()
-    @State private var collapsedSectionIDs: Set<Int> = []
     @State private var navigationFromSidebar = false
     /// The row just picked in the sidebar, until the router has taken it.
     @State private var sidebarPick: SettingsSidebarItem.ID?
@@ -120,7 +128,6 @@ struct SettingsView: View {
         guard let selectedID else { return }
         sidebarPick = nil
         guard let item = sidebarItems.first(where: { $0.id == selectedID }) else { return }
-        if UtilityWorkspace.shared.routeNativeSettingsPage(item.destination.page, hasSection: item.destination.sectionAnchor != nil) { return }
         let feature: AppFeature?
         if case .feature(let selectedFeature) = selectedID {
             feature = selectedFeature
@@ -131,7 +138,7 @@ struct SettingsView: View {
         router.request(item.destination, sidebarFeature: feature)
     }
 
-    var body: some View {
+    public var body: some View {
         let searchResults: SearchResultsSnapshot = {
             guard hasSearchQuery else { return SearchResultsSnapshot(query: searchQuery, groups: []) }
             return SearchResultsSnapshot(
@@ -160,16 +167,17 @@ struct SettingsView: View {
             // when asked for an unconstrained ideal size, breaking the chain.
             GeometryReader { geometry in
                 detail
-                    .id(router.requestID)
+                    .id(detailIdentity)
                     .settingsSectionFocus(for: router.page)
                     .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
             }
         }
         .navigationSplitViewStyle(.balanced)
         .toolbar {
-            ToolbarItem(placement: .navigation) {
-                Button("Anchor Settings", systemImage: "gearshape") {
-                    UtilityWorkspace.shared.onOpenAnchorSettings?()
+            if let openDashboard {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Open Dashboard", systemImage: "square.grid.2x2", action: openDashboard)
+                        .help("Open Dashboard")
                 }
             }
             ToolbarItemGroup(placement: .navigation) {
@@ -192,17 +200,15 @@ struct SettingsView: View {
             }
         }
         .frame(minWidth: 772, maxWidth: .infinity, minHeight: 528, maxHeight: .infinity)
-        .onAppear {
-            UtilityWorkspace.shared.routeNativeSettingsPage(router.page, hasSection: router.destination.sectionAnchor != nil)
-            ensureVisiblePage()
-            expandSelectedSection()
-        }
+        .defaultAppStorage(UtilityPreferences.standard)
+        .onAppear(perform: ensureVisiblePage)
+        .onChange(of: selectedTitle, initial: true) { _, title in updateTitle?(title) }
+        .onChange(of: router.hostPanesRevision) { _, _ in ensureVisiblePage() }
         .onChange(of: features.revision) { _, _ in ensureVisiblePage() }
         .onChange(of: searchResults, initial: true) { previous, current in
             updateSearchSelection(previous: previous, current: current)
         }
         .onChange(of: router.requestID) { _, _ in
-            UtilityWorkspace.shared.routeNativeSettingsPage(router.page, hasSection: router.destination.sectionAnchor != nil)
             searchQuery = ""
             activeSearchIndex = nil
             ensureVisiblePage()
@@ -248,18 +254,6 @@ struct SettingsView: View {
         !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// A sidebar dragged shut reports `.detailOnly` here as well.
-    private var sidebarShown: Bool { columnVisibility != .detailOnly }
-
-    private func toggleSidebar() {
-        let next: NavigationSplitViewVisibility = sidebarShown ? .detailOnly : .all
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            columnVisibility = next
-        } else {
-            withAnimation { columnVisibility = next }
-        }
-    }
-
     @ViewBuilder
     private func sidebarList(searchResults: SearchResultsSnapshot) -> some View {
         ScrollViewReader { proxy in
@@ -288,16 +282,15 @@ struct SettingsView: View {
                 // pages clamp to where a fresh list starts, and a top anchor
                 // would leave the list's inset hidden.
                 guard !searching else { return }
-                expandSelectedSection()
                 DispatchQueue.main.async { scrollSidebarToSelection(proxy) }
             }
+            .onAppear { DispatchQueue.main.async { scrollSidebarToSelection(proxy) } }
             .onChange(of: router.requestID) { _, _ in
-                // A click in the sidebar is already visible. Only external
-                // routes need to reveal and scroll to their destination.
+                // A click in the sidebar is already visible. Scroll to an
+                // external destination when its category is expanded.
                 let fromSidebar = navigationFromSidebar
                 navigationFromSidebar = false
                 guard !fromSidebar else { return }
-                expandSelectedSection()
                 DispatchQueue.main.async { scrollSidebarToSelection(proxy) }
             }
             .background {
@@ -309,23 +302,21 @@ struct SettingsView: View {
     }
 
     private var selectedSidebarItem: SettingsSidebarItem.ID? {
-        let items = sidebarItems
-        return SettingsSidebarSupport.selection(for: router.destination, in: items,
-                                                preferredID: router.sidebarFeature.map { .feature($0) })
-            ?? items.first?.id
+        SettingsSidebarSupport.selection(for: router.destination, in: sidebarItems,
+                                         preferredID: router.sidebarFeature.map { .feature($0) })
+    }
+
+    private var selectedTitle: String {
+        let selection = selectedSidebarItem
+        return sidebarItems.first { $0.id == selection }?.title ?? "Settings"
     }
 
     private func scrollSidebarToSelection(_ proxy: ScrollViewProxy) {
-        guard !hasSearchQuery, let selected = selectedSidebarItem else { return }
-        proxy.scrollTo(selected, anchor: .center)
-    }
-
-    private func expandSelectedSection() {
-        guard let selected = selectedSidebarItem,
-              let section = sidebarSections.first(where: { section in
-                  section.items.contains(where: { $0.id == selected })
+        guard !hasSearchQuery, let selected = selectedSidebarItem,
+              sidebarSections.contains(where: { section in
+                  !router.collapsedSections.contains(section.id) && section.items.contains { $0.id == selected }
               }) else { return }
-        collapsedSectionIDs.remove(section.id)
+        proxy.scrollTo(selected, anchor: .center)
     }
 
     @ViewBuilder
@@ -336,7 +327,7 @@ struct SettingsView: View {
                                                           preferredID: router.sidebarFeature.map { .feature($0) })
         ForEach(sections) { section in
             Section {
-                if !collapsedSectionIDs.contains(section.id) {
+                if !router.collapsedSections.contains(section.id) {
                     ForEach(section.items) { item in
                         Button { routeSidebarPick(item.id) } label: {
                             HStack(spacing: 9) {
@@ -357,12 +348,10 @@ struct SettingsView: View {
                 }
             } header: {
                 Button {
-                    if !collapsedSectionIDs.insert(section.id).inserted {
-                        collapsedSectionIDs.remove(section.id)
-                    }
+                    router.toggleSection(section.id)
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: collapsedSectionIDs.contains(section.id)
+                        Image(systemName: router.collapsedSections.contains(section.id)
                             ? "chevron.right" : "chevron.down")
                             .font(.system(size: 9, weight: .semibold))
                             .frame(width: 12)
@@ -371,6 +360,7 @@ struct SettingsView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityValue(router.collapsedSections.contains(section.id) ? "Collapsed" : "Expanded")
             }
         }
     }
@@ -538,7 +528,10 @@ struct SettingsView: View {
     /// feature can be brought back.
     private func ensureVisiblePage() {
         if !isPageVisible(router.page) {
-            router.page = .features
+            let fallback: SettingsPage
+            if case .host = router.page { fallback = .general }
+            else { fallback = .features }
+            router.request(FeatureSettingsDestination(fallback), replacingVisit: true)
             return
         }
         guard router.destination.sectionAnchor != nil,
@@ -559,11 +552,30 @@ struct SettingsView: View {
     }
 
     private func isPageVisible(_ page: SettingsPage) -> Bool {
-        FeatureVisibilitySupport.isPageVisible(page, isAvailable: { $0.isAvailable })
+        router.isPageVisible(page, isAvailable: { $0.isAvailable })
+    }
+
+    private var detailIdentity: FeatureSettingsDestination {
+        switch router.page {
+        case .general, .energy:
+            return FeatureSettingsDestination(router.page, sectionAnchor: router.destination.sectionAnchor)
+        default:
+            return FeatureSettingsDestination(router.page)
+        }
     }
 
     @ViewBuilder
     private var detail: some View {
+        if router.destination.sectionAnchor == nil,
+           let pane = router.hostPanes.first(where: { $0.page == router.page && $0.isVisible() }) {
+            pane.content(router.destination.highlightID, router.requestID)
+        } else {
+            utilityDetail
+        }
+    }
+
+    @ViewBuilder
+    private var utilityDetail: some View {
         switch router.page {
         case .general:
             if let anchor = router.destination.sectionAnchor,
@@ -574,6 +586,7 @@ struct SettingsView: View {
             } else {
                 GeneralSettings()
             }
+        case .utilityPreferences: GeneralSettings()
         case .features: FeatureHubSettings()
         case .textSnippets: TextSnippetsSettings()
         case .notch: NotchSettings()
@@ -608,6 +621,7 @@ struct SettingsView: View {
         case .about: AboutSettings()
         case .releaseNotes: ReleaseNotesSettings()
         case .support: SupportSettings()
+        case .featureLibrary, .host: EmptyView()
         }
     }
 }

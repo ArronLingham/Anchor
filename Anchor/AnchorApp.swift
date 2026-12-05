@@ -57,7 +57,7 @@ struct AnchorApp: App {
             updaterDelegate: updaterDelegate, userDriverDelegate: nil)
 
         // Initialize the settings window controller with the updater controller
-        SettingsWindowController.shared.setUpdaterController(updaterController)
+        SettingsWindowController.shared.configure(updaterController: updaterController)
 
         // Before the scene builds, so AppKit reads the corrected position when
         // it creates the MenuBarExtra's status item. A plain UserDefaults
@@ -730,6 +730,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // Before anything reads Defaults: the bundle identifier changed with the
         // rename, which starts UserDefaults from empty unless we carry it over.
         PreferencesMigration.runIfNeeded()
+        SettingsWindowController.shared.connectNavigation()
         MediaSurfacePreferenceMigration.restoreLegacyValues()
         if SystemActivityGate.sessionLockStatus() == true { hideWindowsForLock() }
         if UserDefaults.standard.integer(forKey: "Anchor.darkMaterialDesignVersion") < 2 {

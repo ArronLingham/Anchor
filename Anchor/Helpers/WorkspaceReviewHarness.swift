@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import AnchorUtilities
 import SwiftUI
 
 /// Isolated fixtures: no user workspace preferences, documents, volume, or brightness are changed.
@@ -42,11 +43,11 @@ enum WorkspaceReviewHarness {
         left.displayID = ""
         manager.configuration.docks[0] = left
 
-        let previousTab = SettingsNavigationState.shared.selectedTab
-        SettingsNavigationState.shared.select(tab: .workspaceModes)
-        await UISnapshotHarness.capture(SettingsView(), size: CGSize(width: 1060, height: 850), scheme: .dark,
+        let previousDestination = SettingsRouter.shared.destination
+        SettingsRouter.shared.request(FeatureSettingsDestination(SettingsTab.workspaceModes.page))
+        await UISnapshotHarness.capture(SettingsWindowController.shared.makeSettingsView(), size: CGSize(width: 1060, height: 850), scheme: .dark,
                                         to: directory.appendingPathComponent("workspace-settings-window.png"))
-        SettingsNavigationState.shared.select(tab: previousTab)
+        SettingsRouter.shared.request(previousDestination)
         let highlight = SettingsHighlightCoordinator()
         await UISnapshotHarness.capture(
             Form { SettingsDocks(manager: manager) }
@@ -59,7 +60,7 @@ enum WorkspaceReviewHarness {
             size: CGSize(width: 760, height: 1500), scheme: .dark,
             to: directory.appendingPathComponent("workspace-modes-settings.png"))
         for dock in manager.configuration.docks {
-            await UISnapshotHarness.capture(DesktopDockView(id: dock.id, manager: manager),
+            await UISnapshotHarness.capture(DesktopDockView(id: dock.id, session: manager.dockSession, manager: manager),
                 size: dock.vertical ? CGSize(width: 66, height: 206) : CGSize(width: 206, height: 66), scheme: .dark,
                 to: directory.appendingPathComponent("\(dock.vertical ? (dock.x == 0 ? "left" : "right") : "center")-dock.png"))
         }

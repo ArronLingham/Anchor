@@ -18,6 +18,7 @@
  */
 
 import AppKit
+import AnchorUtilities
 import Defaults
 import Sparkle
 import SwiftUI
@@ -111,8 +112,8 @@ enum UISnapshotHarness {
                 }
                 hardware.stop()
                 for tab in [SettingsTab.general, .appearance, .lockScreen, .calendar, .media, .devices] {
-                    SettingsNavigationState.shared.select(tab: tab)
-                    await capture(SettingsView(), size: CGSize(width: 980, height: 760), scheme: .dark,
+                    SettingsRouter.shared.request(FeatureSettingsDestination(tab.page))
+                    await capture(SettingsWindowController.shared.makeSettingsView(), size: CGSize(width: 980, height: 760), scheme: .dark,
                         to: directory.appendingPathComponent("settings-\(tab.rawValue).png"))
                 }
                 await DashboardWindowController.shared.reviewResourceLifecycle(into: directory)
@@ -395,7 +396,7 @@ enum UISnapshotHarness {
         }
 
         return [
-            pane("features", SettingsFeatures()),
+            pane("features", UtilityLibraryView()),
             pane("general", GeneralSettings()),
             pane("charge", Charge()),
             pane("downloads", Downloads()),
@@ -641,7 +642,7 @@ enum UISnapshotHarness {
                       to: directory.appendingPathComponent("dashboard.png"))
         await capture(DashboardView(hardware: hardware), size: CGSize(width: 620, height: 800), scheme: .dark,
                       to: directory.appendingPathComponent("dashboard-narrow.png"))
-        await capture(SettingsView(), size: CGSize(width: 980, height: 760), scheme: .dark,
+        await capture(SettingsWindowController.shared.makeSettingsView(), size: CGSize(width: 980, height: 760), scheme: .dark,
                       to: directory.appendingPathComponent("settings-window.png"))
         for pane in settingsPanes(highlight: highlight, viewModel: viewModel) {
             await capture(pane.view.formStyle(AnchorFormStyle()).anchorTheme().background(AnchorCanvas()),

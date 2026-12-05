@@ -4,95 +4,55 @@
 //
 //  Created by Richard Kunkli on 07/08/2024.
 //
-import AppKit
 import AnchorUtilities
-import AVFoundation
-import Combine
 import Defaults
-import EventKit
-import KeyboardShortcuts
-import LaunchAtLogin
-import LottieUI
 import Sparkle
 import SwiftUI
-import SwiftUIIntrospect
-import UniformTypeIdentifiers
-
-/// Groups for organizing settings tabs in the sidebar.
-enum SettingsTabGroup: String, CaseIterable, Identifiable {
-    case core
-    case workspace
-    case notch
-    case mediaAndDisplay
-    case productivity
-    case system
-    case integrations
-    case developer
-    case info
-
-    var id: String { rawValue }
-
-    /// Display title for the section header.  `nil` means no visible header.
-    var title: String? {
-        switch self {
-        case .core:             return nil
-        case .workspace:        return String(localized: "Workspace")
-        case .notch:            return String(localized: "Notch & Lock Screen")
-        case .mediaAndDisplay:  return String(localized: "Sound & Display")
-        case .productivity:     return String(localized: "Productivity")
-        case .system:           return String(localized: "System")
-        case .integrations:     return String(localized: "Connections & AI")
-        case .developer:        return String(localized: "Developer")
-        case .info:             return nil
-        }
-    }
-}
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case features
-    case connections
-    case general
-    case liveActivities
-    case appearance
-    case lockScreen
-    case media
-    case vinyl
-    case devices
-    case timer
-    case calendar
-    case hudAndOSD
-    case battery
-    case menuBar
-    case dictation
-    case launcher
-    case docks
-    case workspaceModes
-    case claudeUsage
-    case clipboard
-    case downloads
-    case shortcuts
-    case notes
-    case todo
-    case cleanup
-    case gemini
-    case terminal
-    case gitCommit
-    case about
+    case general, appearance, features, shortcuts
+    case launcher, docks, workspaceModes
+    case liveActivities, lockScreen
+    case media, hudAndOSD, devices, vinyl
+    case timer, calendar, todo, notes, clipboard, dictation
+    case menuBar, battery, downloads, cleanup
+    case connections, gemini, terminal, gitCommit, claudeUsage, about
 
     var id: String { rawValue }
 
-    /// Which sidebar group this tab belongs to.
-    var group: SettingsTabGroup {
+    var page: SettingsPage {
         switch self {
-        case .general, .appearance, .features, .shortcuts:                   return .core
-        case .launcher, .docks, .workspaceModes:                             return .workspace
-        case .liveActivities, .lockScreen:                                  return .notch
-        case .media, .devices, .vinyl, .hudAndOSD:                            return .mediaAndDisplay
-        case .timer, .calendar, .notes, .todo, .clipboard, .dictation:        return .productivity
-        case .battery, .menuBar, .downloads, .cleanup:                        return .system
-        case .gemini, .connections:                                         return .integrations
-        case .terminal, .gitCommit, .claudeUsage:                             return .developer
-        case .about:                                                        return .info
+        case .general: return .general
+        case .features: return .featureLibrary
+        default: return .host(rawValue)
+        }
+    }
+
+    var category: HostSettingsPane.Category {
+        switch self {
+        case .general, .appearance, .features, .shortcuts, .liveActivities, .lockScreen:
+            return .essentials
+        case .launcher, .docks, .workspaceModes:
+            return .windowsDock
+        case .media, .hudAndOSD, .vinyl:
+            return .sound
+        case .devices, .battery:
+            return .energyDisplay
+        case .timer, .calendar, .todo, .notes, .dictation:
+            return .utilities
+        case .downloads, .clipboard:
+            return .files
+        case .cleanup:
+            return .appManagement
+        case .menuBar, .connections, .gemini, .terminal, .gitCommit, .claudeUsage, .about:
+            return .app
+        }
+    }
+
+    var isVisible: Bool {
+        switch self {
+        case .timer, .clipboard, .notes, .terminal: return !Defaults[.enableMinimalisticUI]
+        default: return true
         }
     }
 
@@ -169,13 +129,11 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     }
 }
 
-private struct SettingsSearchEntry: Identifiable {
+private struct SettingsSearchEntry {
     let tab: SettingsTab
     let title: String
     let keywords: [String]
     let highlightID: String?
-
-    var id: String { "\(tab.rawValue)-\(title)" }
 }
 
 final class SettingsHighlightCoordinator: ObservableObject {
@@ -189,24 +147,22 @@ final class SettingsHighlightCoordinator: ObservableObject {
 
     private var clearWorkItem: DispatchWorkItem?
 
-    /// Scroll to and highlight one row, by its highlight id.
-    ///
-    /// Used by the sidebar's section rows, which know the id of the first row
-    /// in the section but have no `SettingsSearchEntry` to hand.
+    /// Scroll to and highlight the row requested by search or a deep link.
     func focus(onHighlightID highlightID: String, in tab: SettingsTab) {
         pendingScrollRequest = ScrollRequest(id: highlightID, tab: tab)
-        activateHighlight(id: highlightID)
-    }
-
-    fileprivate func focus(on entry: SettingsSearchEntry) {
-        guard let highlightID = entry.highlightID else { return }
-        pendingScrollRequest = ScrollRequest(id: highlightID, tab: entry.tab)
         activateHighlight(id: highlightID)
     }
 
     func consumeScrollRequest(_ request: ScrollRequest) {
         guard pendingScrollRequest?.id == request.id else { return }
         pendingScrollRequest = nil
+    }
+
+    func clear() {
+        if pendingScrollRequest != nil { pendingScrollRequest = nil }
+        if activeHighlightID != nil { activeHighlightID = nil }
+        clearWorkItem?.cancel()
+        clearWorkItem = nil
     }
 
     private func activateHighlight(id: String) {
@@ -287,107 +243,68 @@ private struct SettingsForm<Content: View>: View {
     }
 }
 
-struct SettingsView: View {
-    @ObservedObject private var workspace = UtilityWorkspace.shared
-    @ObservedObject private var navigation = SettingsNavigationState.shared
-    @State private var searchText: String = ""
-    @Default(.enableMinimalisticUI) var enableMinimalisticUI
+/// Host-specific page content. The package's SettingsView owns the sidebar,
+/// search, selection and history for both host and utility destinations.
+struct AnchorSettingsPane: View {
+    let tab: SettingsTab
+    let page: SettingsPage
+    let highlightID: String?
+    let requestID: UUID
+    let updaterController: SPUStandardUpdaterController
 
-    let updaterController: SPUStandardUpdaterController?
+    @StateObject private var highlightCoordinator = SettingsHighlightCoordinator()
 
-    init(updaterController: SPUStandardUpdaterController? = nil) {
-        self.updaterController = updaterController
+    private static let searchByTab = Dictionary(grouping: settingsSearchIndex, by: \.tab)
+
+    static func registrations(updaterController: SPUStandardUpdaterController) -> [HostSettingsPane] {
+        var panes = SettingsTab.allCases.map { tab in
+            HostSettingsPane(page: tab.page, category: tab.category, title: tab.title, icon: tab.systemImage,
+                             searchEntries: {
+                                 (searchByTab[tab] ?? []).map {
+                                     HostSettingsPane.SearchEntry(title: $0.title, keywords: $0.keywords,
+                                                                  highlightID: $0.highlightID)
+                                 }
+                             }, isVisible: { tab.isVisible }) { highlightID, requestID in
+                AnyView(AnchorSettingsPane(tab: tab, page: tab.page, highlightID: highlightID,
+                                           requestID: requestID, updaterController: updaterController))
+            }
+        }
+        // The utility island is retired. Its directory entry opens the same
+        // native controls that General exposes, focused on Dynamic Island.
+        panes.append(HostSettingsPane(page: .notch, category: .essentials, title: "Dynamic Island",
+                                     icon: "capsule") { highlightID, requestID in
+            AnyView(AnchorSettingsPane(tab: .general, page: .notch,
+                                       highlightID: highlightID ?? SettingsTab.general.highlightID(for: "Dynamic Island"),
+                                       requestID: requestID, updaterController: updaterController))
+        })
+        return panes
     }
 
     var body: some View {
-        Group {
-            if workspace.controlsVisible { UtilityControlsView() }
-            else { primarySettings }
-        }
-        .onChange(of: navigation.requestID) { _, _ in searchText = "" }
-    }
-
-    private var primarySettings: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(spacing: 12) {
-                    Image(systemName: "mountain.2.fill").font(.system(size: 22)).foregroundStyle(AnchorDesign.accent)
-                        .frame(width: 44, height: 44).background(AnchorSurface(depth: .raised, radius: 14))
-                        .anchorCornerContainer(radius: 14)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("ANCHOR").font(.system(size: 10, weight: .bold)).tracking(3).foregroundStyle(AnchorDesign.muted)
-                        Text("Settings").font(.system(size: 21, weight: .semibold, design: .rounded))
-                    }
-                }.padding(.horizontal, 20).padding(.top, 28)
-                SettingsSidebarSearchBar(text: $searchText, suggestions: searchSuggestions, onSuggestionSelected: handleSearchSuggestionSelection)
-                    .padding(.horizontal, 14)
-                List {
-                    if groupedFilteredTabs.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Label("No matching settings", systemImage: "magnifyingglass")
-                                .font(.callout.weight(.semibold))
-                            Text("Try a feature name, a control, or a permission.")
-                                .font(.caption).foregroundStyle(.secondary)
-                            Button("Clear search") { searchText = "" }
-                        }
-                        .padding(.vertical, 12)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                    }
-                    ForEach(groupedFilteredTabs, id: \.group) { section in
-                        Section {
-                            ForEach(section.tabs) { tab in
-                                Button { searchText = ""; navigation.selectedTab = tab } label: {
-                                    sidebarRow(for: tab)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.horizontal, 10).padding(.vertical, 5)
-                                        .background {
-                                            if tab == resolvedSelection { AnchorSurface(depth: .raised, radius: 12) }
-                                        }
-                                }.buttonStyle(.plain)
-                                    .accessibilityAddTraits(tab == resolvedSelection ? .isSelected : [])
-                                    .listRowInsets(EdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 8))
-                                    .listRowBackground(Color.clear)
-                                    .listRowSeparator(.hidden)
-                            }
-                        } header: {
-                            if let title = section.group.title {
-                                Text(title.uppercased()).font(.system(size: 10, weight: .semibold)).tracking(0.7).foregroundStyle(AnchorDesign.muted)
-                            }
-                        }
-                    }
-                }.listStyle(.plain).scrollContentBackground(.hidden)
-                Button { DashboardWindowController.shared.show() } label: {
-                    Label("Open dashboard", systemImage: "square.grid.2x2").frame(maxWidth: .infinity)
-                }.padding(.horizontal, 16).padding(.bottom, 18)
-            }.frame(width: 238).background(AnchorDesign.canvas.opacity(0.65))
-            Rectangle().fill(AnchorDesign.edge).frame(width: 1)
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .center, spacing: 12) {
-                    AnchorPageHeader(title: resolvedSelection.title, subtitle: settingsSubtitle, symbol: resolvedSelection.systemImage)
-                    sectionMenu
-                }
-                .padding(.horizontal, 28).padding(.top, 24).padding(.bottom, 20)
-                Rectangle().fill(AnchorDesign.edge).frame(height: 1).padding(.horizontal, 28)
-                detailView(for: resolvedSelection).frame(maxWidth: .infinity, maxHeight: .infinity)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .center, spacing: 12) {
+                AnchorPageHeader(title: tab.title, subtitle: settingsSubtitle, symbol: tab.systemImage)
+                sectionMenu
             }
+            .padding(.horizontal, 28).padding(.top, 24).padding(.bottom, 20)
+            Rectangle().fill(AnchorDesign.edge).frame(height: 1).padding(.horizontal, 28)
+            detailView(for: tab).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(AnchorCanvas().ignoresSafeArea())
-        .environmentObject(navigation.highlightCoordinator)
+        .environmentObject(highlightCoordinator)
+        .defaultAppStorage(.standard)
         .formStyle(AnchorFormStyle())
-        .frame(minWidth: 900, idealWidth: 980, minHeight: 640)
         .anchorTheme()
-        .onAppear { SettingsWindowController.shared.updateTitle(for: resolvedSelection) }
-        .onChange(of: resolvedSelection) { _, tab in SettingsWindowController.shared.updateTitle(for: tab) }
-        .onChange(of: searchText) { _, newValue in
-            let matches = tabsMatchingSearch(newValue)
-            guard let firstMatch = matches.first else { return }
-            if !matches.contains(resolvedSelection) { navigation.selectedTab = firstMatch }
+        .onChange(of: requestID, initial: true) { _, _ in
+            if let highlightID {
+                highlightCoordinator.focus(onHighlightID: highlightID, in: tab)
+            } else {
+                highlightCoordinator.clear()
+            }
         }
     }
 
     private var settingsSubtitle: String {
-        switch resolvedSelection {
+        switch tab {
         case .general: return "Startup, notch behavior, input, and system alerts."
         case .appearance: return "Notch dimensions, animation, artwork, and color."
         case .features: return "Discover tools and choose your dashboard favorites."
@@ -421,329 +338,22 @@ struct SettingsView: View {
         }
     }
 
-    private var resolvedSelection: SettingsTab {
-        availableTabs.contains(navigation.selectedTab) ? navigation.selectedTab : (availableTabs.first ?? .general)
-    }
-
-    private var filteredTabs: [SettingsTab] {
-        tabsMatchingSearch(searchText)
-    }
-
     @ViewBuilder
     private var sectionMenu: some View {
-        let sections = SettingsSectionIndex.sections(for: resolvedSelection)
+        let sections = SettingsSectionIndex.sections(for: tab)
         if !sections.isEmpty {
             Menu {
                 ForEach(sections) { entry in
                     Button(entry.title) {
-                        navigation.highlightCoordinator.focus(
-                            onHighlightID: resolvedSelection.highlightID(for: entry.anchor),
-                            in: resolvedSelection)
+                        SettingsRouter.shared.request(FeatureSettingsDestination(
+                            page, highlightID: tab.highlightID(for: entry.anchor)))
                     }
                 }
             } label: {
                 Label("Sections", systemImage: "list.bullet")
             }
             .fixedSize()
-            .help("Jump to a section in \(resolvedSelection.title)")
-        }
-    }
-
-    @ViewBuilder
-    private func sidebarIcon(for tab: SettingsTab) -> some View {
-        Image(systemName: tab.systemImage)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(tab == resolvedSelection ? AnchorDesign.accent : AnchorDesign.muted)
-            .frame(width: 28, height: 28)
-            .background(AnchorSurface(depth: .inset, radius: 9))
-    }
-
-    @ViewBuilder
-    private func sidebarRow(for tab: SettingsTab) -> some View {
-        HStack(spacing: 10) {
-            sidebarIcon(for: tab)
-            Text(LocalizedStringKey(tab.title))
-            if tab == .downloads {
-                Spacer()
-                Text("BETA")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(AnchorDesign.canvas)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule()
-                            .fill(AnchorDesign.accent)
-                    )
-
-            }
-        }
-        .padding(.vertical, 4)
-    }
-
-    private var availableTabs: [SettingsTab] {
-        // Keep task-related panes together. Section shortcuts live in the
-        // pane header so choosing a pane never shifts the sidebar below it.
-        let ordered: [SettingsTab] = [
-            .general, .appearance, .features, .shortcuts,
-            .launcher, .docks, .workspaceModes,
-            .liveActivities, .lockScreen,
-            .media, .hudAndOSD, .devices, .vinyl,
-            .timer, .calendar, .todo, .notes, .clipboard, .dictation,
-            .menuBar, .battery, .downloads, .cleanup,
-            .connections, .gemini,
-            .terminal, .gitCommit, .claudeUsage,
-            .about
-        ]
-
-        // This array is what draws the sidebar. Adding a `SettingsTab` case
-        // with a view, an icon and a tint is *not* enough — a tab missing from
-        // here is invisible, with no build error and no other symptom. Five had
-        // gone missing that way, including Claude Usage, which had never been
-        // reachable at all.
-        assert(
-            Set(SettingsTab.allCases).subtracting(ordered).isEmpty,
-            """
-            SettingsTab cases missing from availableTabs: \
-            \(Set(SettingsTab.allCases).subtracting(ordered).map(\.rawValue).sorted())
-            """)
-
-        return ordered.filter { isTabVisible($0) }
-    }
-
-    /// Groups the filtered tabs into sidebar sections, preserving both
-    /// the group order and the per-group tab order from `availableTabs`.
-    private var groupedFilteredTabs: [(group: SettingsTabGroup, tabs: [SettingsTab])] {
-        let visible = filteredTabs
-        var result: [(group: SettingsTabGroup, tabs: [SettingsTab])] = []
-
-        for group in SettingsTabGroup.allCases {
-            let tabs = visible.filter { $0.group == group }
-            if !tabs.isEmpty {
-                result.append((group: group, tabs: tabs))
-            }
-        }
-
-        return result
-    }
-
-    private func tabsMatchingSearch(_ query: String) -> [SettingsTab] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return availableTabs }
-
-        let entryMatches = searchEntries(matching: trimmed)
-        let matchingTabs = Set(entryMatches.map(\.tab))
-
-        return availableTabs.filter { tab in
-            tab.title.localizedCaseInsensitiveContains(trimmed) || matchingTabs.contains(tab)
-        }
-    }
-
-    private var searchSuggestions: [SettingsSearchEntry] {
-        Array(searchEntries(matching: searchText).prefix(8))
-    }
-
-    private func handleSearchSuggestionSelection(_ suggestion: SettingsSearchEntry) {
-        searchText = ""
-        navigation.highlightCoordinator.focus(on: suggestion)
-        navigation.selectedTab = suggestion.tab
-    }
-
-    private struct SettingsSidebarSearchBar: View {
-        @Binding var text: String
-        let suggestions: [SettingsSearchEntry]
-        let onSuggestionSelected: (SettingsSearchEntry) -> Void
-
-        @State private var isFocused = false
-        @State private var hoveredSuggestionID: SettingsSearchEntry.ID?
-        @State private var keyboardSelectionID: SettingsSearchEntry.ID?
-        @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-        var body: some View {
-            VStack(spacing: 6) {
-                searchField
-                if showSuggestions {
-                    suggestionList
-                }
-            }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: showSuggestions)
-            .onChange(of: text) { _, _ in keyboardSelectionID = nil }
-        }
-
-        private var showSuggestions: Bool {
-            isFocused && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !suggestions.isEmpty
-        }
-
-        private var searchField: some View {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(Color.secondary)
-
-                SettingsSearchInput(text: $text, isFocused: $isFocused,
-                    onMove: moveSuggestion, onSubmit: triggerFirstSuggestion, onCancel: { text = "" })
-                    .frame(height: 18)
-
-                if !text.isEmpty {
-                    Button {
-                        text = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(Color.secondary)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Clear search")
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                AnchorCorners.rectangle(cornerRadius: 12)
-                    .fill(AnchorDesign.inset)
-            )
-            .clipShape(AnchorCorners.rectangle(cornerRadius: 12))
-            .overlay(
-                AnchorCorners.rectangle(cornerRadius: 12)
-                    .stroke(Color.white.opacity(0.08))
-            )
-        }
-
-        private var suggestionList: some View {
-            VStack(spacing: 0) {
-                ForEach(suggestions) { suggestion in
-                    Button {
-                        selectSuggestion(suggestion)
-                    } label: {
-                        HStack(spacing: 10) {
-                            AnchorCorners.rectangle(cornerRadius: 8)
-                                .fill(AnchorDesign.raised)
-                                .frame(width: 28, height: 28)
-                                .overlay {
-                                    Image(systemName: suggestion.tab.systemImage)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(AnchorDesign.text)
-                                }
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(LocalizedStringKey(suggestion.title))
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(Color.primary)
-                                Text(LocalizedStringKey(suggestion.tab.title))
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(Color.secondary)
-                            }
-
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .contentShape(Rectangle())
-                        .background(rowBackground(for: suggestion))
-                    }
-                    .buttonStyle(.plain)
-                    .onHover { hovering in
-                        hoveredSuggestionID = hovering ? suggestion.id : (hoveredSuggestionID == suggestion.id ? nil : hoveredSuggestionID)
-                    }
-
-                    if suggestion.id != suggestions.last?.id {
-                        Divider()
-                            .padding(.leading, 48)
-                    }
-                }
-            }
-            .background(
-                AnchorCorners.rectangle(cornerRadius: 12)
-                    .fill(AnchorDesign.inset)
-            )
-            .overlay(
-                AnchorCorners.rectangle(cornerRadius: 12)
-                    .stroke(Color.white.opacity(0.08))
-            )
-            .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
-        }
-
-        private func rowBackground(for suggestion: SettingsSearchEntry) -> some View {
-            AnchorCorners.rectangle(cornerRadius: 8)
-                .fill(hoveredSuggestionID == suggestion.id || keyboardSelectionID == suggestion.id ? Color.white.opacity(0.08) : Color.clear)
-        }
-
-        private func selectSuggestion(_ suggestion: SettingsSearchEntry) {
-            onSuggestionSelected(suggestion)
-            isFocused = false
-        }
-
-        private func moveSuggestion(by offset: Int) {
-            guard !suggestions.isEmpty else { return }
-            let current = suggestions.firstIndex { $0.id == keyboardSelectionID }
-            let next = current.map { ($0 + offset + suggestions.count) % suggestions.count }
-                ?? (offset > 0 ? 0 : suggestions.count - 1)
-            keyboardSelectionID = suggestions[next].id
-        }
-
-        private func triggerFirstSuggestion() {
-            guard let selection = suggestions.first(where: { $0.id == keyboardSelectionID }) ?? suggestions.first else { return }
-            selectSuggestion(selection)
-        }
-    }
-
-    /// AppKit's field editor consumes arrow commands before SwiftUI's
-    /// onMoveCommand. Its delegate handles only suggestion navigation, leaving
-    /// ordinary editing, selection, and input methods to the native control.
-    private struct SettingsSearchInput: NSViewRepresentable {
-        @Binding var text: String
-        @Binding var isFocused: Bool
-        let onMove: (Int) -> Void
-        let onSubmit: () -> Void
-        let onCancel: () -> Void
-
-        func makeCoordinator() -> Coordinator { Coordinator(self) }
-        func makeNSView(context: Context) -> NSTextField {
-            let field = NSTextField()
-            field.isBordered = false
-            field.drawsBackground = false
-            field.focusRingType = .none
-            field.font = .systemFont(ofSize: 13)
-            field.textColor = .labelColor
-            field.placeholderString = String(localized: "Search Settings")
-            field.setAccessibilityLabel(String(localized: "Search Settings"))
-            field.delegate = context.coordinator
-            return field
-        }
-        func updateNSView(_ field: NSTextField, context: Context) {
-            context.coordinator.parent = self
-            if field.stringValue != text { field.stringValue = text }
-            if !isFocused, field.currentEditor() != nil { field.window?.makeFirstResponder(nil) }
-        }
-        static func dismantleNSView(_ field: NSTextField, coordinator: Coordinator) { field.delegate = nil }
-
-        final class Coordinator: NSObject, NSTextFieldDelegate {
-            var parent: SettingsSearchInput
-            init(_ parent: SettingsSearchInput) { self.parent = parent }
-            func controlTextDidBeginEditing(_ notification: Notification) { parent.isFocused = true }
-            func controlTextDidEndEditing(_ notification: Notification) { parent.isFocused = false }
-            func controlTextDidChange(_ notification: Notification) {
-                if let field = notification.object as? NSTextField { parent.text = field.stringValue }
-            }
-            func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
-                switch command {
-                case #selector(NSResponder.moveDown(_:)): parent.onMove(1)
-                case #selector(NSResponder.moveUp(_:)): parent.onMove(-1)
-                case #selector(NSResponder.insertNewline(_:)): parent.onSubmit()
-                case #selector(NSResponder.cancelOperation(_:)): parent.onCancel()
-                default: return false
-                }
-                return true
-            }
-        }
-    }
-
-    private func searchEntries(matching query: String) -> [SettingsSearchEntry] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
-
-        let visibleTabs = Set(availableTabs)
-        return Self.settingsSearchIndex.filter { entry in
-            visibleTabs.contains(entry.tab) && (
-                entry.title.localizedCaseInsensitiveContains(trimmed) ||
-                entry.keywords.contains { $0.localizedCaseInsensitiveContains(trimmed) })
+            .help("Jump to a section in \(tab.title)")
         }
     }
 
@@ -1165,15 +775,6 @@ struct SettingsView: View {
             SettingsSearchEntry(tab: .calendar, title: "Enable Calendar events", keywords: ["calendar", "events"], highlightID: SettingsTab.calendar.highlightID(for: "Enable Calendar events")),
         ]
 
-    private func isTabVisible(_ tab: SettingsTab) -> Bool {
-        switch tab {
-        case .timer, .clipboard, .notes, .terminal:
-            return !enableMinimalisticUI
-        default:
-            return true
-        }
-    }
-
     @ViewBuilder
     private func detailView(for tab: SettingsTab) -> some View {
         switch tab {
@@ -1262,7 +863,7 @@ struct SettingsView: View {
         case .cleanup:
             SettingsCleanup()
         case .features:
-            SettingsFeatures()
+            UtilityLibraryView(showsTitle: false)
         case .gemini:
             AIAssistantSettings()
         case .todo:
@@ -1278,14 +879,8 @@ struct SettingsView: View {
                 GitCommitSettings()
             }
         case .about:
-            if let controller = updaterController {
-                SettingsForm(tab: .about) {
-                    About(updaterController: controller)
-                }
-            } else {
-                SettingsForm(tab: .about) {
-                    About(updaterController: SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil))
-                }
+            SettingsForm(tab: .about) {
+                About(updaterController: updaterController)
             }
         }
     }

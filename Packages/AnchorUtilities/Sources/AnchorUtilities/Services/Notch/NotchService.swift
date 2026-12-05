@@ -2087,9 +2087,7 @@ final class NotchService: ObservableObject {
     func cancelCaptureControls() { captureControlsCancel?() }
 
     func openSettings() {
-        collapse()
-        SettingsRouter.shared.request(FeatureSettingsDestination(.notch))
-        appDelegate()?.openSettingsWindow()
+        UtilityWorkspace.shared.showSettings(at: FeatureSettingsDestination(.notch))
     }
 
     /// Opens the Dynamic Island settings on one section's options.

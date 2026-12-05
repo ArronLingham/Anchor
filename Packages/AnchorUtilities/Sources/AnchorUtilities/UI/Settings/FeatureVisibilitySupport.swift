@@ -6,10 +6,11 @@ import Foundation
 
 /// The Settings pages. Lives here (without SwiftUI) so the visibility rules
 /// below and the unit tests can reason about pages without pulling UI in.
-enum SettingsPage: Hashable {
+public enum SettingsPage: Hashable {
     case general, features, energy, monitor
     case mouse, switcher, dock, keyDebounce, superKey, cutPaste, autoQuit, quitProtection, cleaner, uninstaller, urlCleaner, homebrew, appUpdates, media, clipboard, windowLayout, shelf, quickTools, textSnippets, screenshot, radialMenu, commandBar, killProcess, portManager, notch, notchMascot
     case shortcuts, advanced, about, releaseNotes, support
+    case featureLibrary, utilityPreferences, host(String)
 }
 
 /// Stable, non-localized identities for destinations inside shared Settings
@@ -83,13 +84,21 @@ enum SettingsSectionAnchor: String, CaseIterable, Hashable {
 
 /// A feature's nearest configuration surface. The optional anchor distinguishes
 /// a feature section on a shared page; nil means the page itself is the target.
-struct FeatureSettingsDestination: Hashable {
-    let page: SettingsPage
+public struct FeatureSettingsDestination: Hashable {
+    public let page: SettingsPage
     let sectionAnchor: SettingsSectionAnchor?
+    public let highlightID: String?
 
-    init(_ page: SettingsPage, sectionAnchor: SettingsSectionAnchor? = nil) {
+    public init(_ page: SettingsPage, highlightID: String? = nil) {
+        self.page = page
+        sectionAnchor = nil
+        self.highlightID = highlightID
+    }
+
+    init(_ page: SettingsPage, sectionAnchor: SettingsSectionAnchor?) {
         self.page = page
         self.sectionAnchor = sectionAnchor
+        highlightID = nil
     }
 
     var hasValidSectionAnchor: Bool {
@@ -110,10 +119,8 @@ struct SettingsFeatureTargetRequest: Equatable {
     let feature: AppFeature
 }
 
-/// Whether the Settings window can be seen. Closing it keeps the window and
-/// its last page alive, so a page that animates on its own pauses on this
-/// instead of drawing for nobody until the app quits. Kept apart from the
-/// router so a covered or reopened window does not redraw every page.
+/// Whether the Settings window can be seen. Animated panes pause when the
+/// window is minimized. Visibility is independent of page selection.
 final class SettingsWindowVisibility: ObservableObject {
     static let shared = SettingsWindowVisibility()
     @Published private(set) var isVisible = false
@@ -126,31 +133,42 @@ final class SettingsWindowVisibility: ObservableObject {
 
 /// Selects a Settings destination and publishes a fresh request identity even
 /// when callers ask for the same page and anchor repeatedly.
-final class SettingsRouter: ObservableObject {
-    static let shared = SettingsRouter()
+public final class SettingsRouter: ObservableObject {
+    public static let shared = SettingsRouter()
 
     private struct HistoryEntry {
         let destination: FeatureSettingsDestination
         let sidebarFeature: AppFeature?
     }
 
-    @Published var page: SettingsPage = .general {
-        didSet {
-            guard page != oldValue else { return }
-            destination = FeatureSettingsDestination(page)
-            sidebarFeature = nil
-            pendingDestinationRequest = nil
-            pendingFeatureTarget = nil
-            if !isTraversingHistory {
-                history.removeSubrange((historyIndex + 1)..<history.count)
-                history.append(HistoryEntry(destination: destination, sidebarFeature: nil))
-                historyIndex += 1
-            }
-        }
+    public var page: SettingsPage { destination.page }
+    @Published public private(set) var destination = FeatureSettingsDestination(.general)
+    @Published private(set) var collapsedSections: Set<Int> = []
+    @Published private(set) var hostPanesRevision = 0
+    private(set) var hostPanes: [HostSettingsPane] = []
+
+    func toggleSection(_ id: Int) {
+        collapsedSections.formSymmetricDifference([id])
     }
-    @Published private(set) var destination = FeatureSettingsDestination(.general)
+
+    public func registerHostPanes(_ panes: [HostSettingsPane]) {
+        hostPanes = panes
+        refreshHostPanes()
+    }
+
+    public func refreshHostPanes() {
+        hostPanesRevision += 1
+    }
+
+    func isPageVisible(_ page: SettingsPage, isAvailable: (AppFeature) -> Bool) -> Bool {
+        if let pane = hostPanes.first(where: { $0.page == page }) {
+            return pane.isVisible()
+        }
+        return FeatureVisibilitySupport.isPageVisible(page, isAvailable: isAvailable)
+    }
+
     @Published private(set) var sidebarFeature: AppFeature?
-    @Published private(set) var requestID = UUID()
+    @Published public private(set) var requestID = UUID()
     @Published private(set) var pendingDestinationRequest: SettingsDestinationRequest?
     /// One-shot hint for the Features hub: which feature row to reveal once
     /// the requested page lands. Always set (to nil when no target is given)
@@ -176,6 +194,10 @@ final class SettingsRouter: ObservableObject {
 
     /// `replacingVisit` swaps what the current visit shows without adding a
     /// history entry, for a fallback when the visited tool went away.
+    public func request(_ destination: FeatureSettingsDestination, replacingVisit: Bool = false) {
+        request(destination, targetFeature: nil, replacingVisit: replacingVisit)
+    }
+
     func request(_ destination: FeatureSettingsDestination, targetFeature: AppFeature? = nil,
                  sidebarFeature: AppFeature? = nil, replacingVisit: Bool = false) {
         // The companion's settings are a tab of the Dynamic Island page.
@@ -188,17 +210,17 @@ final class SettingsRouter: ObservableObject {
         // Any other request, history included, drops a hint nobody took.
         notchCompanion = false
         let requestID = UUID()
-        let samePage = page == destination.page
-        page = destination.page
+        let previous = self.destination
         self.destination = destination
         self.sidebarFeature = sidebarFeature?.settingsDestination == destination ? sidebarFeature : nil
         let entry = HistoryEntry(destination: destination, sidebarFeature: self.sidebarFeature)
         // Section requests refine the current page visit, not a new history
         // entry. General and Energy show one tool per anchor, so switching
         // tools there is a visit of its own.
-        if samePage && !isTraversingHistory && !replacingVisit
-            && Self.anchorSelectsTool(on: destination.page)
-            && history[historyIndex].destination != destination {
+        let newVisit = previous.page != destination.page
+            || (Self.anchorSelectsTool(on: destination.page)
+                && previous.sectionAnchor != destination.sectionAnchor)
+        if newVisit && !isTraversingHistory && !replacingVisit {
             history.removeSubrange((historyIndex + 1)..<history.count)
             history.append(entry)
             historyIndex += 1
@@ -427,14 +449,16 @@ enum FeatureVisibilitySupport {
         case .notchMascot: return [.notchMascot]
         case .radialMenu: return [.radialMenu]
         case .commandBar: return [.commandBar]
-        case .general, .features, .shortcuts, .advanced, .about, .releaseNotes, .support:
+        case .general, .features, .shortcuts, .advanced, .about, .releaseNotes, .support,
+             .featureLibrary, .utilityPreferences, .host:
             return []
         }
     }
 
     static func isPageVisible(_ page: SettingsPage,
                               isAvailable: (AppFeature) -> Bool) -> Bool {
-        if [.about, .releaseNotes, .support].contains(page) { return false }
+        if case .host = page { return false }
+        if [.about, .releaseNotes, .support, .featureLibrary].contains(page) { return false }
         // This entry routes to Anchor's canonical island settings, even though
         // the imported island engine itself is retired.
         if page == .notch { return true }

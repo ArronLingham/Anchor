@@ -67,12 +67,18 @@ final class IntegrationTests: XCTestCase {
 
     func testLibraryUsesTheHostFavoriteChooser() {
         let workspace = UtilityWorkspace.shared
-        let previous = workspace.onOpenFeatureLibrary
-        defer { workspace.onOpenFeatureLibrary = previous }
-        var requests = 0
-        workspace.onOpenFeatureLibrary = { requests += 1 }
+        let router = SettingsRouter.shared
+        let previousOpen = workspace.onOpenSettings
+        let previousDestination = router.destination
+        defer {
+            workspace.onOpenSettings = previousOpen
+            router.request(previousDestination, replacingVisit: true)
+        }
+        var requests: [SettingsPage] = []
+        workspace.onOpenSettings = { requests.append(router.page) }
         workspace.showLibrary()
-        XCTAssertEqual(requests, 1, "Dashboard and menu navigation must reach the host library")
+        workspace.showControls()
+        XCTAssertEqual(requests, [.featureLibrary, .features])
     }
 
     func testSharingDevelopmentOverridesBelongOnlyToAnchorDevelopmentBuilds() {

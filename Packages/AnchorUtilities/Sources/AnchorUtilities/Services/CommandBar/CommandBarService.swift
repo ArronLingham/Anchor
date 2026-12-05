@@ -2384,8 +2384,7 @@ final class CommandBarService: ObservableObject {
         hide()
         let uninstaller = AppUninstaller.shared
         guard uninstaller.select(appURL: url) || uninstaller.isRemoving else { return }
-        SettingsRouter.shared.page = .uninstaller
-        appDelegate()?.openSettingsWindow()
+        UtilityWorkspace.shared.showSettings(at: FeatureSettingsDestination(.uninstaller))
     }
 
     /// Return (or the Remove button) from the review checklist while it is
@@ -2704,8 +2703,7 @@ final class CommandBarService: ObservableObject {
         }
         if case .needsSetup(_, let page) = entry.trouble {
             hide()
-            SettingsRouter.shared.page = page
-            appDelegate()?.openSettingsWindow()
+            UtilityWorkspace.shared.showSettings(at: FeatureSettingsDestination(page))
             return
         }
         if let url = entry.uninstallAppURL {
@@ -3459,8 +3457,7 @@ final class CommandBarService: ObservableObject {
                     return nil
                 case ",":
                     self.hide()
-                    SettingsRouter.shared.page = .commandBar
-                    appDelegate()?.openSettingsWindow()
+                    UtilityWorkspace.shared.showSettings(at: FeatureSettingsDestination(.commandBar))
                     return nil
                 case "k":
                     self.openActions()

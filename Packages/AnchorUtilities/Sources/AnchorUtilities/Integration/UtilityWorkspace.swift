@@ -31,11 +31,7 @@ public final class UtilityWorkspace: ObservableObject {
     @Published public private(set) var featureNotice: String?
     @Published public private(set) var featureToEnable: String?
     public var onControlOwnershipChange: ((Set<String>) -> Void)?
-    @Published public var controlsVisible = false
-    public var onOpenControls: (() -> Void)?
-    public var onOpenIslandSettings: (() -> Void)?
-    public var onOpenAnchorSettings: (() -> Void)?
-    public var onOpenFeatureLibrary: (() -> Void)?
+    public var onOpenSettings: (() -> Void)?
     public var onShowAnchorMenuIcon: (() -> Void)?
     public var onWindowActivityChange: ((Bool) -> Void)?
     public var onMicrophoneMuteChange: ((Bool) -> Void)?
@@ -363,33 +359,42 @@ public final class UtilityWorkspace: ObservableObject {
     }
 
     public func showFeature(_ id: String) {
-        if id == "notch", let onOpenIslandSettings { onOpenIslandSettings(); return }
+        if id == "notch" {
+            showSettings(at: FeatureSettingsDestination(.notch))
+            return
+        }
         guard let feature = AppFeature(rawValue: id) else { return }
         if feature.isAvailable {
-            SettingsRouter.shared.request(feature.settingsDestination)
+            showSettings(at: feature.settingsDestination, targetFeature: nil, sidebarFeature: feature)
         } else {
-            SettingsRouter.shared.request(FeatureSettingsDestination(.features), targetFeature: feature)
+            showSettings(at: FeatureSettingsDestination(.features), targetFeature: feature)
         }
-        host.openSettingsWindow()
     }
 
     public func showLibrary() {
-        if let onOpenFeatureLibrary { onOpenFeatureLibrary(); return }
-        showControls()
-    }
-
-    /// Shared by sidebar, search and panel deep links.
-    @discardableResult
-    func routeNativeSettingsPage(_ page: SettingsPage, hasSection: Bool = false) -> Bool {
-        if page == .general, !hasSection, let open = onOpenAnchorSettings { open(); return true }
-        if page == .features, let open = onOpenFeatureLibrary { open(); return true }
-        if page == .notch || page == .notchMascot, let open = onOpenIslandSettings { open(); return true }
-        return false
+        showSettings(at: FeatureSettingsDestination(.featureLibrary))
     }
 
     public func showControls() {
-        SettingsRouter.shared.request(FeatureSettingsDestination(.quickTools))
-        host.openSettingsWindow()
+        showSettings(at: FeatureSettingsDestination(.features))
+    }
+
+    public func showSettings(at destination: FeatureSettingsDestination? = nil) {
+        showSettings(at: destination, targetFeature: nil)
+    }
+
+    func showSettings(at destination: FeatureSettingsDestination?, targetFeature: AppFeature?,
+                      sidebarFeature: AppFeature? = nil) {
+        if let destination {
+            SettingsRouter.shared.request(destination, targetFeature: targetFeature, sidebarFeature: sidebarFeature)
+        }
+        host.closePopover()
+        onOpenSettings?()
+    }
+
+    public func setSettingsWindowVisible(_ visible: Bool) {
+        SettingsWindowVisibility.shared.set(visible)
+        SecureInputMonitor.shared.setSettingsWindowOpen(visible)
     }
 
     public func showPanel() { start(); host.showPanel() }
@@ -501,20 +506,5 @@ public final class UtilityWorkspace: ObservableObject {
         if AppFeature.keepAwake.isAvailable { KeepAwakeManager.shared.deactivate(reason: .quit) }
         FanControlService.restoreBeforeTerminationIfNeeded()
         SystemShortcutTakeover.restoreAll()
-    }
-}
-
-public struct UtilityControlsView: View {
-    public init() {}
-    public var body: some View {
-        SettingsView().defaultAppStorage(UtilityPreferences.standard)
-            .onAppear {
-                SettingsWindowVisibility.shared.set(true)
-                SecureInputMonitor.shared.setSettingsWindowOpen(true)
-            }
-            .onDisappear {
-                SettingsWindowVisibility.shared.set(false)
-                SecureInputMonitor.shared.setSettingsWindowOpen(false)
-            }
     }
 }

@@ -52,8 +52,7 @@ struct UpdateHighlightsView: View {
                     if !AppFeature.notch.isAvailable {
                         FeatureRuntime.shared.setAvailable([.notch], true)
                     }
-                    SettingsRouter.shared.request(AppFeature.notch.settingsDestination)
-                    appDelegate()?.openSettingsFromHighlights()
+                    UtilityWorkspace.shared.showSettings(at: AppFeature.notch.settingsDestination)
                 }
                 .buttonStyle(.bordered)
                 Spacer()

@@ -106,8 +106,7 @@ struct NotchControlsView: View {
     private func brightnessSetup(_ style: NotchLevelStyle) -> some View {
         let settings = Button(l10n.s.menuSettings) {
             service.perform {
-                SettingsRouter.shared.request(AppFeature.brightness.settingsDestination)
-                appDelegate()?.openSettingsWindow()
+                UtilityWorkspace.shared.showSettings(at: AppFeature.brightness.settingsDestination)
             }
         }.buttonStyle(.plain).foregroundStyle(.secondary).font(.system(size: 11))
         return Group {

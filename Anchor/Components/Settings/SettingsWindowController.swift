@@ -23,44 +23,10 @@
 
 import AppKit
 import AnchorUtilities
+import Combine
 import Defaults
 import SwiftUI
 import Sparkle
-
-@MainActor
-final class SettingsNavigationState: ObservableObject {
-    static let shared = SettingsNavigationState()
-
-    @Published var selectedTab: SettingsTab {
-        didSet {
-            // Design reviews use real view navigation without changing which
-            // pane the user's next Settings window will restore.
-            if UISnapshotHarness.requestedDirectory == nil {
-                UserDefaults.standard.set(selectedTab.rawValue, forKey: "settings.lastPane")
-            }
-        }
-    }
-    @Published private(set) var requestID = UUID()
-    let highlightCoordinator = SettingsHighlightCoordinator()
-
-    private init() {
-        selectedTab = UserDefaults.standard.string(forKey: "settings.lastPane")
-            .flatMap(SettingsTab.init(rawValue:)) ?? .general
-    }
-
-    func select(tab: SettingsTab, highlightID: String? = nil) {
-        requestID = UUID()
-        selectedTab = tab
-        if let highlightID {
-            highlightCoordinator.focus(onHighlightID: highlightID, in: tab)
-        }
-    }
-
-    func select(for notchView: NotchViews) {
-        let target = notchView.settingsTarget
-        select(tab: target.tab, highlightID: target.highlightID)
-    }
-}
 
 extension NotchViews {
     var settingsTarget: (tab: SettingsTab, highlightID: String?) {
@@ -95,9 +61,12 @@ extension NotchViews {
 
 class SettingsWindowController: NSWindowController {
     static let shared = SettingsWindowController()
-    private var updaterController: SPUStandardUpdaterController?
+    private let router = SettingsRouter.shared
+    private var navigationObservation: AnyCancellable?
+    private var minimalisticObservation: AnyCancellable?
+    private static let lastPaneKey = "settings.lastPane"
+    private static let frameName = "AnchorUtilitiesSettings"
     private var presentationGeneration = UUID()
-    private var contentInstalled = false
     
     private init() {
         let window = NSWindow(
@@ -116,12 +85,34 @@ class SettingsWindowController: NSWindowController {
         fatalError("init(coder:) has not been implemented")
     }
     
-    func setUpdaterController(_ controller: SPUStandardUpdaterController) {
-        self.updaterController = controller
-        // Refresh an open settings view, but do not build one just for startup.
-        if contentInstalled { installContent() }
+    func configure(updaterController: SPUStandardUpdaterController) {
+        router.registerHostPanes(AnchorSettingsPane.registrations(updaterController: updaterController))
     }
-    
+
+    func connectNavigation() {
+        UtilityWorkspace.shared.onOpenSettings = { [weak self] in self?.presentWindow() }
+        minimalisticObservation = Defaults.publisher(.enableMinimalisticUI, options: []).sink { [weak self] _ in
+            self?.router.refreshHostPanes()
+        }
+        if let tab = UserDefaults.standard.string(forKey: Self.lastPaneKey).flatMap(SettingsTab.init(rawValue:)),
+           tab.isVisible {
+            router.request(FeatureSettingsDestination(tab.page), replacingVisit: true)
+        }
+        navigationObservation = router.$destination.dropFirst()
+            .map(\.page).removeDuplicates()
+            .sink { page in
+                guard UISnapshotHarness.requestedDirectory == nil,
+                      let tab = SettingsTab.allCases.first(where: { $0.page == page }) else { return }
+                UserDefaults.standard.set(tab.rawValue, forKey: Self.lastPaneKey)
+            }
+    }
+
+    func makeSettingsView() -> AnchorUtilities.SettingsView {
+        AnchorUtilities.SettingsView(
+            openDashboard: { DashboardWindowController.shared.show() },
+            updateTitle: { [weak self] title in self?.window?.title = "\(title) — Anchor Settings" })
+    }
+
     private func setupWindow() {
         guard let window = window else { return }
         
@@ -145,6 +136,8 @@ class SettingsWindowController: NSWindowController {
         // Configure window to be a standard document-style window
         window.isRestorable = true
         window.identifier = NSUserInterfaceItemIdentifier("AnchorSettingsWindow")
+        if !window.setFrameUsingName(Self.frameName) { window.center() }
+        window.setFrameAutosaveName(Self.frameName)
         
         // Handle window closing
         window.delegate = self
@@ -154,45 +147,37 @@ class SettingsWindowController: NSWindowController {
 
     private func installContent() {
         guard let window else { return }
-        let settingsView = SettingsView(updaterController: updaterController)
-        let hostingView = NSHostingView(rootView: settingsView)
-        window.contentView = hostingView
-        contentInstalled = true
-    }
-    
-    func updateTitle(for tab: SettingsTab) {
-        window?.title = "\(tab.title) — Anchor Settings"
+        let host = NSHostingController(rootView: makeSettingsView())
+        host.sizingOptions = []
+        window.contentViewController = host
     }
 
-    func showWindow(tab: SettingsTab? = nil, highlightID: String? = nil) {
-        if let tab {
-            SettingsNavigationState.shared.select(tab: tab, highlightID: highlightID)
-        }
-        presentWindow()
+    func showWindow(tab: SettingsTab, highlightID: String? = nil) {
+        UtilityWorkspace.shared.showSettings(at: FeatureSettingsDestination(tab.page, highlightID: highlightID))
     }
 
     func showWindow(for notchView: NotchViews) {
-        SettingsNavigationState.shared.select(for: notchView)
-        presentWindow()
+        let target = notchView.settingsTarget
+        showWindow(tab: target.tab, highlightID: target.highlightID)
     }
 
     func showWindow() {
-        let currentTab = AnchorViewCoordinator.shared.currentView
-        if currentTab != .home {
-            showWindow(for: currentTab)
-            return
+        let notchView = AnchorViewCoordinator.shared.currentView
+        if notchView == .home {
+            UtilityWorkspace.shared.showSettings()
+        } else {
+            showWindow(for: notchView)
         }
-        presentWindow()
     }
 
     private func presentWindow() {
         presentationGeneration = UUID()
         let generation = presentationGeneration
-        UtilityWorkspace.shared.controlsVisible = false
+        UtilityWorkspace.shared.setSettingsWindowVisible(true)
         // Ensure window exists
         _ = window
         if let window {
-            if !contentInstalled { installContent() }
+            if window.contentViewController == nil { installContent() }
             AnchorApplicationPresentation.shared.register(window)
             if window.isMiniaturized { window.deminiaturize(nil) }
         }
@@ -233,7 +218,7 @@ class SettingsWindowController: NSWindowController {
     private func relinquishFocus() {
         presentationGeneration = UUID()
         let generation = presentationGeneration
-        UtilityWorkspace.shared.controlsVisible = false
+        UtilityWorkspace.shared.setSettingsWindowVisible(false)
         window?.orderOut(nil)
         
         if let window { AnchorApplicationPresentation.shared.unregister(window) }
@@ -242,8 +227,7 @@ class SettingsWindowController: NSWindowController {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.presentationGeneration == generation,
                   let window = self.window, !window.isVisible else { return }
-            window.contentView = nil
-            self.contentInstalled = false
+            window.contentViewController = nil
         }
     }
     
@@ -263,6 +247,14 @@ extension SettingsWindowController: NSWindowDelegate {
         return true
     }
     
+    func windowDidMiniaturize(_ notification: Notification) {
+        UtilityWorkspace.shared.setSettingsWindowVisible(false)
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        UtilityWorkspace.shared.setSettingsWindowVisible(true)
+    }
+
     func windowDidBecomeKey(_ notification: Notification) {
         // Ensure app is in regular mode when window becomes key
         if let window { AnchorApplicationPresentation.shared.register(window) }

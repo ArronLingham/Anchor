@@ -10,6 +10,7 @@ struct SettingsSearchItem: Identifiable {
         case page(SettingsPage)
         case feature(AppFeature)
         case setting(SettingsSectionAnchor)
+        case hostSetting(Int)
     }
 
     let id: ID
@@ -154,7 +155,7 @@ enum SettingsSearchSupport {
             }
             return (item.destination, nil)
         }
-        guard FeatureVisibilitySupport.isPageVisible(item.destination.page, isAvailable: isAvailable) else {
+        guard SettingsRouter.shared.isPageVisible(item.destination.page, isAvailable: isAvailable) else {
             return (FeatureSettingsDestination(.features), nil)
         }
         return (item.destination, nil)
@@ -166,7 +167,7 @@ enum SettingsSearchSupport {
     private static func leadsToVisiblePage(_ item: SettingsSearchItem,
                                            isAvailable: (AppFeature) -> Bool) -> Bool {
         guard case .page(let page) = item.id, item.destination.page == page else { return false }
-        return FeatureVisibilitySupport.isPageVisible(page, isAvailable: isAvailable)
+        return SettingsRouter.shared.isPageVisible(page, isAvailable: isAvailable)
     }
 
     static func route(for suggestion: SettingsSearchSuggestion,
@@ -234,7 +235,7 @@ enum SettingsSearchSupport {
                 fallbackItem.keywordFeatures = []
                 return fallbackItem
             }
-            guard FeatureVisibilitySupport.isPageVisible(
+            guard SettingsRouter.shared.isPageVisible(
                 item.destination.page, isAvailable: isAvailable) else { return nil }
             return item
         }
@@ -242,7 +243,7 @@ enum SettingsSearchSupport {
         let pagePairs: [(SettingsPage, SettingsSearchItem)] = navigableItems.compactMap { item in
             guard case .page(let page) = item.id,
                   item.destination.page == page,
-                  FeatureVisibilitySupport.isPageVisible(page, isAvailable: isAvailable)
+                  SettingsRouter.shared.isPageVisible(page, isAvailable: isAvailable)
             else { return nil }
             return (page, item)
         }

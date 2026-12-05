@@ -206,7 +206,6 @@ struct SnippetLibraryView: View {
 
     private func openSnippetSettings() {
         library.hide()
-        SettingsRouter.shared.page = .textSnippets
-        appDelegate()?.openSettingsWindow()
+        UtilityWorkspace.shared.showSettings(at: FeatureSettingsDestination(.textSnippets))
     }
 }

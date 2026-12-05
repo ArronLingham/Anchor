@@ -1828,7 +1828,8 @@ final class FeatureResourceTests: XCTestCase {
     func testDisabledActionsDoNotEnableOrLoadTools() {
         let workspace = UtilityWorkspace.shared
         let defaults = UtilityPreferences.standard
-        let previousLibrary = workspace.onOpenFeatureLibrary
+        let previousOpen = workspace.onOpenSettings
+        let previousDestination = SettingsRouter.shared.destination
         var saved: [String: Any] = [:]
         let tools: [AppFeature] = [.scratchpad, .commandBar, .screenshot, .screenRecorder,
                                    .cameraPreview, .keyboardDebounce, .colorPicker, .micMute]
@@ -1837,14 +1838,18 @@ final class FeatureResourceTests: XCTestCase {
             defaults.set(false, forKey: feature.availabilityKey)
         }
         defer {
-            workspace.onOpenFeatureLibrary = previousLibrary
+            workspace.onOpenSettings = previousOpen
+            SettingsRouter.shared.request(previousDestination, replacingVisit: true)
             for feature in tools {
                 if let value = saved[feature.availabilityKey] { defaults.set(value, forKey: feature.availabilityKey) }
                 else { defaults.removeObject(forKey: feature.availabilityKey) }
             }
         }
         var reveals = 0
-        workspace.onOpenFeatureLibrary = { reveals += 1 }
+        workspace.onOpenSettings = {
+            XCTAssertEqual(SettingsRouter.shared.page, .featureLibrary)
+            reveals += 1
+        }
         for feature in tools {
             workspace.run(feature.rawValue)
             XCTAssertFalse(feature.isAvailable)
