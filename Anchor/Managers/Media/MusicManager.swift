@@ -1362,7 +1362,12 @@ class MusicManager: ObservableObject {
         let targetState = !isPlaying
         withPlaybackController { [weak self] controller in
             self?.pendingOptimisticPlayState = targetState
-            self?.applyPlayState(targetState, animation: .smooth(duration: 0.18))
+            if let self, self.isPlaying != targetState {
+                let now = Date()
+                self.elapsedTime = self.estimatedPlaybackPosition(at: now)
+                self.timestampDate = now
+                self.applyPlayState(targetState, animation: .smooth(duration: 0.18))
+            }
             if targetState {
                 await controller.play()
             } else {

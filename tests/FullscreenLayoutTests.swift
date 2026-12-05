@@ -27,6 +27,18 @@ import CoreGraphics
             let split = GridSolver.fullscreenArtworkFrame(screen: screen, panel: panel, side: 300, spacing: 30, lyricsVisible: true)
             precondition(split.maxX < panel.minX)
         }
+        var shake = FullScreenMouseShake()
+        for i in 0..<15 {
+            precondition(!shake.update(x: 40, y: 2, at: Double(i) * 0.05))
+        }
+        for i in 0..<8 {
+            precondition(!shake.update(x: i.isMultiple(of: 2) ? 40 : -40, y: 0, at: 1 + Double(i) * 0.3))
+        }
+        shake = FullScreenMouseShake()
+        for i in 0..<5 {
+            let detected = shake.update(x: i.isMultiple(of: 2) ? 40 : -40, y: 2, at: Double(i) * 0.08)
+            precondition(detected == (i == 4))
+        }
         print("Passed fullscreen centering, lyrics split, spanning-column alignment, and saved-layout preservation")
     }
 }

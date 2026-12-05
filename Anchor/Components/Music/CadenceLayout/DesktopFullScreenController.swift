@@ -34,16 +34,16 @@ final class DesktopFullScreenController {
     static let shared = DesktopFullScreenController()
 
     private var window: NSWindow?
-    private var airPlayScope: AirPlayPresentation?
 
     private init() {}
 
     var isOpen: Bool { window != nil }
 
-    func toggle() { isOpen ? close() : open() }
+    func toggle() { window?.isKeyWindow == true ? close() : open() }
 
     func open() {
         if let window {
+            NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)
             return
         }
@@ -53,13 +53,8 @@ final class DesktopFullScreenController {
         let screen =
             PlayerWindowManager.shared.currentScreen ?? NSScreen.main ?? NSScreen.screens[0]
 
-        let scope = AirPlayPresentation()
-        airPlayScope = scope
-        let host = NSHostingView(rootView: DesktopFullScreenView()
-            .environment(\.airPlayContainingPresentation, scope))
-        // Content view at init, not assigned afterwards: a borderless window
-        // given its content later can end up with no backing store and never
-        // reach the window server while still reporting isVisible == true.
+        let transport = FullScreenTransport()
+        let host = NSHostingView(rootView: DesktopFullScreenView(transport: transport))
         let created = KeyableWindow(
             contentRect: screen.frame,
             styleMask: [.borderless, .fullSizeContentView],
@@ -69,98 +64,171 @@ final class DesktopFullScreenController {
         created.backgroundColor = .clear
         created.hasShadow = false
         created.level = .normal
-        created.collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
+        created.title = "Anchor Full-Screen Player"
+        created.acceptsMouseMovedEvents = true
+        created.onMouseMove = { transport.move($0) }
+        created.onClose = { [weak self] in self?.close() }
         created.isReleasedWhenClosed = false
         created.setFrame(screen.frame, display: true)
+        AnchorApplicationPresentation.shared.register(created)
+        NSApp.addWindowsItem(created, title: created.title, filename: false)
+        NSApp.activate(ignoringOtherApps: true)
         created.makeKeyAndOrderFront(nil)
         window = created
     }
 
     func close() {
-        // Ordered out rather than closed. Anchor's notes record that closing a
-        // window on a path like this, instead of ordering it out, crashes.
-        airPlayScope?.retire()
-        airPlayScope = nil
-        window?.orderOut(nil)
-        window = nil
+        guard let window else { return }
+        NSApp.removeWindowsItem(window)
+        window.orderOut(nil)
+        AnchorApplicationPresentation.shared.unregister(window)
+        self.window = nil
+    }
+
+    func sendBehind() {
+        guard let window else { return }
+        window.orderBack(nil)
+        if window.isKeyWindow { NSApp.deactivate() }
     }
 }
 
-/// Borderless windows refuse key focus by default, and without it Escape never
-/// arrives.
 private final class KeyableWindow: NSWindow {
+    var onMouseMove: (NSEvent) -> Void = { _ in }
+    var onClose: () -> Void = {}
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .mouseMoved { onMouseMove(event) }
+        if event.type == .keyDown, event.keyCode == 53 {
+            onClose()
+            return
+        }
+        super.sendEvent(event)
+    }
+
+    override func performClose(_ sender: Any?) { onClose() }
+}
+
+@MainActor
+private final class FullScreenTransport: ObservableObject {
+    @Published private(set) var visible = false
+    private var shake = FullScreenMouseShake()
+    private var hovering = false
+    private var dismissal: Task<Void, Never>?
+
+    func move(_ event: NSEvent) {
+        if shake.update(x: event.deltaX, y: event.deltaY, at: event.timestamp) {
+            visible = true
+            dismissal?.cancel()
+            dismissal = nil
+            scheduleDismissal()
+        }
+    }
+
+    func hover(_ inside: Bool) {
+        hovering = inside
+        dismissal?.cancel()
+        dismissal = nil
+        if !inside && visible { scheduleDismissal() }
+    }
+
+    private func scheduleDismissal() {
+        guard !hovering else { return }
+        dismissal = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.visible = false
+            self?.dismissal = nil
+        }
+    }
 }
 
 private struct DesktopFullScreenView: View {
+    @ObservedObject var transport: FullScreenTransport
     @ObservedObject private var music = MusicManager.shared
     @Default(.playerLayouts) private var layouts
     @Default(.enableLyrics) private var enableLyrics
     @Default(.sliderColor) private var sliderColour
     @Default(.accentColor) private var accentColour
     @Default(.lockFullBackground) private var background
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Group {
-        ZStack {
+        let data = PlayerSnapshot.live(music)
+        let actions = PlayerActions.live(music)
+        var style = SurfaceStyle.forSurface(
+            .desktopFull, albumColor: music.avgColor, tinted: false,
+            scale: layouts.desktopFull.geometry.contentScale,
+            sliderColor: sliderColour, accentColor: accentColour)
+        let _ = style.emphasizesPlayButton = false
+
+        ZStack(alignment: .bottom) {
             PlayerFullscreenBackdrop(
                 background: background,
                 artwork: music.hasActiveSession ? music.albumArt : nil,
                 albumColor: music.avgColor)
-            PlayerSurfaceView(
-                layout: GridSolver.fullscreenLayout(layouts.desktopFull,
-                    lyricsVisible: enableLyrics && music.showLyrics && !music.syncedLyrics.isEmpty),
-                style: .forSurface(
-                    .desktopFull, albumColor: music.avgColor, tinted: false,
-                    scale: layouts.desktopFull.geometry.contentScale,
-                    sliderColor: sliderColour, accentColor: accentColour),
-                // Clicking the artwork here closes it again, so the gesture
-                // that opened it is also the way out.
-                fullscreen: true,
-                onExpand: { DesktopFullScreenController.shared.close() }
-            )
+                .overlay {
+                    Color.clear.contentShape(Rectangle())
+                        .onTapGesture(count: 2) { DesktopFullScreenController.shared.sendBehind() }
+                }
+
+            GeometryReader { geo in
+                let layout = GridSolver.fullscreenLayout(layouts.desktopFull,
+                    lyricsVisible: enableLyrics && music.showLyrics && !music.syncedLyrics.isEmpty)
+                let solved = GridSolver.solveFullscreen(layout: layout, available: geo.size, hovering: false)
+                ZStack(alignment: .topLeading) {
+                    ForEach(solved.elements.filter {
+                        $0.placement.element == .artwork ||
+                            ($0.placement.element == .lyrics && $0.placement.colSpan >= 2)
+                    }, id: \.placement.id) { item in
+                        PlayerElementView(placement: item.placement, style: style,
+                                          data: data, actions: actions)
+                            .frame(width: item.frame.width, height: item.frame.height)
+                            .offset(x: item.frame.minX, y: item.frame.minY)
+                            .allowsHitTesting(item.placement.element == .lyrics)
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+            }
             .padding(40)
+
+            VStack(spacing: 4) {
+                element(.title, style: style, data: data, actions: actions)
+                    .allowsHitTesting(false)
+                element(.artist, style: style, data: data, actions: actions)
+                    .allowsHitTesting(false)
+                HStack(spacing: 20) {
+                    ForEach([PlayerElement.previous, .playPause, .next], id: \.self) { control in
+                        element(control, style: style, data: data, actions: actions)
+                            .frame(width: 44, height: 36)
+                    }
+                }
+                .onHover(perform: transport.hover)
+                .opacity(transport.visible ? 1 : 0)
+                .allowsHitTesting(transport.visible)
+                .accessibilityHidden(!transport.visible)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: transport.visible)
+
+                element(.progressBar, style: style, data: data, actions: actions)
+                    .frame(height: 24)
+            }
+            .padding(.horizontal, 40)
+            .padding(.bottom, 8)
         }
         .ignoresSafeArea()
-        .background(KeyCatcher { DesktopFullScreenController.shared.close() })
-        // A click anywhere that is not an element also closes. An immersive
-        // view whose only exit is one small target reads as a trap.
-        .onTapGesture { DesktopFullScreenController.shared.close() }
         .animation(.easeInOut(duration: 0.28), value: music.avgColor)
-            }
         .anchorTheme()
     }
 
+    private func element(_ element: PlayerElement, style: SurfaceStyle, data: PlayerSnapshot,
+                         actions: PlayerActions) -> some View {
+        PlayerElementView(placement: ElementPlacement(element: element, col: 0, row: 0, colSpan: 1),
+                          style: style, data: data, actions: actions)
+    }
 }
 
 enum LockFullBackground: String, Codable, CaseIterable, Defaults.Serializable {
     case blurredArtwork
     case albumColour
-}
-
-/// Escape closes. An `NSViewRepresentable` rather than SwiftUI's `.onKeyPress`
-/// because this window's content is a hosting view inside a borderless window,
-/// and the responder chain needs a real first responder to route the key to.
-private struct KeyCatcher: NSViewRepresentable {
-    let onEscape: () -> Void
-
-    func makeNSView(context: Context) -> NSView {
-        let view = CatcherView()
-        view.onEscape = onEscape
-        DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        (nsView as? CatcherView)?.onEscape = onEscape
-    }
-
-    private final class CatcherView: NSView {
-        var onEscape: () -> Void = {}
-        override var acceptsFirstResponder: Bool { true }
-        override func keyDown(with event: NSEvent) {
-            if event.keyCode == 53 { onEscape() } else { super.keyDown(with: event) }
-        }
-    }
 }
