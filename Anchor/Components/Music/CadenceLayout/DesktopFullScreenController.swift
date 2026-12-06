@@ -337,8 +337,8 @@ private struct DesktopFullScreenView: View {
                     }
                     if showTime || showDate {
                         if let lyrics {
-                            clock(alignment: .leading)
-                                .frame(width: lyrics.frame.width, alignment: .leading)
+                            clock(alignment: .center)
+                                .frame(width: lyrics.frame.width)
                                 .offset(x: lyrics.frame.minX, y: lyrics.frame.minY + 8)
                         } else {
                             clock(alignment: .trailing)
