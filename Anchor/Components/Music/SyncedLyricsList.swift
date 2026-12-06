@@ -17,6 +17,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+import AppKit
 import Defaults
 import SwiftUI
 import Translation
@@ -40,6 +41,10 @@ struct SyncedLyricsList: View {
     @State private var translationOwner = UUID()
     @State private var pendingTranslation: LyricsTranslationCoordinator.Request?
     @State private var translationConfiguration: TranslationSession.Configuration?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var browsing = false
+    @State private var hoveredLine: LyricLine.ID?
+    @State private var followTask: Task<Void, Never>?
 
     var currentSize: CGFloat = 15
     var otherSize: CGFloat = 13
@@ -63,6 +68,7 @@ struct SyncedLyricsList: View {
     /// half the window, i.e. centred. A smaller number weights the view toward
     /// what is coming, which is what you want to read.
     var linesBefore: Int? = nil
+    var allowsBrowsing = false
 
     /// LRCLIB often has only a plain version of a track. Those lyrics are worth
     /// reading, but nothing about them is timed: no line is current and there is
@@ -117,11 +123,91 @@ struct SyncedLyricsList: View {
     private var content: some View {
         if isUnsynced {
             untimed
+        } else if allowsBrowsing {
+            browsableTimed
         } else if fitted {
             fittedTimed
         } else {
             timed
         }
+    }
+
+    private var browsableTimed: some View {
+        GeometryReader { geometry in
+            let capacity = fittedCapacity ?? 5
+            let preferred = Defaults[.lyricsVisibleLines]
+            let rows = preferred > 0 ? min(preferred, capacity) : capacity
+            let height = min(geometry.size.height,
+                             currentSize * 1.25 + CGFloat(rows - 1) * (otherSize * 1.25 + lineSpacing))
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(alignment: alignment, spacing: lineSpacing) {
+                        ForEach(Array(musicManager.syncedLyrics.enumerated()), id: \.element.id) { index, line in
+                            lineView(index: index, line: line) {
+                                stopBrowsing()
+                                scroll(proxy, to: index, animated: !reduceMotion)
+                            }
+                            .id(index)
+                            .onHover { inside in
+                                if inside { hoveredLine = line.id }
+                                else if hoveredLine == line.id { hoveredLine = nil }
+                            }
+                        }
+                    }
+                    .padding(.vertical, max(0, (height - currentSize) / 2))
+                }
+                .frame(height: height)
+                .mask {
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black, location: 0.08),
+                        .init(color: .black, location: 0.92),
+                        .init(color: .clear, location: 1)
+                    ], startPoint: .top, endPoint: .bottom)
+                }
+                .contentShape(Rectangle())
+                .background {
+                    LyricsScrollObserver {
+                        browsing = true
+                        followTask?.cancel()
+                        followTask = Task { @MainActor in
+                            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                            guard !Task.isCancelled else { return }
+                            resumeFollowing(proxy)
+                        }
+                    }
+                }
+                .onHover { inside in
+                    if !inside && browsing { resumeFollowing(proxy) }
+                }
+                .onAppear { scroll(proxy, to: max(0, musicManager.currentLyricIndex), animated: false) }
+                .onChange(of: musicManager.currentLyricIndex) { _, index in
+                    guard !browsing else { return }
+                    scroll(proxy, to: max(0, index), animated: !reduceMotion)
+                }
+                .onChange(of: musicManager.syncedLyrics.first?.id) {
+                    stopBrowsing()
+                    hoveredLine = nil
+                    scroll(proxy, to: max(0, musicManager.currentLyricIndex), animated: false)
+                }
+                .onDisappear {
+                    stopBrowsing()
+                    hoveredLine = nil
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func stopBrowsing() {
+        followTask?.cancel()
+        followTask = nil
+        browsing = false
+    }
+
+    private func resumeFollowing(_ proxy: ScrollViewProxy) {
+        stopBrowsing()
+        scroll(proxy, to: max(0, musicManager.currentLyricIndex), animated: !reduceMotion)
     }
 
     /// No scroll view: measure, take the lines that fit, centre the current one.
@@ -204,20 +290,23 @@ struct SyncedLyricsList: View {
     }
 
     @ViewBuilder
-    private func lineView(index: Int, line: LyricLine) -> some View {
+    private func lineView(index: Int, line: LyricLine, didSeek: @escaping () -> Void = {}) -> some View {
         let isCurrent = index == musicManager.currentLyricIndex
         let distance = abs(index - musicManager.currentLyricIndex)
+        let opacity = opacity(distance: distance, isCurrent: isCurrent)
+        let isHovered = allowsBrowsing && canSeek && hoveredLine == line.id
 
         Text(line.text)
             .font(.system(size: isCurrent ? currentSize : otherSize,
                           weight: isCurrent ? .semibold : .regular))
-            .foregroundStyle(.white.opacity(opacity(distance: distance, isCurrent: isCurrent)))
+            .foregroundStyle(.white.opacity(isHovered ? min(1, opacity + 0.18) : opacity))
             .frame(maxWidth: .infinity, alignment: alignment == .center ? .center : .leading)
             .fixedSize(horizontal: false, vertical: true)
             .contentShape(Rectangle())
             .onTapGesture {
                 guard canSeek else { return }
                 musicManager.seek(to: line.timestamp)
+                didSeek()
             }
             .animation(.easeInOut(duration: 0.28), value: isCurrent)
             .overlay(alignment: .bottomLeading) {
@@ -253,6 +342,43 @@ struct SyncedLyricsList: View {
             withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(index, anchor: .center) }
         } else {
             proxy.scrollTo(index, anchor: .center)
+        }
+    }
+}
+
+/// Observes both wheel and trackpad events before the native scroll view consumes them.
+private struct LyricsScrollObserver: NSViewRepresentable {
+    var onScroll: () -> Void
+
+    func makeNSView(context: Context) -> ScrollObserverView { ScrollObserverView() }
+
+    func updateNSView(_ view: ScrollObserverView, context: Context) {
+        view.onScroll = onScroll
+    }
+
+    final class ScrollObserverView: NSView {
+        var onScroll: (() -> Void)?
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                MainActor.assumeIsolated {
+                    if let self, let window = self.window, event.window === window,
+                       event.scrollingDeltaY != 0,
+                       self.bounds.contains(self.convert(event.locationInWindow, from: nil)) {
+                        self.onScroll?()
+                    }
+                }
+                return event
+            }
         }
     }
 }

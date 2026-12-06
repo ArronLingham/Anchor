@@ -329,7 +329,7 @@ private struct DesktopFullScreenView: View {
                             ($0.placement.element == .lyrics && $0.placement.colSpan >= 2)
                     }, id: \.placement.id) { item in
                         PlayerElementView(placement: item.placement, style: style,
-                                          data: data, actions: actions)
+                                          data: data, actions: actions, allowsLyricBrowsing: true)
                             .padding(.top, item.placement.id == lyrics?.placement.id ? clockInset : 0)
                             .frame(width: item.frame.width, height: item.frame.height)
                             .offset(x: item.frame.minX, y: item.frame.minY)

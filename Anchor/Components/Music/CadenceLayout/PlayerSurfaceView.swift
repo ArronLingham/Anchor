@@ -254,6 +254,7 @@ struct PlayerElementView: View {
     let actions: PlayerActions
     var isLive: Bool = true
     var animationVisible: Bool = true
+    var allowsLyricBrowsing = false
 
     @State private var showingRemaining = false
     /// Non-nil only while the scrubber is being dragged. The bar follows the
@@ -329,7 +330,7 @@ struct PlayerElementView: View {
                 SyncedLyricsList(
                     currentSize: 15 * style.textScale, otherSize: 12 * style.textScale,
                     lineSpacing: 10 * style.textScale, fitted: true, fittedCapacity: 5,
-                    linesBefore: 1
+                    linesBefore: 1, allowsBrowsing: allowsLyricBrowsing
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
