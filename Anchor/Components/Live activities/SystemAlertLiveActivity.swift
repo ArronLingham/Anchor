@@ -43,13 +43,16 @@ struct NotchStatusNotice: Equatable {
 struct NotchStatusNoticeView: View {
     let notice: NotchStatusNotice
     var onDismiss: (() -> Void)?
+    @Environment(\.physicalNotchActivityBand) private var physicalBand
+
+    private var compact: Bool { physicalBand != nil }
 
     var body: some View {
         HStack(spacing: 9) {
             Image(systemName: notice.icon)
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(notice.tint)
-                .frame(width: 28, height: 28)
+                .frame(width: compact ? 18 : 28, height: compact ? 18 : 28)
                 .background(AnchorDesign.raised, in: Circle())
                 .accessibilityHidden(true)
 
@@ -71,7 +74,7 @@ struct NotchStatusNoticeView: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(AnchorDesign.text)
-                        .frame(width: 23, height: 23)
+                        .frame(width: compact ? 18 : 23, height: compact ? 18 : 23)
                         .background(AnchorDesign.raised, in: Circle())
                 }
                 .buttonStyle(.plain)
@@ -80,7 +83,7 @@ struct NotchStatusNoticeView: View {
             }
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.vertical, compact ? 2 : 6)
         .background(AnchorDesign.surface, in: Capsule())
         .overlay { Capsule().strokeBorder(AnchorDesign.edge) }
         .allowsHitTesting(onDismiss != nil)

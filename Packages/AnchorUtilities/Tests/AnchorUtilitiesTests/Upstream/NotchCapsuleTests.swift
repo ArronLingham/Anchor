@@ -103,6 +103,22 @@ enum NotchCapsuleTests {
                                       silhouette: .capsule)
             suite.expect(asked == hanging && !asked.floats && asked.floatingGap == nil,
                          "a physical camera keeps the cutout it covers, whatever the shape without a notch")
+            for room: CGFloat? in [nil, 0, 28, 44, 120] {
+                var geometry = hanging
+                geometry.compactSideRoom = room
+                let activities = [
+                    geometry.compactMusicGeometry,
+                    geometry.compactTimerGeometry(showsDownloads: true, wing: 100),
+                    geometry.compactDownloadGeometry(wing: 100),
+                    geometry.compactAgentGeometry(wing: 100),
+                    geometry.compactWatchGeometry(wing: 100),
+                    geometry.compactCalendarGeometry(wing: 100, paired: true)
+                ]
+                for activity in activities {
+                    suite.expect(activity.compactActivitySize.height == hanging.stripHeight,
+                                 "passive physical activity remains in the camera band with room \(String(describing: room))")
+                }
+            }
         }
         let simulated = NotchGeometry(screen: screen, safeAreaTop: 0, cameraWidth: 0)
         suite.expect(!simulated.floats && simulated == NotchGeometry(screen: screen, safeAreaTop: 0, cameraWidth: 0,

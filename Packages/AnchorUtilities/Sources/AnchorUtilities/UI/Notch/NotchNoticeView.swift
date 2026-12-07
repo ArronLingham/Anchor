@@ -3,6 +3,26 @@
 
 import SwiftUI
 
+/// The single line used by the physical notch's temporary track extension.
+public struct NotchTrackTitle: View {
+    public static let height: CGFloat = 25
+    public let title: String
+
+    public init(title: String) {
+        self.title = title
+    }
+
+    public var body: some View {
+        Text(title)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(height: Self.height)
+            .accessibilityLabel(title)
+    }
+}
+
 /// Feedback keeps the central camera area clear on physical and simulated notches.
 struct NotchNoticeView: View {
     let notice: NotchNotice

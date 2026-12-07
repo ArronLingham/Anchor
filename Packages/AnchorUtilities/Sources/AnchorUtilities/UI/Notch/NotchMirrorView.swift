@@ -51,6 +51,8 @@ struct NotchMirrorView: View {
             case .music: NotchCapsuleMusicStrip(service: service, size: size, displayGeometry: geometry)
             case .keepAwake: NotchCapsuleKeepAwakeStrip(service: service, size: size, displayGeometry: geometry)
             }
+        } else if geometry.isNotched, mirror.strip.compactActivityWingWidth == 0 {
+            Color.clear.accessibilityHidden(true)
         } else {
             switch activity {
             case .timer: NotchTimerStrip(service: service, displayGeometry: mirror.strip)

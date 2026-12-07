@@ -36,7 +36,7 @@ struct ClaudeUsageLiveActivity: View {
     private let wingSpacing: CGFloat = 8
 
     var body: some View {
-        HStack(spacing: 0) {
+        NotchActivityWings {
             leadingWing
                 .frame(width: wingWidth, height: vm.effectiveClosedNotchHeight)
 

@@ -26,12 +26,10 @@ struct NotchTimerStrip: View {
     private var iconSize: CGFloat { NotchTimerSupport.stripIconSize(height: geometry.compactActivityContentHeight) }
     private var textSize: CGFloat { NotchTimerSupport.stripTextSize(height: geometry.compactActivityContentHeight) }
     private var iconInset: CGFloat {
-        guard !geometry.compactActivityUsesFooter else { return 0 }
         if let companion { return NotchCompanionMark.inset(companion, geometry: geometry) }
         return geometry.compactActivityEdgeInset(boxHeight: iconSize, radius: iconSize / 2)
     }
     private var textInset: CGFloat {
-        guard !geometry.compactActivityUsesFooter else { return 0 }
         // Digits carry no descenders, so their ink is about the cap height.
         return geometry.compactActivityEdgeInset(boxHeight: textSize * 0.72, radius: 0)
     }
@@ -70,8 +68,7 @@ struct NotchTimerStrip: View {
             }
         }
         .frame(height: geometry.compactActivityContentHeight)
-        .padding(.horizontal, geometry.compactActivityHorizontalPadding)
-        .padding(.top, geometry.compactActivityTopPadding)
+
         .buttonStyle(.plain)
         .accessibilityHint(FeatureStrings.notch(l10n.language).open)
     }

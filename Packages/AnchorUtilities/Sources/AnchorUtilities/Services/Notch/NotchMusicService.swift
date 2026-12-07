@@ -36,6 +36,7 @@ final class NotchMusicService: ObservableObject {
     /// A player moved on to another song; see NotchTrackChange. Sent before
     /// the song is published, while every surface still shows the old one.
     let trackChanges = PassthroughSubject<Void, Never>()
+    let playbackStarts = PassthroughSubject<Void, Never>()
     /// The song shown stops, and no other plays yet: a gap between songs
     /// outlasted its grace period, or another player's paused song took over
     /// from a pause. Sent before that reading is published.
@@ -259,6 +260,7 @@ final class NotchMusicService: ObservableObject {
     private func apply(_ reading: Reading) {
         let first = awaitingPlayback
         if trackChange.isNewSong(reading.playback, first: first) { trackChanges.send() }
+        else if !first, playback?.isPlaying != true, reading.playback?.isPlaying == true { playbackStarts.send() }
         else if !first, let current = playback, NotchTrackChange.isBetweenSongs(reading.playback, after: current) {
             trackEnds.send()
         }

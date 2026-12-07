@@ -34,6 +34,18 @@ struct NotchView: View {
                 transaction.animation = .easeInOut(duration: NotchMascotMotion.restCrossfade)
             }
             .frame(width: service.surfaceSize.width, height: service.surfaceSize.height, alignment: .top)
+            .overlay(alignment: .top) {
+                if let notice = service.physicalTrackNotice {
+                    Button { service.activateNotice(notice) } label: {
+                        NotchTrackTitle(title: notice.title)
+                            .frame(width: max(0, service.surfaceSize.width - 24))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, service.geometry.stripHeight)
+                    .transition(.opacity)
+                }
+            }
             .foregroundStyle(.white)
             // The window server leaves Liquid Glass out of its hit test, so a
             // click or a wheel over empty glass would reach the window behind:
@@ -133,7 +145,8 @@ struct NotchView: View {
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, service.geometry.safeContentTop)
-        } else if let notice = service.notice ?? (service.peeking ? nil : service.departingNotice) {
+        } else if service.physicalTrackNotice == nil,
+                  let notice = service.notice ?? (service.peeking ? nil : service.departingNotice) {
             if service.noticeExpanded, let content = notice.notification {
                 NotchNotificationPreviewView(notice: notice, content: content, service: service)
                     .padding(.horizontal, NotchLayout.horizontalInset)
@@ -250,15 +263,23 @@ struct NotchView: View {
             // whose activity just ended leaves, instead of following the
             // service to an island with no activity, where they are empty.
             let geometry = service.compactActivityGeometry
-            switch activity {
-            case .timer: NotchTimerStrip(service: service, displayGeometry: geometry)
-            case .watch: NotchWatchStrip(service: service, displayGeometry: geometry)
-            case .downloads: NotchDownloadStrip(service: service, displayGeometry: geometry)
-            case .agents: NotchAgentStrip(service: service, displayGeometry: geometry)
-            case .calendar: NotchCalendarStrip(service: service, displayGeometry: geometry)
-            case .music: NotchMusicStrip(service: service, displayGeometry: geometry, interactive: true)
-            case .keepAwake: NotchKeepAwakeStrip(service: service, displayGeometry: geometry)
+            if geometry.isNotched, geometry.compactActivityWingWidth == 0 {
+                Color.clear.accessibilityHidden(true)
+            } else {
+                hangingActivityStrip(activity, geometry: geometry)
             }
+        }
+    }
+
+    @ViewBuilder private func hangingActivityStrip(_ activity: NotchCompactActivity, geometry: NotchGeometry) -> some View {
+        switch activity {
+        case .timer: NotchTimerStrip(service: service, displayGeometry: geometry)
+        case .watch: NotchWatchStrip(service: service, displayGeometry: geometry)
+        case .downloads: NotchDownloadStrip(service: service, displayGeometry: geometry)
+        case .agents: NotchAgentStrip(service: service, displayGeometry: geometry)
+        case .calendar: NotchCalendarStrip(service: service, displayGeometry: geometry)
+        case .music: NotchMusicStrip(service: service, displayGeometry: geometry, interactive: true)
+        case .keepAwake: NotchKeepAwakeStrip(service: service, displayGeometry: geometry)
         }
     }
 

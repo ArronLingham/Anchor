@@ -143,3 +143,24 @@ struct NotchShape: Shape {
         .frame(width: 200, height: 32)
         .padding(10)
 }
+
+
+// The camera band and a narrow footer share hit testing without making the
+// invisible space below the wings interactive.
+struct PhysicalClosedNotchShape: Shape {
+    let bandHeight: CGFloat
+    let footerWidth: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let band = CGRect(x: rect.minX, y: rect.minY, width: rect.width,
+                          height: min(rect.height, bandHeight))
+        var path = NotchShape(topCornerRadius: 0, bottomCornerRadius: 10).path(in: band)
+        let extraHeight = max(0, rect.height - band.height)
+        if footerWidth > 0, extraHeight > 0 {
+            let width = min(rect.width, footerWidth)
+            let footer = CGRect(x: rect.midX - width / 2, y: band.maxY, width: width, height: extraHeight)
+            path.addPath(NotchShape(topCornerRadius: 0, bottomCornerRadius: 10).path(in: footer))
+        }
+        return path
+    }
+}

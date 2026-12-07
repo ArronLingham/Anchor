@@ -44,13 +44,6 @@ enum MusicSecondaryLiveActivity: Equatable {
     case focus(FocusModeType)
     case capsLock(showLabel: Bool)
 
-    var hasTextSupplement: Bool {
-        switch self {
-        case .timer, .reminder, .capsLock(true): return true
-        default: return false
-        }
-    }
-
     var id: String {
         switch self {
         case .timer:
@@ -63,42 +56,6 @@ enum MusicSecondaryLiveActivity: Equatable {
             return "focus-\(mode.rawValue)"
         case .capsLock(let showLabel):
             return showLabel ? "caps-lock-label" : "caps-lock-icon"
-        }
-    }
-}
-
-struct PhysicalNotchTrackDetails: View {
-    let title: String
-    let artist: String
-    let width: CGFloat
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var revealed = false
-
-    var body: some View {
-        VStack(spacing: 1) {
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(AnchorDesign.text)
-            if !artist.isEmpty {
-                Text(artist)
-                    .font(.system(size: 10))
-                    .foregroundStyle(AnchorDesign.muted)
-            }
-        }
-        .lineLimit(1)
-        .frame(width: width)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(AnchorDesign.canvas, in: Capsule())
-        .accessibilityElement(children: .combine)
-        .offset(y: revealed || reduceMotion ? 0 : -10)
-        .opacity(revealed ? 1 : 0)
-        .task {
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: reduceMotion ? 0.12 : 0.22)) {
-                revealed = true
-            }
         }
     }
 }

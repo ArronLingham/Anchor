@@ -479,8 +479,11 @@ final class NotchService: ObservableObject {
     }
 
     var compactActivity: NotchCompactActivity? {
-        // A new song waiting for its notice is not drawn yet.
-        activitySelection.current(available: awaitsTrackNotice ? compactActivities.filter { $0 != .music } : compactActivities)
+        let available = awaitsTrackNotice ? compactActivities.filter { $0 != .music } : compactActivities
+        if geometry.isNotched, available.contains(.music), activitySelection.preferred == nil {
+            return .music
+        }
+        return activitySelection.current(available: available)
     }
 
     var compactActivities: [NotchCompactActivity] {
@@ -567,8 +570,16 @@ final class NotchService: ObservableObject {
         return activitySelection.companion(available: compactCompanions(of: activity))
     }
 
+    var physicalTrackNotice: NotchNotice? {
+        guard geometry.isNotched, notice?.event == .track, !noticeExpanded,
+              !expanded, !peeking, !dragPlaceholder, !fullscreenCompact, captureControls == nil
+        else { return nil }
+        return notice
+    }
+
     private var compactActivityIsVisible: Bool {
-        !fullscreenCompact && !expanded && !peeking && !dragPlaceholder && notice == nil && captureControls == nil
+        !fullscreenCompact && !expanded && !peeking && !dragPlaceholder
+            && (notice == nil || physicalTrackNotice != nil) && captureControls == nil
             && compactActivity != nil
     }
 
@@ -878,6 +889,11 @@ final class NotchService: ObservableObject {
         }
         if expanded { return showingCommandBar ? commandBarSurfaceSize : expandedSize }
         if dragPlaceholder { return CGSize(width: geometry.peek.width, height: geometry.safeContentTop + 66) }
+        if physicalTrackNotice != nil {
+            let strip = compactActivityGeometry.compactActivitySize
+            return CGSize(width: max(strip.width, geometry.cameraWidth + 24),
+                          height: geometry.stripHeight + NotchTrackTitle.height)
+        }
         if let notice {
             guard noticeExpanded else { return geometry.noticeSize(wings: notice.wings(in: geometry)) }
             return geometry.notificationPreviewSize(
@@ -905,6 +921,7 @@ final class NotchService: ObservableObject {
     /// further toward its wider side. A capsule runs its strips end to end.
     var surfaceShift: CGFloat {
         guard !geometry.floats, !fullscreenCompact, captureControls == nil, !expanded, !dragPlaceholder else { return 0 }
+        if physicalTrackNotice != nil { return 0 }
         if let notice { return noticeExpanded ? 0 : geometry.noticeShift(notice.wings(in: geometry)) }
         return namedMusicWings.map { ($0.trailing - $0.leading) / 2 } ?? 0
     }
@@ -2166,7 +2183,8 @@ final class NotchService: ObservableObject {
             && windowHost?.containsHover(NSEvent.mouseLocation) == true
         // Slider and key bursts only replace the displayed value. They never
         // restart a window resize or enqueue another layout animation.
-        let transition: NotchContentTransition = !noticeCanPresent ? .none
+        let usesPhysicalTitle = geometry.isNotched && incoming.event == .track
+        let transition: NotchContentTransition = !noticeCanPresent || usesPhysicalTitle ? .none
             : notice == nil ? .reveal : notice?.event != incoming.event || noticeExpanded ? .replace : .none
         let mascotFrom = mascotNoticeBridgeStart(for: incoming)
         // The same notice with a new reading only fits its width, steadily.
@@ -2214,10 +2232,10 @@ final class NotchService: ObservableObject {
     /// keeps the song it showed.
     private func scheduleTrackNotice() {
         trackWork?.cancel()
-        if heldMusic == nil, let presentedMusic { heldMusic = presentedMusic }
-        // With no song on the strip, as after a long gap between songs, the
-        // new one waits too, so the notice is still where it first appears.
-        if heldMusic == nil { awaitsTrackNotice = true }
+        if !geometry.isNotched {
+            if heldMusic == nil, let presentedMusic { heldMusic = presentedMusic }
+            if heldMusic == nil { awaitsTrackNotice = true }
+        }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.trackWork = nil
@@ -2311,8 +2329,8 @@ final class NotchService: ObservableObject {
     private func dismissNotice() {
         noticeWork?.cancel(); noticeWork = nil
         endDeparture()
-        let transition: NotchContentTransition = notice == nil || !noticeCanPresent ? .none
-            : noticeExpanded ? .dismiss : .depart
+        let transition: NotchContentTransition = notice == nil || !noticeCanPresent || physicalTrackNotice != nil
+            ? .none : noticeExpanded ? .dismiss : .depart
         let departing = transition == .depart ? notice : nil
         let mascotBack = mascotNoticeBridgeBackStart(from: departing)
         mutatePresentation(transitionContent: transition) {
@@ -2728,6 +2746,7 @@ final class NotchService: ObservableObject {
     /// the strip at its top has no room to name the song.
     func musicStripAnswers(_ part: NotchMusicStripPart) -> Bool {
         guard compactMusicIsVisible, !hiddenUntilHover else { return false }
+        if physicalTrackNotice != nil, part == .cover { return false }
         if showsCompactActivityPicker { return part == .bars }
         guard UtilityPreferences.standard.bool(forKey: DefaultsKey.notchOpenOnHover) else { return true }
         // A preview opens over a strip without wings, as a capsule's is where
@@ -3717,10 +3736,12 @@ final class NotchService: ObservableObject {
                 .store(in: &subscriptions)
             music.$playback.map { ($0 != nil, $0?.isPlaying == true) }
                 .removeDuplicates { $0 == $1 }.receive(on: DispatchQueue.main)
-                .sink { [weak self] _ in
-                    self?.syncMenuSpaceMonitoring()
-                    self?.objectWillChange.send()
-                    self?.refreshPresentation()
+                .sink { [weak self] _, playing in
+                    guard let self else { return }
+                    if !playing, self.physicalTrackNotice != nil { self.dismissNotice() }
+                    self.syncMenuSpaceMonitoring()
+                    self.objectWillChange.send()
+                    self.refreshPresentation()
                 }.store(in: &subscriptions)
             // A strip naming its song fits the next song's name in place, or
             // its cover and bars when the next reading names nothing.
@@ -3755,9 +3776,15 @@ final class NotchService: ObservableObject {
         if NotchSupport.routes(.track) {
             // Received at once, on the main thread, while the strip still
             // shows the previous song.
-            NotchMusicService.shared.trackChanges
+            let music = NotchMusicService.shared
+            music.trackChanges
                 .sink { [weak self] in self?.scheduleTrackNotice() }
                 .store(in: &subscriptions)
+            music.playbackStarts
+                .sink { [weak self] in
+                    guard let self, self.geometry.isNotched else { return }
+                    self.scheduleTrackNotice()
+                }.store(in: &subscriptions)
         }
         if modules.contains(.tools) {
             // The tools page is a rail sized by its tiles; editing or a

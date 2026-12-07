@@ -565,6 +565,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func calculateRequiredNotchSize(for vm: AnchorViewModel) -> CGSize {
         let screen = NSScreen.screens.first { $0.localizedName == vm.screen } ?? NSScreen.main
         let hasPhysicalNotch = (screen?.anchorNotchContentInset ?? 0) > 0
+        if vm.notchState == .closed, !coordinator.firstLaunch, let screen, hasPhysicalNotch {
+            return PhysicalNotchActivityBand.windowSize(screenWidth: screen.frame.width,
+                                                         cutoutWidth: screen.anchorCameraCutoutWidth ?? 0)
+        }
         // Check if inline sneak peek is showing and notch is closed
         let airPodsListeningModeSneakActive = vm.notchState == .closed &&
                                       coordinator.sneakPeek.show &&

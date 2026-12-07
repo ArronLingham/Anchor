@@ -50,7 +50,7 @@ struct ReminderLiveActivity: View {
 
     @ViewBuilder
     private func content(for reminder: ReminderLiveActivityManager.ReminderEntry, now: Date) -> some View {
-        HStack(spacing: 0) {
+        NotchActivityWings {
             Color.clear
                 .frame(width: leftWingWidth, height: notchContentHeight)
                 .background(alignment: .leading) {

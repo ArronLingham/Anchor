@@ -33,7 +33,7 @@ struct EyeBreakLiveActivity: View {
 
     var body: some View {
         if case .resting(let until) = manager.phase {
-            HStack(spacing: 0) {
+            NotchActivityWings {
                 // Leading wing: eye icon + instruction
                 HStack(spacing: 6) {
                     Image(systemName: "eye")

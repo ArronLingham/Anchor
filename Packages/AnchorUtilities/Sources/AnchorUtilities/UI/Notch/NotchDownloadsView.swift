@@ -292,8 +292,7 @@ struct NotchDownloadStrip: View {
                 .frame(width: geometry.compactActivityWingWidth, alignment: .trailing).clipped()
             }
             .frame(height: geometry.compactActivityContentHeight)
-            .padding(.horizontal, geometry.compactActivityHorizontalPadding)
-            .padding(.top, geometry.compactActivityTopPadding)
+
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

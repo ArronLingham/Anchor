@@ -17,7 +17,7 @@ struct NotchCalendarStrip: View {
 
     private var geometry: NotchGeometry { displayGeometry ?? service.compactActivityGeometry }
     private var text: NotchCalendarStrings { FeatureStrings.notchCalendar(l10n.language) }
-    private var usesFullRow: Bool { geometry.compactActivityUsesFooter || geometry.compactActivityWingWidth == 0 }
+    private var usesFullRow: Bool { geometry.compactActivityWingWidth == 0 }
 
     var body: some View {
         // An event ending moves the countdown on, or clears it, before the
@@ -43,7 +43,7 @@ struct NotchCalendarStrip: View {
                                     wings(countdown, title: displayTitle, remaining: remaining)
                                 }
                             }
-                            .frame(width: geometry.compactActivitySize.width - geometry.compactActivityHorizontalPadding * 2,
+                            .frame(width: geometry.compactActivitySize.width,
                                    height: geometry.compactActivityContentHeight)
                             .contentShape(Rectangle())
                         }
@@ -51,8 +51,7 @@ struct NotchCalendarStrip: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .padding(.horizontal, geometry.compactActivityHorizontalPadding)
-                .padding(.top, geometry.compactActivityTopPadding)
+
             }
             .accessibilityIdentifier("notch.calendarCountdown")
         }
@@ -116,7 +115,6 @@ struct NotchCalendarStrip: View {
     /// its own page. Below a crowded notch the row splits the same way.
     private func paired(_ countdown: NotchCalendarCountdown, companion: NotchCompactActivity, title: String,
                         remaining: String, now: Date) -> some View {
-        let footer = geometry.compactActivityUsesFooter
         let markInset = NotchCompanionMark.inset(companion, geometry: geometry)
         return HStack(spacing: 0) {
             Button { service.openActivity(companion.module) } label: {
@@ -125,7 +123,7 @@ struct NotchCalendarStrip: View {
                         NotchCompanionMark(companion: companion, geometry: geometry)
                     }
                 }
-                .padding(.leading, footer ? max(rowInset, markInset) : markInset)
+                .padding(.leading, markInset)
                 .frame(width: geometry.compactActivityWingWidth, height: geometry.compactActivityContentHeight,
                        alignment: .leading)
                 .contentShape(Rectangle())
@@ -135,7 +133,7 @@ struct NotchCalendarStrip: View {
             Color.clear.frame(width: geometry.compactActivityCameraGap)
             Button { service.openCountdownEvent() } label: {
                 Self.clockMark(countdown, remaining: remaining)
-                    .padding(.trailing, footer ? rowInset : geometry.compactActivityEdgeInset(boxHeight: 9, radius: 0))
+                    .padding(.trailing, geometry.compactActivityEdgeInset(boxHeight: 9, radius: 0))
                     .frame(width: geometry.compactActivityWingWidth, height: geometry.compactActivityContentHeight,
                            alignment: .trailing)
                     .contentShape(Rectangle())

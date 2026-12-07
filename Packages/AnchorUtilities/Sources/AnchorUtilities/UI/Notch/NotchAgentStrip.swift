@@ -36,10 +36,8 @@ struct NotchAgentStrip: View {
         let budget = geometry.compactActivityContentHeight - NotchLayout.compactEdgeGap * 2
         let iconSize = min(working.count > 1 ? 11.0 : 14.0, max(8, budget - 4))
         let textSize = NotchAgentSupport.stripTextSize(height: geometry.compactActivityContentHeight)
-        let iconInset = !geometry.compactActivityUsesFooter
-            ? geometry.compactActivityEdgeInset(boxHeight: iconSize + 4, radius: (iconSize + 4) / 2) : 0
-        let textInset = !geometry.compactActivityUsesFooter
-            ? geometry.compactActivityEdgeInset(boxHeight: textSize * 0.72, radius: 0) : 0
+        let iconInset = geometry.compactActivityEdgeInset(boxHeight: iconSize + 4, radius: (iconSize + 4) / 2)
+        let textInset = geometry.compactActivityEdgeInset(boxHeight: textSize * 0.72, radius: 0)
         HStack(spacing: 0) {
             Button { service.openActivity(.agents) } label: {
                 HStack(spacing: 1) {
@@ -80,8 +78,7 @@ struct NotchAgentStrip: View {
             }
         }
         .frame(height: geometry.compactActivityContentHeight)
-        .padding(.horizontal, geometry.compactActivityHorizontalPadding)
-        .padding(.top, geometry.compactActivityTopPadding)
+
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(working.map(\.displayName).joined(separator: ", "))

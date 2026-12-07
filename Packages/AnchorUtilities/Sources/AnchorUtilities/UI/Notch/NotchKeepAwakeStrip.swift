@@ -68,8 +68,7 @@ struct NotchKeepAwakeStrip: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, geometry.compactActivityHorizontalPadding)
-        .padding(.top, geometry.compactActivityTopPadding)
+
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(l10n.s.keepAwakeTitle)
         .accessibilityValue(Self.status(end: end, language: l10n.language))

@@ -1963,7 +1963,6 @@ struct NotchGeometry: Equatable {
     var requiresFullWidthHeader = false
     /// The open page's title with the button before it, as the header draws them.
     var headerTitleWidth: CGFloat = 0
-    private var allowsActivityFooter = true
     private var minimumCompactWidth: CGFloat = 0
     /// Narrower wings than this are dropped rather than drawn cramped.
     private var minimumWing: CGFloat = 44
@@ -2063,8 +2062,7 @@ struct NotchGeometry: Equatable {
         }
         // A capsule has no camera to toggle from: all of it opens the island.
         let width = compactActivity && !floats ? cameraWidth : size.width
-        let height = hasHeader ? min(safeContentTop, size.height)
-            : compactActivity && compactActivityUsesFooter ? compactActivityTopPadding : size.height
+        let height = hasHeader ? min(safeContentTop, size.height) : size.height
         return CGRect(x: (size.width - width) / 2, y: 0, width: width, height: height)
     }
 
@@ -2097,7 +2095,6 @@ struct NotchGeometry: Equatable {
     /// the bars, kept as far from the strip's end as from its top and bottom.
     var compactMusicGeometry: NotchGeometry {
         var compact = self
-        compact.allowsActivityFooter = false
         let room = compactSideRoom ?? 0
         let wing = isNotched ? compact.compactMusicContentWing : 44
         compact.compactSideRoom = room.isFinite && room >= wing ? min(isNotched ? wing : 56, room) : 0
@@ -2167,7 +2164,6 @@ struct NotchGeometry: Equatable {
         compact.minimumCompactWidth = cameraWidth + wing * 2
         // Menu changes, including full-screen transitions, must not push the
         // timer below the camera. Its expanded view remains available by click.
-        compact.allowsActivityFooter = false
         return compact
     }
     /// A download keeps its arrow and progress beside the camera. Where the
@@ -2210,7 +2206,6 @@ struct NotchGeometry: Equatable {
                          max(NotchAgentSupport.stripWingRange.lowerBound, wing.isFinite ? wing.rounded(.up) : 0))
         compact.compactSideRoom = room.isFinite && room >= NotchAgentSupport.stripWingRange.lowerBound ? min(fitted, room) : 0
         compact.minimumCompactWidth = cameraWidth + fitted * 2
-        compact.allowsActivityFooter = false
         return compact
     }
     /// A watched area keeps its mark and its reading beside the camera,
@@ -2222,7 +2217,6 @@ struct NotchGeometry: Equatable {
         let fitted = min(range.upperBound, max(range.lowerBound, wing.isFinite ? wing.rounded(.up) : 0))
         compact.compactSideRoom = room.isFinite && room >= range.lowerBound ? min(fitted, room) : 0
         compact.minimumCompactWidth = cameraWidth + fitted * 2
-        compact.allowsActivityFooter = false
         return compact
     }
     var musicStrip: CGSize {
@@ -2234,20 +2228,14 @@ struct NotchGeometry: Equatable {
     }
     var musicWingWidth: CGFloat { max(0, (musicStrip.width - musicCameraGap) / 2) }
 
-    /// Only a physical camera may need a footer. A simulated cutout and all
-    /// of its compact activity stay within the real menu bar's height.
-    var compactActivityUsesFooter: Bool { isNotched && allowsActivityFooter && musicWingWidth < 44 }
-    var compactActivityContentHeight: CGFloat { compactActivityUsesFooter ? 32 : stripHeight }
-    var compactActivityTopPadding: CGFloat { compactActivityUsesFooter ? stripHeight : 0 }
-    var compactActivityHorizontalPadding: CGFloat { compactActivityUsesFooter ? 4 : 0 }
-    var compactActivityCameraGap: CGFloat { compactActivityUsesFooter ? 0 : musicCameraGap }
-    var compactActivitySize: CGSize {
-        compactActivityUsesFooter
-            ? CGSize(width: cameraWidth, height: compactActivityTopPadding + compactActivityContentHeight)
-            : musicStrip
-    }
+    // Passive activities stay in the camera band. A crowded menu bar can
+    // suppress their wings. The track title and interactive previews size
+    // their own deliberate extensions.
+    var compactActivityContentHeight: CGFloat { stripHeight }
+    var compactActivityCameraGap: CGFloat { musicCameraGap }
+    var compactActivitySize: CGSize { musicStrip }
     var compactActivityWingWidth: CGFloat {
-        max(0, (compactActivitySize.width - compactActivityCameraGap - compactActivityHorizontalPadding * 2) / 2)
+        max(0, (compactActivitySize.width - compactActivityCameraGap) / 2)
     }
     /// Where the silhouette's straight edge sits, once its shoulder has flared.
     var compactActivityShoulder: CGFloat {
@@ -2264,14 +2252,14 @@ struct NotchGeometry: Equatable {
         let shoulder = compactActivityShoulder
         let corner = min(NotchLayout.surfaceRadius(height: compactActivitySize.height),
                          (compactActivitySize.width - shoulder * 2) / 2)
-        let flat = shoulder + gap - compactActivityHorizontalPadding
+        let flat = shoulder + gap
         let below = (compactActivityContentHeight - boxHeight) / 2
         // Both corner centres, grown by the gap, decide the horizontal offset.
         let reach = corner - radius - gap
         let drop = corner - radius - below
         guard reach > 0, drop > 0 else { return max(0, flat) }
         let span = reach > drop ? (reach * reach - drop * drop).squareRoot() : 0
-        return max(0, flat, shoulder + corner - radius - span - compactActivityHorizontalPadding)
+        return max(0, flat, shoulder + corner - radius - span)
     }
     var notice: CGSize {
         noticeSize(wingWidth: 80)

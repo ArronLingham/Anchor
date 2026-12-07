@@ -448,6 +448,7 @@ private struct BatteryCompactStatusRow: View {
     let closedNotchWidth: CGFloat
     let wingWidth: CGFloat
     let baseHeight: CGFloat
+    var supplementalText: String? = nil
 
     private var statusIcon: String {
         switch kind {
@@ -463,17 +464,24 @@ private struct BatteryCompactStatusRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        NotchActivityWings {
             // Left wing: Status icon + title, kept clear of the notch
             HStack(spacing: 6) {
                 Image(systemName: statusIcon)
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(tint)
 
-                Text(verbatim: title)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(.white.opacity(0.9))
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(verbatim: title)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.9))
+                    if let supplementalText {
+                        Text(verbatim: supplementalText)
+                            .font(.system(size: 9))
+                            .foregroundStyle(.white.opacity(0.72))
+                    }
+                }
+                .lineLimit(1)
             }
             .padding(.leading, 14)
             .frame(width: wingWidth, height: baseHeight, alignment: .leading)
@@ -508,6 +516,7 @@ private struct BatteryCompactStatusRow: View {
 }
 
 struct BatteryTemporaryActivityView: View {
+    @Environment(\.physicalNotchActivityBand) private var physicalBand
     let kind: BatteryTemporaryHUDKind
     let batteryLevel: Int
     let isLowPowerMode: Bool
@@ -582,12 +591,26 @@ struct BatteryTemporaryActivityView: View {
     }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            content
+        if let physicalBand {
+            BatteryCompactStatusRow(kind: kind, title: compactTitle, batteryLevel: batteryLevel,
+                                    isLowPowerMode: isLowPowerMode, tint: batteryTint,
+                                    closedNotchWidth: physicalBand.cutoutWidth, wingWidth: 120,
+                                    baseHeight: physicalBand.height, supplementalText: physicalDetail)
+        } else {
+            ZStack(alignment: .bottom) { content }
+                .frame(width: metrics.width, height: metrics.height, alignment: .bottom)
+                .clipShape(surfaceShape)
+                .onAppear(perform: prepareAnimations)
         }
-        .frame(width: metrics.width, height: metrics.height, alignment: .bottom)
-        .clipShape(surfaceShape)
-        .onAppear(perform: prepareAnimations)
+    }
+
+    private var physicalDetail: String? {
+        guard style == .standard else { return nil }
+        switch kind {
+        case .lowBattery: return isLowPowerMode ? "Low Power Mode" : "Connect to power"
+        case .fullBattery: return "Ready to unplug"
+        case .charging, .disconnected: return nil
+        }
     }
 
     @ViewBuilder

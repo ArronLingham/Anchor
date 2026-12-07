@@ -117,7 +117,7 @@ struct ContentView: View {
                 || airPodsListeningModeSneakActive
             )
             && Defaults[.enableSneakPeek]
-        if inlineSneakPeekActive {
+        if inlineSneakPeekActive && !usesPhysicalClosedBand {
             let inlineWidth: CGFloat = airPodsListeningModeSneakActive
                 ? InlineHUD.airPodsListeningModeWidth(
                     closedNotchWidth: vm.closedNotchSize.width,
@@ -128,6 +128,11 @@ struct ContentView: View {
             return CGSize(width: max(baseSize.width, inlineWidth), height: baseSize.height)
         }
         
+        // External layouts retain their selected full battery and alert styles.
+        if usesPhysicalClosedBand, let screen = notchScreen {
+            return PhysicalNotchActivityBand.windowSize(screenWidth: screen.frame.width, cutoutWidth: physicalNotchWidth)
+        }
+
         // Handle battery HUD expansion sizing
         if vm.notchState == .closed && 
            coordinator.expandingView.show && 
@@ -317,22 +322,19 @@ struct ContentView: View {
     }
 
     private var showsPhysicalMusicActivity: Bool {
-        guard !isNonNotchScreen, !coordinator.firstLaunch,
-              closedMusicPairingEligible(hasActiveMusicSnapshot: hasActiveMusicSnapshot),
-              !eyeBreakManager.isResting, systemAlertManager.visibleAlert == nil,
-              !(dictationManager.state.isActive && showDictationLiveActivity),
-              !(capsLockManager.isCapsLockActive && enableCapsLockIndicator) else { return false }
+        usesPhysicalClosedBand && closedMusicPairingEligible(hasActiveMusicSnapshot: hasActiveMusicSnapshot)
+    }
 
-        if isSneakPeekVisibleOnCurrentScreen {
-            switch coordinator.sneakPeek.type {
-            case .music, .timer, .reminder, .claudeUsage: break
-            default: return false
-            }
-        }
-        switch currentScreenExpansionType {
-        case nil, .music, .timer, .reminder: return true
-        default: return false
-        }
+    private var usesPhysicalClosedBand: Bool {
+        !isNonNotchScreen && vm.notchState == .closed && !coordinator.firstLaunch
+    }
+
+    private var physicalBandHeight: CGFloat { notchScreen?.safeAreaInsets.top ?? 0 }
+
+    private var physicalDiskAlert: SystemAlertManager.VisibleAlert? {
+        guard usesPhysicalClosedBand, !vm.hideOnClosed, !lockScreenManager.isLocked,
+              systemAlertManager.visibleAlert?.kind == .diskFull else { return nil }
+        return systemAlertManager.visibleAlert
     }
 
     private var closedLiveActivitySwapTransition: AnyTransition {
@@ -424,6 +426,10 @@ struct ContentView: View {
 
     private var openStatusNotice: NotchStatusNotice? {
         guard vm.notchState == .open, !coordinator.firstLaunch, !lockScreenManager.isLocked else { return nil }
+        return statusNotice
+    }
+
+    private var statusNotice: NotchStatusNotice? {
         if isSneakPeekVisibleOnCurrentScreen {
             let peek = coordinator.sneakPeek
             switch peek.type {
@@ -514,7 +520,8 @@ struct ContentView: View {
 
     private var isCurrentScreenExpansionVisible: Bool {
         guard coordinator.expandingView.show else { return false }
-        if coordinator.expandingView.type == .recording && !isNonNotchScreen {
+        if !isNonNotchScreen && (coordinator.expandingView.type == .recording
+            || usesPhysicalClosedBand && coordinator.expandingView.type == .music) {
             return false
         }
         if coordinator.expandingView.type == .battery {
@@ -572,6 +579,17 @@ struct ContentView: View {
         if isDynamicIslandMode {
             return AnyShape(currentPillShape)
         }
+        if usesPhysicalClosedBand {
+            let footerWidth: CGFloat
+            if physicalDiskAlert != nil {
+                footerWidth = SystemAlertLiveActivity.noticeWidth
+            } else if showsPhysicalTrackTitle {
+                footerWidth = physicalTrackTitleWidth + 20
+            } else {
+                footerWidth = 0
+            }
+            return AnyShape(PhysicalClosedNotchShape(bandHeight: physicalBandHeight, footerWidth: footerWidth))
+        }
         return AnyShape(activeClosedBatterySurfaceShape ?? currentNotchShape)
     }
 
@@ -592,8 +610,8 @@ struct ContentView: View {
             minimumWidth = nil
         }
 
-        let content = showsPhysicalMusicActivity
-            ? AnyView(physicalMusicActivity)
+        let content = usesPhysicalClosedBand
+            ? AnyView(physicalClosedContent)
             : AnyView(NotchLayout()
                 .conditionalModifier(!isNonNotchScreen) { $0.clipped() }
                 .padding(.top, physicalNotchContentInset))
@@ -632,17 +650,21 @@ struct ContentView: View {
                 .anchorCornerContainer(radius: shape.cornerRadius)
         } else {
             let shape = activeClosedBatterySurfaceShape ?? currentNotchShape
-            notchContent
-                .notchActivityBackdrop(AnchorDesign.canvas,
-                                       alwaysVisible: vm.notchState == .open || isNonNotchScreen)
-                .overlay(shape.stroke(AnchorDesign.edge.opacity(vm.notchState == .open ? 1 : 0), lineWidth: 1))
-                .clipShape(shape)
-                .anchorCornerContainer(radius: vm.notchState == .open ? 24 : 0)
+            if usesPhysicalClosedBand {
+                notchContent
+            } else {
+                notchContent
+                    .notchActivityBackdrop(AnchorDesign.canvas,
+                                           alwaysVisible: vm.notchState == .open || isNonNotchScreen)
+                    .overlay(shape.stroke(AnchorDesign.edge.opacity(vm.notchState == .open ? 1 : 0), lineWidth: 1))
+                    .clipShape(shape)
+                    .anchorCornerContainer(radius: vm.notchState == .open ? 24 : 0)
+            }
         }
     }
 
     @ViewBuilder
-    private var physicalNotchStatus: some View {
+    private func physicalNotchStatus(occupiedWingWidth: CGFloat) -> some View {
         if !isNonNotchScreen, let bandHeight = notchScreen?.safeAreaInsets.top {
             let showsStatus = vm.notchState == .closed && !vm.hideOnClosed && !lockScreenManager.isLocked
             let showsRecording = enableScreenRecordingDetection && showRecordingIndicator && recordingManager.isRecording
@@ -650,7 +672,7 @@ struct ContentView: View {
             PhysicalNotchStatusBand(
                 cutoutWidth: physicalNotchWidth,
                 bandHeight: bandHeight,
-                occupiedWingWidth: showsPhysicalMusicActivity ? physicalMusicWingWidth : 0
+                occupiedWingWidth: occupiedWingWidth
             ) {
                 HStack(spacing: 4) {
                     if enableDoNotDisturbDetection && showDoNotDisturbIndicator {
@@ -683,6 +705,7 @@ struct ContentView: View {
             }
             .opacity(showsStatus ? 1 : 0)
             .accessibilityHidden(!showsStatus)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: occupiedWingWidth)
         }
     }
 
@@ -891,7 +914,6 @@ struct ContentView: View {
         let openPadding: CGFloat = vm.notchState == .open ? 12 : 0
         let maxHeight = dynamicNotchSize.height + physicalNotchContentInset + openPadding + shadowHeight
         configuredMainLayout
-        .overlay(alignment: .top) { physicalNotchStatus }
         .frame(
             maxWidth: (dynamicNotchSize.width + (vm.notchState == .open ? 24 : 0) + (isDynamicIslandMode ? dynamicIslandShadowInset * 2 : 0)).rounded(),
             maxHeight: maxHeight.rounded(),
@@ -1078,7 +1100,19 @@ struct ContentView: View {
                         )
                         .id(batteryModel.activeTemporaryHUDToken)
                         .requestsNotchActivityBackdrop()
-                      } else if vm.notchState == .closed && isSneakPeekVisibleOnCurrentScreen && (Defaults[.inlineHUD] || isAirPodsListeningModeSneak) && (coordinator.sneakPeek.type != .music) && (coordinator.sneakPeek.type != .battery) && (coordinator.sneakPeek.type != .timer) && (coordinator.sneakPeek.type != .reminder) && (coordinator.sneakPeek.type != .claudeUsage)  {
+                      } else if usesPhysicalClosedBand && !vm.hideOnClosed, let alert = systemAlertManager.visibleAlert,
+                                alert.kind != .diskFull && !lockScreenManager.isLocked {
+                          physicalTrailingActivity(width: 280) {
+                              NotchStatusNoticeView(notice: .init(alert: alert),
+                                                    onDismiss: systemAlertManager.dismissVisibleAlert)
+                          }
+                      } else if usesPhysicalClosedBand && !vm.hideOnClosed && !lockScreenManager.isLocked
+                                    && isSneakPeekVisibleOnCurrentScreen && physicalSneakUsesSingleWing,
+                                let notice = statusNotice, !notice.isSystemAlert {
+                          physicalTrailingActivity(width: 222) { NotchStatusNoticeView(notice: notice) }
+                      } else if vm.notchState == .closed && isSneakPeekVisibleOnCurrentScreen
+                                    && (Defaults[.inlineHUD] || isAirPodsListeningModeSneak)
+                                    && (usesPhysicalClosedBand ? isSystemLevelSneak : isExternalInlineSneak) {
                           InlineHUD(type: $coordinator.sneakPeek.type, value: $coordinator.sneakPeek.value, icon: $coordinator.sneakPeek.icon, hoverAnimation: isDynamicIslandMode ? .constant(false) : $isHovering, gestureProgress: $gestureProgress)
                               .requestsNotchActivityBackdrop()
                               .transition(
@@ -1086,6 +1120,13 @@ struct ContentView: View {
                                       ? AnyTransition.move(edge: .trailing).combined(with: .opacity)
                                       : AnyTransition.opacity
                               )
+                      } else if usesPhysicalClosedBand && isSneakPeekVisibleOnCurrentScreen && isSystemLevelSneak {
+                          physicalTrailingActivity(width: 150) {
+                              SystemEventIndicatorModifier(eventType: $coordinator.sneakPeek.type,
+                                  value: $coordinator.sneakPeek.value, icon: $coordinator.sneakPeek.icon,
+                                  sendEventBack: { _ in })
+                              .padding(.horizontal, 10)
+                          }
                       } else if vm.notchState == .closed && dictationManager.state.isActive && showDictationLiveActivity && !vm.hideOnClosed {
                           DictationLiveActivity()
                               .id("dictation-live-activity")
@@ -1118,7 +1159,7 @@ struct ContentView: View {
                       // sits there for hours. A warning is short-lived and
                       // worth seeing promptly, so it outranks anything
                       // long-running but yields to the break prompt.
-                      } else if vm.notchState == .closed && systemAlertManager.visibleAlert != nil && !vm.hideOnClosed {
+                      } else if isNonNotchScreen && vm.notchState == .closed && systemAlertManager.visibleAlert != nil && !vm.hideOnClosed {
                           SystemAlertLiveActivity()
                               .id("system-alert-live-activity")
                               .requestsNotchActivityBackdrop()
@@ -1129,8 +1170,18 @@ struct ContentView: View {
                               .requestsNotchActivityBackdrop()
                               .transition(closedLiveActivitySwapTransition)
                       } else if enableTimerFeature && (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .timer) && vm.notchState == .closed && timerManager.isTimerActive && coordinator.timerLiveActivityEnabled && !vm.hideOnClosed {
-                          TimerLiveActivity()
-                              .requestsNotchActivityBackdrop()
+                          if showsPhysicalMusicActivity {
+                              let height = min(physicalBandHeight, 26)
+                              let width = resolvedRightWingWidth(for: .timer, baseWidth: 50,
+                                                                 centerBaseWidth: physicalNotchWidth, notchHeight: height)
+                              physicalTrailingActivity(width: width + 16) {
+                                  musicRightWing(for: .timer, notchHeight: height, trailingWidth: width)
+                                      .padding(.horizontal, 8)
+                              }
+                          } else {
+                              TimerLiveActivity()
+                                  .requestsNotchActivityBackdrop()
+                          }
                       } else if (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .reminder) && vm.notchState == .closed && reminderManager.isActive && enableReminderLiveActivity && !vm.hideOnClosed {
                           ReminderLiveActivity()
                               .requestsNotchActivityBackdrop()
@@ -1151,9 +1202,13 @@ struct ContentView: View {
                             .transition(closedLiveActivitySwapTransition)
                     } else if isNonNotchScreen && (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .privacy) && vm.notchState == .closed && privacyManager.hasAnyIndicator && (Defaults[.enableCameraDetection] || Defaults[.enableMicrophoneDetection]) && !vm.hideOnClosed {
                         PrivacyLiveActivity()
-                      } else if !isCurrentScreenExpansionVisible && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && Defaults[.showNotHumanFace] && !vm.hideOnClosed  {
-                          AnchorFaceAnimation().animation(.interactiveSpring, value: musicManager.isPlayerIdle)
-                              .requestsNotchActivityBackdrop()
+                      } else if !isCurrentScreenExpansionVisible && vm.notchState == .closed && (!musicManager.isPlaying && musicManager.isPlayerIdle) && Defaults[.showNotHumanFace] && !vm.hideOnClosed {
+                          if usesPhysicalClosedBand {
+                              physicalTrailingActivity(width: 34) { AnchorFaceAnimation() }
+                          } else {
+                              AnchorFaceAnimation().animation(.interactiveSpring, value: musicManager.isPlayerIdle)
+                                  .requestsNotchActivityBackdrop()
+                          }
                       } else if vm.notchState == .open {
                           if isNonNotchScreen {
                               AnchorHeader()
@@ -1161,12 +1216,12 @@ struct ContentView: View {
                           }
                        } else {
                            Color.clear.frame(
-                               width: max(0, vm.closedNotchSize.width - (isNonNotchScreen ? 20 : notchHorizontalPadding * 2)),
-                               height: isNonNotchScreen ? vm.effectiveClosedNotchHeight : 0
+                               width: usesPhysicalClosedBand ? physicalNotchWidth : max(0, vm.closedNotchSize.width - 20),
+                               height: usesPhysicalClosedBand ? 0 : vm.effectiveClosedNotchHeight
                            )
                        }
                       
-                      if vm.notchState == .closed && isSneakPeekVisibleOnCurrentScreen {
+                      if isNonNotchScreen && vm.notchState == .closed && isSneakPeekVisibleOnCurrentScreen {
                           if (coordinator.sneakPeek.type != .music) && (coordinator.sneakPeek.type != .battery) && (coordinator.sneakPeek.type != .timer) && (coordinator.sneakPeek.type != .reminder) && (coordinator.sneakPeek.type != .capsLock) && (coordinator.sneakPeek.type != .claudeUsage) && !Defaults[.inlineHUD] && !isAirPodsListeningModeSneak  {
                               SystemEventIndicatorModifier(eventType: $coordinator.sneakPeek.type, value: $coordinator.sneakPeek.value, icon: $coordinator.sneakPeek.icon, sendEventBack: { _ in
                                   //
@@ -1227,7 +1282,7 @@ struct ContentView: View {
                       }
                   }
               }
-              .conditionalModifier(shouldFixSizeForSneakPeek()) { view in
+              .conditionalModifier(usesPhysicalClosedBand || shouldFixSizeForSneakPeek()) { view in
                   view
                       .fixedSize()
               }
@@ -1343,63 +1398,113 @@ struct ContentView: View {
 
     private let physicalMusicWingWidth: CGFloat = 56
 
-    private var showsPhysicalTrackDetails: Bool {
-        guard musicManager.isPlaying, !musicManager.songTitle.isEmpty else { return false }
+    private var isExternalInlineSneak: Bool {
+        switch coordinator.sneakPeek.type {
+        case .music, .battery, .timer, .reminder, .claudeUsage: return false
+        default: return true
+        }
+    }
+
+    private var isSystemLevelSneak: Bool {
+        switch coordinator.sneakPeek.type {
+        case .brightness, .volume, .backlight, .mic, .bluetoothAudio, .capsLock: return true
+        default: return false
+        }
+    }
+
+    private var physicalSneakUsesSingleWing: Bool {
+        switch coordinator.sneakPeek.type {
+        case .claudeUsage, .contrast:
+            return true
+        default: return false
+        }
+    }
+
+    private func physicalTrailingActivity<Content: View>(width: CGFloat,
+                                                         @ViewBuilder content: @escaping () -> Content) -> some View {
+        NotchActivityWings {
+            Color.clear.frame(width: 0, height: 0)
+            Color.clear.frame(width: physicalNotchWidth, height: 0)
+            content()
+                .frame(width: width)
+                .physicalNotchStatusCapsule(height: physicalBandHeight, backdrop: .black)
+        }
+    }
+
+    private var physicalTrackTitleWidth: CGFloat { max(168, physicalNotchWidth + 28) }
+
+    private var showsPhysicalTrackTitle: Bool {
+        guard showsPhysicalMusicActivity, musicManager.isPlaying, !musicManager.songTitle.isEmpty else { return false }
         return musicManager.showsPhysicalTrackNotice
             || (isSneakPeekVisibleOnCurrentScreen && coordinator.sneakPeek.type == .music
                 && coordinator.sneakPeek.explicitMusicDetails)
     }
 
-    private var physicalMusicActivity: some View {
-        let secondary = resolveMusicSecondaryLiveActivity()
-        let height = notchScreen?.safeAreaInsets.top ?? 0
-        let artworkSize = max(0, min(24, height - 4))
-        let track = [musicManager.songTitle, musicManager.artistName]
+    private var physicalClosedContent: some View {
+        let musicWidth = showsPhysicalMusicActivity ? physicalMusicWingWidth : 0
+        let band = PhysicalNotchActivityBand(cutoutWidth: physicalNotchWidth, height: physicalBandHeight,
+                                             reservedWing: musicWidth)
 
         return VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                closedMusicArtwork(secondary: secondary, size: artworkSize)
-                    .frame(width: artworkSize, height: artworkSize)
-                    .padding(.trailing, 4)
-                    .frame(width: physicalMusicWingWidth, alignment: .trailing)
-
-                Color.clear.frame(width: physicalNotchWidth)
-                    .accessibilityHidden(true)
-
-                spectrumView(forceSpectrum: false,
-                             enableClosedPlayPauseOverlay: shouldShowClosedMusicWaveformPlayPauseOverlay(for: nil))
-                    .frame(width: 50, height: max(0, min(26, height - 4)))
-                    .background(AnchorDesign.canvas, in: Capsule())
-                    .contentShape(Capsule())
-                    .onHover { updateClosedMusicWaveformHover($0, secondary: nil) }
-                    .padding(.leading, 4)
-                    .frame(width: physicalMusicWingWidth, alignment: .leading)
-            }
-            .frame(height: height)
-
-            VStack(spacing: 4) {
-                if showsPhysicalTrackDetails {
-                    PhysicalNotchTrackDetails(title: musicManager.songTitle,
-                                              artist: musicManager.artistName,
-                                              width: max(168, physicalNotchWidth + 28))
-                        .id(track)
-                        .transition(.opacity)
-                }
-
-                if let secondary, secondary.hasTextSupplement {
-                    let supplementWidth = resolvedRightWingWidth(for: secondary, baseWidth: 50,
-                                                                  centerBaseWidth: physicalNotchWidth, notchHeight: 24)
-                    musicRightWing(for: secondary, notchHeight: 24, trailingWidth: supplementWidth)
-                        .frame(width: supplementWidth, height: 24)
-                        .padding(.horizontal, 8)
-                        .background(AnchorDesign.canvas, in: Capsule())
+            ZStack {
+                NotchLayout()
+                    .environment(\.physicalNotchActivityBand, band)
+                    .frame(height: band.height)
+                    .clipped()
+                    .notchActivityBackdrop(.black, alwaysVisible: false)
+                    .clipShape(currentNotchShape)
+                if showsPhysicalMusicActivity {
+                    physicalMusicActivity
                 }
             }
-            .padding(.top, showsPhysicalTrackDetails || secondary?.hasTextSupplement == true ? 4 : 0)
-            .clipped()
-            .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.22), value: showsPhysicalTrackDetails)
-            .animation(.easeOut(duration: reduceMotion ? 0.12 : 0.22), value: track)
+            .frame(minWidth: band.cutoutWidth + 2 * musicWidth, minHeight: band.height)
+            .overlay {
+                GeometryReader { proxy in
+                    physicalNotchStatus(occupiedWingWidth: max(0, (proxy.size.width - band.cutoutWidth) / 2))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+
+            if let alert = physicalDiskAlert {
+                NotchStatusNoticeView(notice: .init(alert: alert), onDismiss: systemAlertManager.dismissVisibleAlert)
+                    .frame(width: SystemAlertLiveActivity.noticeWidth)
+                    .transition(.opacity)
+            } else if showsPhysicalTrackTitle {
+                NotchTrackTitle(title: musicManager.songTitle)
+                    .frame(width: physicalTrackTitleWidth)
+                    .padding(.horizontal, 10)
+                    .background(.black, in: NotchShape(topCornerRadius: 0, bottomCornerRadius: 10))
+                    .transition(.opacity)
+            }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: showsPhysicalTrackTitle)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: physicalDiskAlert != nil)
+    }
+
+    private var physicalMusicActivity: some View {
+        let height = physicalBandHeight
+        let artworkSize = max(0, min(24, height - 4))
+
+        return HStack(spacing: 0) {
+            closedMusicArtwork(secondary: nil, size: artworkSize)
+                .frame(width: artworkSize, height: artworkSize)
+                .padding(.trailing, 4)
+                .frame(width: physicalMusicWingWidth, alignment: .trailing)
+
+            Color.clear.frame(width: physicalNotchWidth)
+                .accessibilityHidden(true)
+
+            spectrumView(forceSpectrum: false,
+                         enableClosedPlayPauseOverlay: shouldShowClosedMusicWaveformPlayPauseOverlay(for: nil))
+                .frame(width: 50, height: max(0, min(26, height - 4)))
+                .background(.black, in: Capsule())
+                .contentShape(Capsule())
+                .onHover { updateClosedMusicWaveformHover($0, secondary: nil) }
+                .padding(.leading, 4)
+                .frame(width: physicalMusicWingWidth, alignment: .leading)
+        }
+        .frame(height: height)
+        .environment(\.layoutDirection, .leftToRight)
     }
 
     private func closedMusicArtwork(secondary: MusicSecondaryLiveActivity?, size: CGFloat) -> some View {
@@ -1417,7 +1522,7 @@ struct ContentView: View {
                 )
                 .clipped()
                 .matchedGeometryEffect(id: "albumArt", in: albumArtNamespace)
-                .albumArtFlip(angle: musicManager.flipAngle)
+                .albumArtFlip(angle: usesPhysicalClosedBand ? 0 : musicManager.flipAngle)
             albumArtBadge(for: secondary, badgeSize: badgeDisplaySize)
                 .offset(x: badgeOffset.width, y: badgeOffset.height)
                 .id(secondary?.id ?? "music-badge")

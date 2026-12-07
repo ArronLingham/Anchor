@@ -65,7 +65,7 @@ struct DownloadLiveActivity: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
+        NotchActivityWings {
             // Left side: download icon capsule
             Color.clear
                 .background {

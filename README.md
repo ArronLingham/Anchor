@@ -306,6 +306,41 @@ Other `tests/run_*_tests.sh` scripts cover individual host workflows. These chec
 
 After adding settings, run `bash scripts/regen-settings-indexes.sh`, inspect its changes, and rerun the three settings checks above. Keep changing observations close to their view consumers, defer expensive service startup, and preserve existing data when consolidating tools.
 
+### Closed-notch notification audit
+
+Anchor has two notch owners. The host normally renders `ContentView`. When the integrated Notch owns the feature, `UtilityIntegration` hides the host windows and `NotchService` presents the integrated view. Each uses the geometry of its own display. The existing settings decide which features each owner presents.
+
+| Notice or activity | Host source | Integrated source | Placement |
+| --- | --- | --- | --- |
+| Playback and track changes | `MusicManager`, `NotchTrackNotice` | `NotchMusicService`, `NotchTrackChange`, `NotchService` | Artwork on the left and waveform on the right. The temporary footer contains the title. Explicit controls remain available. |
+| Focus and Do Not Disturb | `DoNotDisturbManager`, `DoNotDisturbLiveActivity` | Host only | Leading status band with the existing toast and persistent modes. |
+| Camera and microphone use | `PrivacyIndicatorManager` and the host privacy layout | The integrated microphone notice covers mute state | Trailing status band for privacy use. Mute feedback stays in the horizontal HUD. |
+| Screen recording | `ScreenRecordingManager` | Capture notices and controls use the integrated capture routes | Leading status band for the host recording indicator. Capture feedback stays horizontal. The explicitly opened capture editor has its own surface. |
+| Caps Lock | `CapsLockManager`, `InlineHUD` | Host only | Horizontal, with the existing optional label. |
+| Charge, disconnect, low and full battery | `BatteryStatusViewModel`, `BatteryTemporaryActivityView`, `SystemAlertManager` | `NotchEvent.battery`, `NotchRestingStrip` | Horizontal. Standard host warnings retain a short explanatory line and a percentage. The integrated idle battery option stays in the band. |
+| Volume, mute, display brightness and keyboard brightness | `InlineHUD`, `SystemEventIndicatorModifier` | `NotchEvent.volume`, `.brightness`, `.keyboardLight` | Horizontal, with the existing level and percentage preferences. |
+| Contrast, Bluetooth, accessories and AirPods mode | Host sneak peeks, `BluetoothAudioManager` | `NotchEvent.accessory` | Horizontal, with the existing device and listening-mode labels. |
+| Downloads | `DownloadManager`, `DownloadLiveActivity` | `NotchDownloadService`, `NotchEvent.download` | Horizontal, including progress and completion. |
+| Timers, reminders and calendar | `TimerLiveActivity`, `ReminderLiveActivity` | Timer and calendar strips, `NotchEvent.timer` | Horizontal. Host timers and reminders can share the band with music. Integrated strips follow the user's activity selection. |
+| Dictation | `DictationManager`, `DictationLiveActivity` | Host only | Horizontal, including the existing transcript and level preview. |
+| AI activity and usage | `ClaudeUsageManager` | `AgentUsageService`, `NotchEvent.agents` | Horizontal, including usage countdowns and warning colors. |
+| Eye break, CPU and system alerts | `EyeBreakManager`, `SystemAlertManager` | `NotchNotificationService`, `NotchEvent.systemNotification` | Horizontal by default. A disk warning can use the footer for usage detail and a dismissal control. |
+| Clipboard, Watch and Keep Awake | Open host tools | `NotchEvent.clipboard`, `.watch`, Watch and Keep Awake strips | Integrated feedback and resting strips remain horizontal. |
+| Lock and unlock | `LockScreenLiveActivity`, dedicated Lock Screen window manager | `NotchLockScreenService` | Host lock indicator stays in the camera band. Explicit lock-screen surfaces keep their own behavior. |
+| Idle character | Host face animation | Integrated mascot | Fits beside the physical notch. |
+
+#### Presentation rules
+
+The host's collapsed physical notch uses the actual camera cutout and safe-area dimensions. A shared wing layout centers asymmetric readouts around the cutout. The host displays one readout at a time, alongside independent music and privacy status. A disk warning takes the lower row while it is visible. Normal notification routing continues to use existing feature preferences and screen targeting.
+
+The integrated notch keeps passive strips at camera height, even when the menu bar leaves too little room to draw a strip. Its track title follows the existing notice priority and dismissal rules. Hover previews, capture controls, the activity picker, the expanded notch, and onboarding are separate presentations with their own geometry.
+
+The host uses black in the camera band and track footer. Both owners retain album artwork, accessible title text, semantic status colors, and their external-display presentation. The track title is bounded to one line and truncated for long titles.
+
+#### Verification coverage
+
+The notch click and rendering fixtures exercise idle transparency, camera clearance, asymmetric wings, concurrent music and feedback, Focus and recording with microphone status, long and rapidly replaced titles, footer dismissal, and the footer's pointer outline. The related hover, recording, external-pill, and media-visualizer suites cover transitions and lifecycle behavior. Live device events, menu-bar arrangements, and external hardware require separate observation from simulated rendering.
+
 ## License and acknowledgments
 
 See [LICENSE](LICENSE) and [NOTICE](NOTICE), together with retained file-level notices and dependency licenses.

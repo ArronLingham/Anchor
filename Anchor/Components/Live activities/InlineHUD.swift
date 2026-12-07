@@ -234,7 +234,7 @@ struct InlineHUD: View {
             return max(width, minimum)
         }()
 
-        return HStack {
+        return NotchActivityWings(spacing: nil) {
             HStack(spacing: 5) {
                 Group {
                     switch (type) {

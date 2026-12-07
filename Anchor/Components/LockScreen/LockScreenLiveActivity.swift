@@ -68,7 +68,7 @@ struct LockScreenLiveActivity: View {
     }
     
     var body: some View {
-        HStack(spacing: 0) {
+        NotchActivityWings {
             // Left - Lock icon with subtle glow
             Color.clear
                 .overlay(alignment: .leading) {

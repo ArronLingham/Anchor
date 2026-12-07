@@ -330,7 +330,7 @@ struct TimerLiveActivity: View {
     }
 
     private var baseTimerLayout: some View {
-        HStack(spacing: 0) {
+        NotchActivityWings {
             leftWingView()
             middleSectionView()
             rightWingView()
