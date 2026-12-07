@@ -61,5 +61,47 @@ enum NotchActivityBackdropTests {
             }
         }
         print("Notch backdrop: \(checks) pixel checks passed at 1× and 2× in light and dark mode")
+        checkPhysicalStatusBand()
+    }
+
+    private static func checkPhysicalStatusBand() {
+        for scale: CGFloat in [1, 2] {
+            for recording in [false, true] {
+                for microphone in [false, true] {
+                    for music in [false, true] {
+                        let wingWidth: CGFloat = music ? 56 : 0
+                        let view = Color.clear.frame(width: 400, height: 75)
+                            .overlay(alignment: .top) {
+                                PhysicalNotchStatusBand(
+                                    cutoutWidth: 160, bandHeight: 38, occupiedWingWidth: wingWidth,
+                                    leadingWidth: recording ? 32 : 0, trailingWidth: microphone ? 32 : 0,
+                                    backdrop: .black
+                                ) {
+                                    Circle().fill(.red).frame(width: 10, height: 10)
+                                } trailing: {
+                                    Circle().fill(.orange).frame(width: 10, height: 10)
+                                }
+                            }
+                        let renderer = ImageRenderer(content: view)
+                        renderer.scale = scale
+                        guard let image = renderer.cgImage else { preconditionFailure("Could not render status band") }
+                        let bitmap = NSBitmapImageRep(cgImage: image)
+                        func alpha(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
+                            bitmap.colorAt(x: Int(x * scale), y: Int(y * scale))?.alphaComponent ?? -1
+                        }
+                        precondition(alpha(100 - wingWidth, 19) == (recording ? 1 : 0))
+                        precondition(alpha(300 + wingWidth, 19) == (microphone ? 1 : 0))
+                        precondition(alpha(200, 19) == 0, "Leave the hardware cutout clear")
+                        if music { precondition(alpha(100, 19) == 0 && alpha(300, 19) == 0) }
+                        precondition((Int(38 * scale)..<bitmap.pixelsHigh).allSatisfy { y in
+                            (0..<bitmap.pixelsWide).allSatisfy { x in
+                                bitmap.colorAt(x: x, y: y)?.alphaComponent == 0
+                            }
+                        }, "Privacy indicators must never paint below the hardware band")
+                    }
+                }
+            }
+        }
+        print("Physical notch status band: recording, microphone, idle, and music coexistence passed at 1× and 2×")
     }
 }

@@ -76,6 +76,7 @@ struct ContentView: View {
     @Default(.enableDoNotDisturbDetection) var enableDoNotDisturbDetection
     @Default(.showDoNotDisturbIndicator) var showDoNotDisturbIndicator
     @Default(.enableScreenRecordingDetection) var enableScreenRecordingDetection
+    @Default(.showRecordingIndicator) private var showRecordingIndicator
     @Default(.enableCapsLockIndicator) var enableCapsLockIndicator
     @Default(.showStandardMediaControls) var showStandardMediaControls
     @Default(.externalDisplayStyle) var externalDisplayStyle
@@ -513,6 +514,9 @@ struct ContentView: View {
 
     private var isCurrentScreenExpansionVisible: Bool {
         guard coordinator.expandingView.show else { return false }
+        if coordinator.expandingView.type == .recording && !isNonNotchScreen {
+            return false
+        }
         if coordinator.expandingView.type == .battery {
             return isBatteryHUDVisibleOnCurrentScreen
         }
@@ -641,22 +645,33 @@ struct ContentView: View {
     private var physicalNotchPrivacyStatus: some View {
         let layout = privacyManager.indicatorLayout
         let indicatorCount = (layout.showsCameraIndicator ? 1 : 0) + (layout.showsMicrophoneIndicator ? 1 : 0)
+        let showsRecording = enableScreenRecordingDetection && showRecordingIndicator && recordingManager.isRecording
         if !isNonNotchScreen, vm.notchState == .closed, !vm.hideOnClosed,
-           !lockScreenManager.isLocked, indicatorCount > 0 {
-            let width = CGFloat(indicatorCount * 24 + 8)
-            HStack(spacing: 0) {
-                if layout.showsMicrophoneIndicator {
-                    PrivacyIcon(type: .microphone).accessibilityLabel("Microphone in use")
+           !lockScreenManager.isLocked, indicatorCount > 0 || showsRecording {
+            PhysicalNotchStatusBand(
+                cutoutWidth: physicalNotchWidth,
+                bandHeight: notchScreen?.safeAreaInsets.top ?? 0,
+                occupiedWingWidth: showsPhysicalMusicActivity ? physicalMusicWingWidth : 0,
+                leadingWidth: showsRecording ? 32 : 0,
+                trailingWidth: indicatorCount > 0 ? CGFloat(indicatorCount * 24 + 8) : 0,
+                backdrop: AnchorDesign.canvas
+            ) {
+                if showsRecording {
+                    Circle()
+                        .fill(.red)
+                        .frame(width: 10, height: 10)
+                        .accessibilityLabel("Screen recording in progress")
                 }
-                if layout.showsCameraIndicator {
-                    PrivacyIcon(type: .camera).accessibilityLabel("Camera in use")
+            } trailing: {
+                HStack(spacing: 0) {
+                    if layout.showsMicrophoneIndicator {
+                        PrivacyIcon(type: .microphone).accessibilityLabel("Microphone in use")
+                    }
+                    if layout.showsCameraIndicator {
+                        PrivacyIcon(type: .camera).accessibilityLabel("Camera in use")
+                    }
                 }
             }
-            .frame(width: width, height: min(26, notchScreen?.safeAreaInsets.top ?? 26))
-            .background(AnchorDesign.canvas, in: Capsule())
-            .offset(x: (physicalNotchWidth + width) / 2 + 4 + (showsPhysicalMusicActivity ? physicalMusicWingWidth : 0))
-            .padding(.top, 2)
-            .allowsHitTesting(false)
             .transition(.opacity)
         }
     }
@@ -1109,7 +1124,7 @@ struct ContentView: View {
                       } else if (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .reminder) && vm.notchState == .closed && reminderManager.isActive && enableReminderLiveActivity && !vm.hideOnClosed {
                           ReminderLiveActivity()
                               .requestsNotchActivityBackdrop()
-                      } else if (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .recording) && vm.notchState == .closed && (recordingManager.isRecording || !recordingManager.isRecorderIdle) && Defaults[.enableScreenRecordingDetection] && !vm.hideOnClosed && !musicPairingEligible {
+                      } else if isNonNotchScreen && (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .recording) && vm.notchState == .closed && (recordingManager.isRecording || !recordingManager.isRecorderIdle) && Defaults[.enableScreenRecordingDetection] && !vm.hideOnClosed && !musicPairingEligible {
                           RecordingLiveActivity()
                               .requestsNotchActivityBackdrop()
                       } else if (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .download) && vm.notchState == .closed && downloadManager.isDownloading && Defaults[.enableDownloadListener] && !vm.hideOnClosed {
@@ -1508,7 +1523,7 @@ struct ContentView: View {
             return .reminder(reminder)
         }
 
-        if enableScreenRecordingDetection && (recordingManager.isRecording || !recordingManager.isRecorderIdle) {
+        if isNonNotchScreen && enableScreenRecordingDetection && (recordingManager.isRecording || !recordingManager.isRecorderIdle) {
             return .recording
         }
 
