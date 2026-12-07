@@ -561,13 +561,12 @@ enum BrightnessSupport {
     /// system's own key handling only ever moves its native target, so a
     /// press the pointer routes to any other display (an Apple pipeline
     /// external monitor, or any display in clamshell mode) has to be stepped
-    /// here or it lands on the wrong screen. The built-in panel keeps the
-    /// native handling and its animation unless the overlay replaces it.
+    /// here or it lands on the wrong screen. The built-in panel needs an
+    /// absolute write at zero when Anchor owns the brightness-key route.
     static func stepsSystemRoutedDisplay(followsPointer: Bool,
                                          displayIsBuiltIn: Bool,
                                          overlayReplacesNative: Bool) -> Bool {
-        if followsPointer, !displayIsBuiltIn { return true }
-        return overlayReplacesNative
+        displayIsBuiltIn || followsPointer || overlayReplacesNative
     }
 
     /// Whether this app shows a brightness change in place of the system:

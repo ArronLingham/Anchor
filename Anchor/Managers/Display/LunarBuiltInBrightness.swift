@@ -1,4 +1,5 @@
 @preconcurrency import Foundation
+import AppKit
 import Network
 
 /// An on-demand Lunar CLI request independent of the optional HUD connection.
@@ -11,17 +12,23 @@ final class LunarBuiltInBrightness {
 
     private init() {}
 
+    static var isRunning: Bool {
+        !NSRunningApplication.runningApplications(withBundleIdentifier: LunarManager.bundleID).isEmpty
+    }
+
     static func read() async -> Int? {
         await request()
     }
 
-    static func set(_ level: Int) async {
-        guard (0...100).contains(level) else { return }
-        _ = await request(level)
+    @discardableResult
+    static func set(_ level: Int) async -> Bool {
+        guard (0...100).contains(level) else { return false }
+        if await request(level) == level { return true }
+        return await read() == level
     }
 
     private static func request(_ level: Int? = nil) async -> Int? {
-        guard let key = LunarManager.retrieveAPIKey(), !key.isEmpty else { return nil }
+        guard isRunning, let key = LunarManager.retrieveAPIKey(), !key.isEmpty else { return nil }
         var args = [key, "displays", "builtin", "brightness"]
         if let level { args.append(String(level)) }
         let client = LunarBuiltInBrightness()

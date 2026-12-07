@@ -5,6 +5,14 @@ import Darwin
 /// Session-only display disconnection. No polling, helper process, or Lunar dependency.
 @MainActor
 final class ExternalMonitorController: ObservableObject {
+    struct BlackoutPlacement: Codable {
+        let uuid: String
+        let x: Int32
+        let y: Int32
+        let mode: Int32?
+        let mirrors: String?
+    }
+
     static let shared = ExternalMonitorController()
     @Published private(set) var isChangingDisplays = false
     @Published private(set) var displayControlMessage = ""
@@ -38,6 +46,13 @@ final class ExternalMonitorController: ObservableObject {
     private func uuid(_ id: CGDirectDisplayID) -> String? {
         guard let value = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return nil }
         return CFUUIDCreateString(nil, value) as String
+    }
+
+    private func onlineDisplayIDs() -> [CGDirectDisplayID]? {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 64)
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(64, &ids, &count) == .success else { return nil }
+        return Array(ids.prefix(Int(count)))
     }
 
     func toggleExternalMonitors() {
@@ -93,22 +108,123 @@ final class ExternalMonitorController: ObservableObject {
         })
     }
 
-    private func apply(_ ids: [CGDirectDisplayID], enabled: Bool) {
-        guard let configureEnabled else { fail("This macOS version does not support monitor disconnection."); return }
+    /// Capture only outputs online now. Blackout must never reconnect a display
+    /// that was already switched off by the user or another feature.
+    func blackoutTargets() -> [String]? {
+        guard !isChangingDisplays,
+              displayIDs(active: true).contains(where: { CGDisplayIsBuiltin($0) != 0 }),
+              let online = onlineDisplayIDs() else { return nil }
+        // Online includes mirrored or asleep outputs that are not drawing a desktop.
+        let outputs = online.filter { CGDisplayIsBuiltin($0) == 0 }
+        guard Set(outputs).isSubset(of: Set(displayIDs(active: false))) else { return nil }
+        let identities = outputs.compactMap(uuid)
+        guard identities.count == outputs.count, outputs.isEmpty || configureEnabled != nil else { return nil }
+        return identities
+    }
+
+    func blackoutPlacement() -> [BlackoutPlacement]? {
+        guard let online = onlineDisplayIDs() else { return nil }
+        let placement = online.compactMap { id -> BlackoutPlacement? in
+            guard let identity = uuid(id) else { return nil }
+            let origin = CGDisplayBounds(id).origin
+            let mirrored = CGDisplayMirrorsDisplay(id)
+            return BlackoutPlacement(uuid: identity, x: Int32(origin.x), y: Int32(origin.y),
+                                     mode: CGDisplayCopyDisplayMode(id)?.ioDisplayModeID,
+                                     mirrors: mirrored == kCGNullDirectDisplay ? nil : uuid(mirrored))
+        }
+        return placement.count == online.count ? placement : nil
+    }
+
+    /// Reapply the saved arrangement only if the same screens are back.
+    /// A different cable or display topology keeps its current configuration.
+    func restoreBlackoutPlacement(_ placement: [BlackoutPlacement]) {
+        guard placement.count > 1, let online = onlineDisplayIDs() else { return }
+        var ids: [String: CGDirectDisplayID] = [:]
+        for id in online {
+            if let identity = uuid(id) { ids[identity] = id }
+        }
+        guard Set(ids.keys) == Set(placement.map(\.uuid)) else { return }
+
+        var configuration: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&configuration) == .success, let configuration else { return }
+        var changed = false
+        for saved in placement {
+            guard let id = ids[saved.uuid] else { continue }
+            let mirror = saved.mirrors.flatMap { ids[$0] } ?? kCGNullDirectDisplay
+            if CGDisplayMirrorsDisplay(id) != mirror {
+                if CGConfigureDisplayMirrorOfDisplay(configuration, id, mirror) == .success { changed = true }
+            }
+            guard mirror == kCGNullDirectDisplay else { continue }
+            if let modeID = saved.mode, CGDisplayCopyDisplayMode(id)?.ioDisplayModeID != modeID,
+               let modes = CGDisplayCopyAllDisplayModes(id, nil) as? [CGDisplayMode],
+               let mode = modes.first(where: { $0.ioDisplayModeID == modeID }) {
+                if CGConfigureDisplayWithDisplayMode(configuration, id, mode, nil) == .success { changed = true }
+            }
+            let origin = CGDisplayBounds(id).origin
+            if origin.x != CGFloat(saved.x) || origin.y != CGFloat(saved.y) {
+                if CGConfigureDisplayOrigin(configuration, id, saved.x, saved.y) == .success { changed = true }
+            }
+        }
+        if changed { CGCompleteDisplayConfiguration(configuration, .forSession) }
+        else { CGCancelDisplayConfiguration(configuration) }
+    }
+
+    /// Returns the identities that could not be confirmed. They remain in
+    /// Blackout's recovery record and can be retried after plugging a cable in.
+    func setBlackoutConnection(_ identities: [String], enabled: Bool) async -> [String] {
+        guard !identities.isEmpty else { return [] }
+        guard !isChangingDisplays else { return identities }
+        isChangingDisplays = true
+        defer { isChangingDisplays = false }
+
+        func externalIDs() -> [String: CGDirectDisplayID] {
+            var result: [String: CGDirectDisplayID] = [:]
+            for id in displayIDs(active: false) where CGDisplayIsBuiltin(id) == 0 {
+                if let identity = uuid(id) { result[identity] = id }
+            }
+            return result
+        }
+        guard let online = onlineDisplayIDs(),
+              enabled || displayIDs(active: true).contains(where: { CGDisplayIsBuiltin($0) != 0 })
+        else { return identities }
+        let connected = Set(online)
+        let known = externalIDs()
+        let changes = identities.compactMap { known[$0] }.filter { connected.contains($0) != enabled }
+        if !changes.isEmpty, configure(changes, enabled: enabled) != nil { return identities }
+
+        for attempt in 0...12 {
+            guard let online = onlineDisplayIDs(),
+                  enabled || displayIDs(active: true).contains(where: { CGDisplayIsBuiltin($0) != 0 })
+            else { return identities }
+            let connectedIdentities = Set(online.compactMap(uuid))
+            let remaining = identities.filter { connectedIdentities.contains($0) != enabled }
+            if remaining.isEmpty || attempt == 12 || Task.isCancelled { return remaining }
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        return identities
+    }
+
+    /// One session-only Display Services transaction for both entry points.
+    private func configure(_ ids: [CGDirectDisplayID], enabled: Bool) -> String? {
+        guard let configureEnabled else { return "This macOS version does not support monitor disconnection." }
         var configuration: CGDisplayConfigRef?
         let begin = CGBeginDisplayConfiguration(&configuration)
-        guard begin == .success, let configuration else { fail("Could not begin display configuration (\(begin.rawValue))."); return }
+        guard begin == .success, let configuration else {
+            return "Could not begin display configuration (\(begin.rawValue))."
+        }
         for id in ids {
             let result = configureEnabled(configuration, id, enabled)
             guard result == 0 else {
                 CGCancelDisplayConfiguration(configuration)
-                fail("Could not change the monitor connection (\(result)).")
-                return
+                return "Could not change the monitor connection (\(result))."
             }
         }
-        // Never persist a disabled monitor in the system's permanent display configuration.
         let result = CGCompleteDisplayConfiguration(configuration, .forSession)
-        guard result == .success else { fail("Could not apply display configuration (\(result.rawValue))."); return }
+        return result == .success ? nil : "Could not apply display configuration (\(result.rawValue))."
+    }
+
+    private func apply(_ ids: [CGDirectDisplayID], enabled: Bool) {
+        if let error = configure(ids, enabled: enabled) { fail(error); return }
         isChangingDisplays = true
         displayControlMessage = enabled ? "Reconnecting monitors…" : "Disconnecting external monitors…"
         Task { @MainActor in

@@ -187,7 +187,12 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        UtilityWorkspace.shared.shouldAllowTermination() ? .terminateNow : .terminateCancel
+        let blackout = BuiltInDisplayBlackoutController.shared
+        if blackout.requiresRecoveryBeforeQuit {
+            blackout.restoreForSafety()
+            return .terminateCancel
+        }
+        return UtilityWorkspace.shared.shouldAllowTermination() ? .terminateNow : .terminateCancel
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -969,6 +974,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             // process nothing per frame.
             CadenceLayoutMigration.importIfNeeded()
             PlayerWindowManager.shared.start()
+            BuiltInDisplayBlackoutController.shared.startRecovery()
             // Watches the audio process list through CoreAudio property
             // listeners — no timer — and re-applies any stored per-app volume,
             // mute or EQ as apps appear.
@@ -1006,10 +1012,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
 
-        Defaults.publisher(.enableShortcuts, options: []).sink { [weak self] change in
+        Defaults.publisher(.enableShortcuts, options: []).sink { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                KeyboardShortcuts.isEnabled = change.newValue
+                BuiltInDisplayBlackoutController.shared.updateShortcutMonitoring()
                 self.updateFeatureShortcutAvailability()
             }
         }.store(in: &cancellables)
@@ -1159,7 +1165,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         KeyboardShortcuts.onKeyUp(for: .toggleBuiltInDisplayBlackout) {
-            guard Defaults[.enableShortcuts] else { return }
+            guard Defaults[.enableShortcuts] || BuiltInDisplayBlackoutController.shared.hasRecovery else { return }
             BuiltInDisplayBlackoutController.shared.toggle()
         }
 
@@ -1228,7 +1234,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        KeyboardShortcuts.isEnabled = Defaults[.enableShortcuts]
+        BuiltInDisplayBlackoutController.shared.updateShortcutMonitoring()
         registerOptionalShortcutHandlers()
         updateFeatureShortcutAvailability()
 
@@ -1635,6 +1641,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         KeyboardShortcuts.onKeyDown(for: .togglePinNotch) { [weak self] in
+            guard Defaults[.enableShortcuts] else { return }
             let pinned = !Defaults[.notchPinnedOpen]
             Defaults[.notchPinnedOpen] = pinned
             // Pinning from the keyboard should also open it, or the first

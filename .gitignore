@@ -268,3 +268,4 @@ __pycache__/
 !/tests/LockScreenWallpaperRecoveryTests.swift
 !/tests/run_lock_screen_wallpaper_recovery_tests.sh
 !/tests/MediaAdapterPipeLifecycleTests.swift
+!/tests/BlackoutLifecycleTests.swift

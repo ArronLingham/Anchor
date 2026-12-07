@@ -605,11 +605,8 @@ final class SystemBrightnessController {
         // Update baseline so next animation starts from here
         lastEmittedBrightness = clamped
         
-        // Apply immediately for the specified screen (or default)
         applyBrightness(clamped, targetScreen: screen)
-        
-        // Emit change (throttled to avoid notification storms)
-        emitBrightnessChange(value: clamped)
+        emitBrightnessChange(value: verifiedBrightness(clamped, targetScreen: screen))
     }
 
     func setContrastImmediate(_ value: Float, for screen: NSScreen? = nil) {
@@ -730,7 +727,7 @@ final class SystemBrightnessController {
         let start = lastEmittedBrightness
         if abs(start - target) <= 0.0005 {
             applyBrightness(target)
-            emitBrightnessChange(value: target)
+            emitBrightnessChange(value: verifiedBrightness(target))
             return
         }
 
@@ -757,7 +754,7 @@ final class SystemBrightnessController {
             self.applyBrightness(value)
             if progress >= 1 {
                 // Final value — force-emit to guarantee the UI reaches the target.
-                self.emitBrightnessChange(value: value, force: true)
+                self.emitBrightnessChange(value: self.verifiedBrightness(value), force: true)
                 timer.invalidate()
                 self.brightnessAnimationTimer = nil
             } else {
@@ -784,6 +781,8 @@ final class SystemBrightnessController {
             targetDisplayID = displayID
         }
 
+        if clamped == 0, let id = builtInZeroTarget(for: targetScreen),
+           setBrightnessViaDisplayServices(0, displayID: id) { return }
         if targetScreen == nil || CGDisplayIsBuiltin(targetDisplayID) != 0 {
             if coreBrightnessClient.setBrightness(clamped) {
                 return
@@ -800,6 +799,26 @@ final class SystemBrightnessController {
         }
     }
 
+
+    private func builtInZeroTarget(for screen: NSScreen?) -> CGDirectDisplayID? {
+        if let screen {
+            guard let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value,
+                  CGDisplayIsBuiltin(id) != 0 else { return nil }
+            return id
+        }
+        return NSScreen.screens.compactMap {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+        }.first { CGDisplayIsBuiltin($0) != 0 }
+    }
+
+    private func verifiedBrightness(_ requested: Float, targetScreen: NSScreen? = nil) -> Float {
+        guard requested == 0, let id = builtInZeroTarget(for: targetScreen) else { return requested }
+        if let reading = DisplayServicesDynamic.shared.getBrightness(displayID: id),
+           reading.status == kIOReturnSuccess, (0...1).contains(reading.value) {
+            return reading.value
+        }
+        return currentBrightness
+    }
 
     private func emitBrightnessChange(value: Float, force: Bool = false) {
         let clamped = max(0, min(1, value))

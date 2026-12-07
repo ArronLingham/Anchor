@@ -690,7 +690,8 @@ final class BrightnessService: ObservableObject {
                        showOSD: Bool = false, smooth: Bool = false) {
         guard value.isFinite else { return }
         let clamped = min(max(value, 0), 1)
-        let shownInNotch = NotchService.shared.showBrightness(clamped)
+        let verifiesBuiltInZero = clamped == 0 && CGDisplayIsBuiltin(id) != 0
+        let shownInNotch = verifiesBuiltInZero ? false : NotchService.shared.showBrightness(clamped)
         if let index = displays.firstIndex(where: { $0.id == id }),
            displays[index].brightness != clamped {
             displays[index].brightness = clamped
@@ -1496,11 +1497,7 @@ final class BrightnessService: ObservableObject {
         stateLock.unlock()
         guard let route, followsPointer || route.method == .system else { return leaveToSystem() }
         if route.method == .system {
-            // Same rule the media keys follow, so both kinds of keyboard
-            // behave alike: the built-in panel keeps the system's own handling
-            // and its animation unless the app's own overlay replaces it, and
-            // every other system-routed display has to be stepped here,
-            // because the system only ever moves its native target.
+            // Match media keys, including the native built-in target at zero.
             guard BrightnessSupport.stepsSystemRoutedDisplay(
                 followsPointer: followsPointer,
                 displayIsBuiltIn: CGDisplayIsBuiltin(displayID) != 0,
@@ -1728,7 +1725,7 @@ final class BrightnessService: ObservableObject {
                 return leaveToSystem()
             }
             displayID = id
-        } else if wantsBrightnessOSD, let systemTarget = systemKeyTarget {
+        } else if let systemTarget = systemKeyTarget, wantsBrightnessOSD || systemTarget.isBuiltIn {
             // With pointer routing off, keep the native target. In clamshell
             // mode this can be a system-managed external display.
             displayID = systemTarget.id
@@ -1756,8 +1753,7 @@ final class BrightnessService: ObservableObject {
                 displayIsBuiltIn: isBuiltIn,
                 overlayReplacesNative: wantsBrightnessOSD && brightnessOSDSupported
             ), BrightnessBridge.setBrightness != nil else {
-                // The built-in panel keeps the system's native brightness
-                // handling and animation unless the overlay replaces it.
+                // Unsupported routes keep the native key behavior.
                 return leaveToSystem()
             }
             swallowedMediaKeys.insert(increases)
@@ -2357,6 +2353,24 @@ final class BrightnessService: ObservableObject {
                 if pendingLevels[id] == nil { systemWritesInFlight.remove(id) }
                 stateLock.unlock()
             }
+            if route.method == .system, value == 0, CGDisplayIsBuiltin(id) != 0 {
+                var reported: Float = -1
+                if let read = BrightnessBridge.getBrightness, read(id, &reported) == 0,
+                   reported.isFinite, (0...1).contains(reported) {
+                    let actual = Double(reported)
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.running, self.rebuildGeneration == writeGeneration,
+                              self.stateLock.withLock({ self.writeSequence == pending.sequence }) else { return }
+                        if let index = self.displays.firstIndex(where: { $0.id == id }) {
+                            self.displays[index].brightness = actual
+                        }
+                        if !NotchService.shared.showBrightness(actual), pending.showOSD {
+                            BrightnessOSD.show(displayID: id, brightness: actual)
+                        }
+                    }
+                }
+                continue
+            }
             if writeSucceeded, let osdLevel {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.running,
@@ -2383,7 +2397,9 @@ final class BrightnessService: ObservableObject {
     private static func writeSystemBrightness(_ value: Double, to id: CGDirectDisplayID,
                                               smooth: Bool) -> Bool {
         var current: Float = -1
-        if smooth, CGDisplayIsAsleep(id) == 0,
+        // Use an absolute write for zero. An eased change can land close
+        // enough for the ramp but leave the built-in backlight illuminated.
+        if smooth, value > 0, CGDisplayIsAsleep(id) == 0,
            let ease = BrightnessBridge.setBrightnessSmooth, let read = BrightnessBridge.getBrightness,
            read(id, &current) == 0,
            let change = BrightnessSupport.easedBrightnessChange(to: value, from: current),

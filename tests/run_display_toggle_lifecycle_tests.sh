@@ -27,6 +27,13 @@ support = (services / "Clipboard/ClipboardHistorySupport.swift").read_text()
 start = support.index("final class ClipboardPresentationGate")
 end = support.index("/// How the history window", start)
 (output / "Gate.swift").write_text("import Foundation\n" + support[start:end])
+blackout = Path("Anchor/Managers/Display/BuiltInDisplayBlackoutController.swift").read_text()
+for module in ("AnchorUtilities", "Defaults", "KeyboardShortcuts"):
+    blackout = blackout.replace(f"import {module}\n", "")
+blackout = blackout.replace("UserDefaults.standard", "BlackoutTestDefaults.store").replace("private init()", "init()")
+(output / "Blackout.swift").write_text(blackout)
 PY
 swiftc -swift-version 5 "$output/DisplayMethods.swift" "$output/Gate.swift" tests/DisplayToggleLifecycleTests.swift -o "$output/check"
 "$output/check"
+swiftc -swift-version 5 "$output/Blackout.swift" tests/BlackoutLifecycleTests.swift -o "$output/blackout"
+"$output/blackout"
