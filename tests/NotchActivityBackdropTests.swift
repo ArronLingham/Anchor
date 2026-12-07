@@ -66,42 +66,55 @@ enum NotchActivityBackdropTests {
 
     private static func checkPhysicalStatusBand() {
         for scale: CGFloat in [1, 2] {
-            for recording in [false, true] {
-                for microphone in [false, true] {
-                    for music in [false, true] {
-                        let wingWidth: CGFloat = music ? 56 : 0
-                        let view = Color.clear.frame(width: 400, height: 75)
-                            .overlay(alignment: .top) {
-                                PhysicalNotchStatusBand(
-                                    cutoutWidth: 160, bandHeight: 38, occupiedWingWidth: wingWidth,
-                                    leadingWidth: recording ? 32 : 0, trailingWidth: microphone ? 32 : 0,
-                                    backdrop: .black
-                                ) {
-                                    Circle().fill(.red).frame(width: 10, height: 10)
-                                } trailing: {
+            for status in [(false, false, false), (true, false, false), (false, true, false),
+                           (false, false, true), (true, true, false), (true, true, true)] {
+                let (recording, microphone, focus) = status
+                for occupiedWingWidth: CGFloat in [0, 56] {
+                    let view = Color.clear.frame(width: 600, height: 75)
+                        .overlay(alignment: .top) {
+                            PhysicalNotchStatusBand(cutoutWidth: 160, bandHeight: 32,
+                                                    occupiedWingWidth: occupiedWingWidth) {
+                                HStack(spacing: 4) {
+                                    if focus {
+                                        Color.purple.frame(width: 120, height: 10)
+                                            .physicalNotchStatusCapsule(height: 32, backdrop: .black)
+                                    }
+                                    if recording {
+                                        Circle().fill(.red).frame(width: 10, height: 10)
+                                            .frame(width: 32)
+                                            .physicalNotchStatusCapsule(height: 32, backdrop: .black)
+                                    }
+                                }
+                            } trailing: {
+                                if microphone {
                                     Circle().fill(.orange).frame(width: 10, height: 10)
+                                        .frame(width: 32)
+                                        .physicalNotchStatusCapsule(height: 32, backdrop: .black)
                                 }
                             }
-                        let renderer = ImageRenderer(content: view)
-                        renderer.scale = scale
-                        guard let image = renderer.cgImage else { preconditionFailure("Could not render status band") }
-                        let bitmap = NSBitmapImageRep(cgImage: image)
-                        func alpha(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
-                            bitmap.colorAt(x: Int(x * scale), y: Int(y * scale))?.alphaComponent ?? -1
                         }
-                        precondition(alpha(100 - wingWidth, 19) == (recording ? 1 : 0))
-                        precondition(alpha(300 + wingWidth, 19) == (microphone ? 1 : 0))
-                        precondition(alpha(200, 19) == 0, "Leave the hardware cutout clear")
-                        if music { precondition(alpha(100, 19) == 0 && alpha(300, 19) == 0) }
-                        precondition((Int(38 * scale)..<bitmap.pixelsHigh).allSatisfy { y in
-                            (0..<bitmap.pixelsWide).allSatisfy { x in
-                                bitmap.colorAt(x: x, y: y)?.alphaComponent == 0
-                            }
-                        }, "Privacy indicators must never paint below the hardware band")
+                    let renderer = ImageRenderer(content: view)
+                    renderer.scale = scale
+                    guard let image = renderer.cgImage else { preconditionFailure("Could not render status band") }
+                    let bitmap = NSBitmapImageRep(cgImage: image)
+                    func alpha(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
+                        bitmap.colorAt(x: Int(x * scale), y: Int(y * scale))?.alphaComponent ?? -1
                     }
+                    if recording { precondition(alpha(200 - occupiedWingWidth, 16) == 1) }
+                    precondition(alpha(400 + occupiedWingWidth, 16) == (microphone ? 1 : 0))
+                    precondition(alpha(115 - occupiedWingWidth, 16) == (focus ? 1 : 0))
+                    precondition(alpha(300, 16) == 0, "Leave the hardware cutout clear")
+                    if occupiedWingWidth > 0 {
+                        precondition(alpha(198, 16) == 0 && alpha(402, 16) == 0, "Reserve music wings")
+                    }
+                    precondition((Int(32 * scale)..<bitmap.pixelsHigh).allSatisfy { y in
+                        (0..<bitmap.pixelsWide).allSatisfy { x in
+                            bitmap.colorAt(x: x, y: y)?.alphaComponent == 0
+                        }
+                    }, "Status indicators must never paint below the hardware band")
                 }
             }
         }
-        print("Physical notch status band: recording, microphone, idle, and music coexistence passed at 1× and 2×")
+        print("Physical notch status band: Focus, privacy indicators, and music coexistence passed at 1× and 2×")
     }
 }

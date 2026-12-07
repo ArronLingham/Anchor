@@ -7,35 +7,35 @@ struct PhysicalNotchStatusBand<Leading: View, Trailing: View>: View {
     let cutoutWidth: CGFloat
     let bandHeight: CGFloat
     let occupiedWingWidth: CGFloat
-    let leadingWidth: CGFloat
-    let trailingWidth: CGFloat
-    let backdrop: Color
+    @Environment(\.layoutDirection) private var layoutDirection
     @ViewBuilder var leading: () -> Leading
     @ViewBuilder var trailing: () -> Trailing
 
     var body: some View {
         Color.clear
             .frame(width: cutoutWidth, height: bandHeight)
-            .overlay {
-                if leadingWidth > 0 {
-                    wing(leading(), width: leadingWidth)
-                        .offset(x: -wingOffset(width: leadingWidth))
-                }
-                if trailingWidth > 0 {
-                    wing(trailing(), width: trailingWidth)
-                        .offset(x: wingOffset(width: trailingWidth))
-                }
+            .overlay(alignment: .leading) {
+                leading()
+                    .environment(\.layoutDirection, layoutDirection)
+                    .fixedSize()
+                    .alignmentGuide(.leading) { $0.width + gap }
             }
+            .overlay(alignment: .trailing) {
+                trailing()
+                    .environment(\.layoutDirection, layoutDirection)
+                    .fixedSize()
+                    .alignmentGuide(.trailing) { _ in -gap }
+            }
+            .environment(\.layoutDirection, .leftToRight)
             .allowsHitTesting(false)
     }
 
-    private func wing<Content: View>(_ content: Content, width: CGFloat) -> some View {
-        content
-            .frame(width: width, height: min(26, bandHeight))
-            .background(backdrop, in: Capsule())
-    }
+    private var gap: CGFloat { 4 + occupiedWingWidth }
+}
 
-    private func wingOffset(width: CGFloat) -> CGFloat {
-        (cutoutWidth + width) / 2 + 4 + occupiedWingWidth
+extension View {
+    func physicalNotchStatusCapsule(height: CGFloat, backdrop: Color) -> some View {
+        frame(height: min(26, height))
+            .background(backdrop, in: Capsule())
     }
 }

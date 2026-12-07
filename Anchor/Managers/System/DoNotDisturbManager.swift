@@ -188,6 +188,14 @@ final class DoNotDisturbManager: ObservableObject {
                         self.currentFocusModeIdentifier = FocusModeType.doNotDisturb.rawValue
                         self.currentFocusModeName = FocusModeType.doNotDisturb.displayName
                     }
+                    if isActive {
+                        self.metadataClearTask?.cancel()
+                        self.metadataClearTask = nil
+                        self.cancelFocusToastDismiss()
+                    } else {
+                        self.scheduleMetadataClear()
+                        self.beginFocusToastDismissIfNeeded()
+                    }
                     debugPrint("[DoNotDisturbManager] Focus active-only update -> source: \(source) | isActive: \(isActive)")
                 }
                 return
@@ -254,7 +262,7 @@ final class DoNotDisturbManager: ObservableObject {
             }
 
             // If Focus remains active and the mode switches (e.g., DND -> Sleep), trigger an ON toast for the new mode.
-            if isActive == nil, previousActive == true, identifierChanged {
+            if isActive != false, previousActive, identifierChanged {
                 self.focusToastTrigger = UUID()
             }
 

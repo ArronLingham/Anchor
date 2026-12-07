@@ -22,7 +22,10 @@ import Defaults
 import SwiftUI
 
 struct DoNotDisturbLiveActivity: View {
+    var physicalBandHeight: CGFloat? = nil
+
     @EnvironmentObject var vm: AnchorViewModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var manager = DoNotDisturbManager.shared
     @Default(.showDoNotDisturbLabel) private var showLabelSetting
     @Default(.focusIndicatorNonPersistent) private var focusToastMode
@@ -40,20 +43,33 @@ struct DoNotDisturbLiveActivity: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            iconWing
-                .frame(width: iconWingWidth, height: wingHeight)
-
-            Rectangle()
-                .fill(.clear)
-                .frame(width: centerSegmentWidth)
-
-            labelWing
-                .frame(width: labelWingWidth, height: wingHeight)
+        ZStack {
+            if let physicalBandHeight {
+                if isExpanded || showInactiveIcon {
+                    HStack(spacing: 0) {
+                        iconWing.frame(width: 24, height: min(26, physicalBandHeight))
+                        if shouldShowLabel {
+                            labelWing.frame(width: labelWingWidth, height: min(26, physicalBandHeight))
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                    .physicalNotchStatusCapsule(height: physicalBandHeight, backdrop: AnchorDesign.canvas)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(accessibilityDescription)
+                    .transition(.opacity)
+                }
+            } else {
+                HStack(spacing: 0) {
+                    iconWing.frame(width: iconWingWidth, height: wingHeight)
+                    Color.clear.frame(width: centerSegmentWidth)
+                    labelWing.frame(width: labelWingWidth, height: wingHeight)
+                }
+                .frame(width: notchEnvelopeWidth, height: vm.effectiveClosedNotchHeight)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(accessibilityDescription)
+            }
         }
-        .frame(width: notchEnvelopeWidth, height: vm.effectiveClosedNotchHeight)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityDescription)
+        .transaction { if reduceMotion { $0.animation = nil } }
         .onAppear(perform: handleInitialState)
         .onChange(of: manager.isDoNotDisturbActive, handleFocusStateChange)
         .onChange(of: manager.focusToastTrigger, handleFocusModeSwitchToast)
@@ -100,6 +116,9 @@ struct DoNotDisturbLiveActivity: View {
             return focusToastMode ? 0 : ((isExpanded || showInactiveIcon) ? minimalWingWidth : 0)
         }
 
+        if physicalBandHeight != nil {
+            return min(150, max(28, labelIntrinsicWidth + 12))
+        }
         if focusToastMode {
             return max(labelIntrinsicWidth + 26, minimalWingWidth)
         }
@@ -159,7 +178,7 @@ struct DoNotDisturbLiveActivity: View {
     }
 
     private var marqueeFrameWidth: CGFloat {
-        max(48, labelWingWidth - 8)
+        max(0, labelWingWidth - 8)
     }
 
     private var focusLabelFont: Font {
@@ -209,7 +228,8 @@ struct DoNotDisturbLiveActivity: View {
 
     private var accessibilityDescription: String {
         if manager.isDoNotDisturbActive {
-            return "Focus active: \(labelText)"
+            let name = manager.currentFocusModeName
+            return "Focus active: \(name.isEmpty ? focusMode.displayName : name)"
         } else {
             return "Focus inactive"
         }
@@ -348,6 +368,7 @@ struct DoNotDisturbLiveActivity: View {
 
             // Run the expansion on the next runloop tick so the reset takes effect first.
             DispatchQueue.main.async {
+                guard manager.isDoNotDisturbActive else { return }
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                     iconScale = 1.0
                     isExpanded = true
@@ -434,6 +455,7 @@ struct DoNotDisturbLiveActivity: View {
             scaleResetTask?.cancel()
             scaleResetTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(450))
+                guard !Task.isCancelled else { return }
                 withAnimation(.interpolatingSpring(stiffness: 180, damping: 18)) {
                     iconScale = 1.0
                 }
@@ -446,6 +468,7 @@ struct DoNotDisturbLiveActivity: View {
         collapseTask?.cancel()
         collapseTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(focusToastMode ? ToastTiming.inactiveDisplay : 320))
+            guard !Task.isCancelled else { return }
             withAnimation(.smooth(duration: 0.32)) {
                 isExpanded = false
                 if focusToastMode {
@@ -458,6 +481,7 @@ struct DoNotDisturbLiveActivity: View {
         guard !focusToastMode else { return }
         cleanupTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(650))
+            guard !Task.isCancelled else { return }
             withAnimation(.smooth(duration: 0.2)) {
                 showInactiveIcon = false
             }
@@ -470,6 +494,7 @@ struct DoNotDisturbLiveActivity: View {
 
         collapseTask = Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(ToastTiming.activeDisplay))
+            guard !Task.isCancelled else { return }
             withAnimation(.smooth(duration: 0.32)) {
                 isExpanded = false
                 showInactiveIcon = false

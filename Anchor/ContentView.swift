@@ -642,37 +642,47 @@ struct ContentView: View {
     }
 
     @ViewBuilder
-    private var physicalNotchPrivacyStatus: some View {
-        let layout = privacyManager.indicatorLayout
-        let indicatorCount = (layout.showsCameraIndicator ? 1 : 0) + (layout.showsMicrophoneIndicator ? 1 : 0)
-        let showsRecording = enableScreenRecordingDetection && showRecordingIndicator && recordingManager.isRecording
-        if !isNonNotchScreen, vm.notchState == .closed, !vm.hideOnClosed,
-           !lockScreenManager.isLocked, indicatorCount > 0 || showsRecording {
+    private var physicalNotchStatus: some View {
+        if !isNonNotchScreen, let bandHeight = notchScreen?.safeAreaInsets.top {
+            let showsStatus = vm.notchState == .closed && !vm.hideOnClosed && !lockScreenManager.isLocked
+            let showsRecording = enableScreenRecordingDetection && showRecordingIndicator && recordingManager.isRecording
+            let privacy = privacyManager.indicatorLayout
             PhysicalNotchStatusBand(
                 cutoutWidth: physicalNotchWidth,
-                bandHeight: notchScreen?.safeAreaInsets.top ?? 0,
-                occupiedWingWidth: showsPhysicalMusicActivity ? physicalMusicWingWidth : 0,
-                leadingWidth: showsRecording ? 32 : 0,
-                trailingWidth: indicatorCount > 0 ? CGFloat(indicatorCount * 24 + 8) : 0,
-                backdrop: AnchorDesign.canvas
+                bandHeight: bandHeight,
+                occupiedWingWidth: showsPhysicalMusicActivity ? physicalMusicWingWidth : 0
             ) {
-                if showsRecording {
-                    Circle()
-                        .fill(.red)
-                        .frame(width: 10, height: 10)
-                        .accessibilityLabel("Screen recording in progress")
+                HStack(spacing: 4) {
+                    if enableDoNotDisturbDetection && showDoNotDisturbIndicator {
+                        DoNotDisturbLiveActivity(physicalBandHeight: bandHeight)
+                    }
+                    if showsRecording {
+                        Circle()
+                            .fill(.red)
+                            .frame(width: 10, height: 10)
+                            .frame(width: 32)
+                            .physicalNotchStatusCapsule(height: bandHeight, backdrop: AnchorDesign.canvas)
+                            .accessibilityLabel("Screen recording in progress")
+                            .transition(.opacity)
+                    }
                 }
             } trailing: {
-                HStack(spacing: 0) {
-                    if layout.showsMicrophoneIndicator {
-                        PrivacyIcon(type: .microphone).accessibilityLabel("Microphone in use")
+                if privacy.showsMicrophoneIndicator || privacy.showsCameraIndicator {
+                    HStack(spacing: 0) {
+                        if privacy.showsMicrophoneIndicator {
+                            PrivacyIcon(type: .microphone).accessibilityLabel("Microphone in use")
+                        }
+                        if privacy.showsCameraIndicator {
+                            PrivacyIcon(type: .camera).accessibilityLabel("Camera in use")
+                        }
                     }
-                    if layout.showsCameraIndicator {
-                        PrivacyIcon(type: .camera).accessibilityLabel("Camera in use")
-                    }
+                    .padding(.horizontal, 4)
+                    .physicalNotchStatusCapsule(height: bandHeight, backdrop: AnchorDesign.canvas)
+                    .transition(.opacity)
                 }
             }
-            .transition(.opacity)
+            .opacity(showsStatus ? 1 : 0)
+            .accessibilityHidden(!showsStatus)
         }
     }
 
@@ -881,7 +891,7 @@ struct ContentView: View {
         let openPadding: CGFloat = vm.notchState == .open ? 12 : 0
         let maxHeight = dynamicNotchSize.height + physicalNotchContentInset + openPadding + shadowHeight
         configuredMainLayout
-        .overlay(alignment: .top) { physicalNotchPrivacyStatus }
+        .overlay(alignment: .top) { physicalNotchStatus }
         .frame(
             maxWidth: (dynamicNotchSize.width + (vm.notchState == .open ? 24 : 0) + (isDynamicIslandMode ? dynamicIslandShadowInset * 2 : 0)).rounded(),
             maxHeight: maxHeight.rounded(),
@@ -1131,7 +1141,7 @@ struct ContentView: View {
                           DownloadLiveActivity()
                               .requestsNotchActivityBackdrop()
                               .transition(.blurReplace.animation(.interactiveSpring(dampingFraction: 1.2)))
-                      } else if (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .doNotDisturb) && vm.notchState == .closed && Defaults[.enableDoNotDisturbDetection] && Defaults[.showDoNotDisturbIndicator] && (doNotDisturbManager.isDoNotDisturbActive || doNotDisturbManager.isFocusToastDismissing) && !vm.hideOnClosed && !lockScreenManager.isLocked {
+                      } else if isNonNotchScreen && (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .doNotDisturb) && vm.notchState == .closed && Defaults[.enableDoNotDisturbDetection] && Defaults[.showDoNotDisturbIndicator] && (doNotDisturbManager.isDoNotDisturbActive || doNotDisturbManager.isFocusToastDismissing) && !vm.hideOnClosed && !lockScreenManager.isLocked {
                           DoNotDisturbLiveActivity()
                               .requestsNotchActivityBackdrop()
                     } else if (!isCurrentScreenExpansionVisible || currentScreenExpansionType == .lockScreen) && vm.notchState == .closed && (lockScreenManager.isLocked || !lockScreenManager.isLockIdle) && Defaults[.enableLockScreenLiveActivity] && !vm.hideOnClosed {
@@ -1527,7 +1537,7 @@ struct ContentView: View {
             return .recording
         }
 
-        if enableDoNotDisturbDetection && showDoNotDisturbIndicator && doNotDisturbManager.isDoNotDisturbActive {
+        if isNonNotchScreen && enableDoNotDisturbDetection && showDoNotDisturbIndicator && doNotDisturbManager.isDoNotDisturbActive {
             let mode = FocusModeType.resolve(identifier: doNotDisturbManager.currentFocusModeIdentifier, name: doNotDisturbManager.currentFocusModeName)
             return .focus(mode)
         }
