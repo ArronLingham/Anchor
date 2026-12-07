@@ -355,7 +355,7 @@ private struct LoginSwitch: View {
     var body: some View {
         Button { isOn.toggle() } label: {
             ZStack(alignment: .leading) {
-                Capsule().fill(isOn ? Color.blue : Color.gray.opacity(0.4))
+                Capsule().fill(isOn ? AnchorPalette.accent : Color.primary.opacity(0.22))
                 Circle().fill(Color.white)
                     .frame(width: 18, height: 18)
                     .shadow(color: .black.opacity(0.2), radius: 1, y: 1)

@@ -1316,6 +1316,7 @@ private extension View {
 
 private struct SettingsSearchRowStyle: ViewModifier {
     let isSelected: Bool
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
@@ -1329,7 +1330,9 @@ private struct SettingsSearchRowStyle: ViewModifier {
                     .fill(isSelected ? AnchorPalette.selection(for: colorScheme) : .clear)
                     .overlay {
                         AnchorCorners.rectangle(cornerRadius: 6)
-                            .anchorStrokeBorder(AnchorPalette.accentInk.opacity(isSelected ? 0.72 : 0))
+                            .anchorStrokeBorder(isSelected
+                                ? AnchorPalette.selectionBorder(for: colorScheme, increasedContrast: contrast == .increased)
+                                : .clear)
                     }
             }
     }

@@ -578,7 +578,7 @@ struct NotchView: View {
                 HStack(spacing: 5) {
                     if case .available(let version) = updates.state {
                         Circle()
-                            .fill(UpdateServiceSupport.SemanticVersion(raw: version)?.isPrerelease == true ? Color.orange : Color.blue)
+                            .fill(UpdateServiceSupport.SemanticVersion(raw: version)?.isPrerelease == true ? Color.orange : AnchorPalette.accentOnDark)
                             .frame(width: 6, height: 6)
                     }
                     // A kept-open island says so at rest, not only under the pointer.

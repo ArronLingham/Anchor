@@ -42,7 +42,7 @@ struct CommandBarView: View {
     @ObservedObject private var l10n = L10n.shared
     @ObservedObject private var uninstaller = AppUninstaller.shared
     @ObservedObject private var homebrew = HomebrewManager.shared
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @FocusState private var searchFocused: Bool
     @State private var showHomebrewDetails = false
 
@@ -119,9 +119,12 @@ struct CommandBarView: View {
     private var text: CommandBarFeatureStrings { FeatureStrings.commandBar(l10n.language) }
 
     private var shownAs: CommandBarPresentation { presentation ?? service.presentation }
-    private var chromeScheme: ColorScheme { shownAs == .window ? colorScheme : .dark }
+    private let chromeScheme: ColorScheme = .dark
     private var accentInk: Color { AnchorPalette.accentInk(for: chromeScheme) }
     private var selectionFill: Color { AnchorPalette.selection(for: chromeScheme) }
+    private var selectionBorder: Color {
+        AnchorPalette.selectionBorder(for: chromeScheme, increasedContrast: contrast == .increased)
+    }
 
     /// Out of the island the bar is the island's: black, or the open island's
     /// own surface, and dark like it.
@@ -192,8 +195,8 @@ struct CommandBarView: View {
             }
         }
         .frame(width: Self.width)
-        .environment(\.colorScheme, chromeScheme)
         .background(backdrop)
+        .environment(\.colorScheme, chromeScheme)
         .clipShape(AnchorCorners.rectangle(cornerRadius: 22))
         .anchorCornerContainer(radius: 22)
         .onAppear {
@@ -530,17 +533,11 @@ struct CommandBarView: View {
                 Text(label)
                     .font(.system(size: 10, weight: isActive ? .semibold : .regular))
             }
-            // Tinted, never filled: white on a pale accent (yellow, orange in
-            // light appearance) leaves the label invisible, and every other
-            // selected surface in the panel is already accent at low opacity.
-            .foregroundStyle(isActive ? accentInk : Color.secondary)
+            .foregroundStyle(isActive ? AnchorPalette.text(for: chromeScheme) : Color.secondary)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .background(Capsule().fill(isActive
-                                       ? accentInk.opacity(0.18)
-                                       : Color.primary.opacity(0.06)))
-            .overlay(Capsule().strokeBorder(accentInk.opacity(isActive ? 0.45 : 0),
-                                            lineWidth: 1))
+            .background(Capsule().fill(isActive ? selectionFill : Color.primary.opacity(0.06)))
+            .overlay(Capsule().strokeBorder(isActive ? selectionBorder : .clear, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
@@ -559,7 +556,7 @@ struct CommandBarView: View {
 
     private func row(_ entry: CommandBarEntry, index: Int) -> some View {
         let isSelected = index == service.selectedIndex
-        let rowInk = isSelected ? AnchorPalette.selectedAccentInk(for: chromeScheme) : accentInk
+        let rowInk = isSelected ? AnchorPalette.text(for: chromeScheme) : accentInk
         return Button {
             // By identity, not by position: a background load can rebuild the
             // list between the click and this call.
@@ -616,7 +613,7 @@ struct CommandBarView: View {
                     .fill(isSelected ? selectionFill : .clear)
                     .overlay {
                         AnchorCorners.rectangle(cornerRadius: 10)
-                            .anchorStrokeBorder(accentInk.opacity(isSelected ? 0.70 : 0))
+                            .anchorStrokeBorder(isSelected ? selectionBorder : .clear)
                     }
             )
         }
@@ -698,12 +695,12 @@ struct CommandBarView: View {
         case .needsSetup(let featureTitle, _):
             Text(String(format: text.needsSetupFormat, featureTitle))
                 .font(.system(size: 10.5))
-                .foregroundStyle(isSelected && chromeScheme == .dark ? AnchorPalette.onAccent : .orange)
+                .foregroundStyle(Color.orange)
                 .lineLimit(1)
         case .needsPermission:
             Text(text.needsPermissionHint)
                 .font(.system(size: 10.5))
-                .foregroundStyle(isSelected && chromeScheme == .dark ? AnchorPalette.onAccent : .orange)
+                .foregroundStyle(Color.orange)
                 .lineLimit(1)
         case nil:
             // A row under a heading that already names its area carries no

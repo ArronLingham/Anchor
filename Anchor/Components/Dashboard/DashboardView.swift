@@ -108,7 +108,7 @@ struct DashboardView: View {
                         .padding(.vertical, 15)
                         .foregroundStyle(selected ? AnchorDesign.text : AnchorDesign.muted)
                         .background {
-                            shape.fill(selected ? AnchorDesign.raised : hovered ? AnchorDesign.surface : Color.clear)
+                            shape.fill(selected ? AnchorPalette.selection(for: .dark) : hovered ? AnchorDesign.surface : Color.clear)
                                 .overlay {
                                     if selected && hovered {
                                         shape.fill(AnchorDesign.text.opacity(0.05))

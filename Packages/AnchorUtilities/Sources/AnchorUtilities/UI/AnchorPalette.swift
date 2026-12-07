@@ -87,11 +87,12 @@ public enum AnchorPalette {
             : charcoalRGB.mixed(with: whiteRGB, fraction: 0.27).color
     }
 
-    public static func selectedAccentInk(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? onAccent : accent
+    /// A neutral fill for routine selection in lists, tabs, and navigation.
+    public static func selection(for scheme: ColorScheme) -> Color {
+        scheme == .dark ? raised(for: scheme) : whiteRGB.mixed(with: charcoalRGB, fraction: 0.10).color
     }
 
-    public static func selection(for scheme: ColorScheme) -> Color {
-        scheme == .dark ? accent : accentRGB.mixed(with: whiteRGB, fraction: 0.88).color
+    public static func selectionBorder(for scheme: ColorScheme, increasedContrast: Bool) -> Color {
+        text(for: scheme).opacity(increasedContrast ? 0.60 : 0.28)
     }
 }

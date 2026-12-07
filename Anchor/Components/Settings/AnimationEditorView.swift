@@ -169,7 +169,7 @@ struct AnimationEditorView: View {
                 .shadow(color: .black.opacity(0.15), radius: 16, x: 0, y: 8)
             
             Rectangle()
-                .strokeBorder(Color.blue.opacity(0.55), style: StrokeStyle(lineWidth: 2, dash: [6, 3]))
+                .strokeBorder(AnchorDesign.text.opacity(0.55), style: StrokeStyle(lineWidth: 2, dash: [6, 3]))
                 .frame(width: 30 * previewScale, height: 20 * previewScale)
             
             Group {

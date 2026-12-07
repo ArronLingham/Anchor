@@ -287,7 +287,7 @@ struct WheelPicker: View {
             }
             .padding(.vertical, 4)
             .padding(.horizontal, 4)
-            .background(isSelected ? Color.effectiveAccentBackground : Color.clear)
+            .background(isSelected ? AnchorPalette.selection(for: .dark) : Color.clear)
             .anchorRoundedClip(radius: 8)
         }
         .buttonStyle(PlainButtonStyle())
@@ -306,7 +306,7 @@ struct WheelPicker: View {
     private func dateCircle(date: Date, isToday: Bool, isSelected: Bool) -> some View {
         ZStack {
             Circle()
-                .fill(isToday ? Color.effectiveAccent : .clear)
+                .fill(isToday ? AnchorPalette.white.opacity(0.22) : .clear)
                 .frame(width: 20, height: 20)
             Text(date.date)
                 .font(.body)
@@ -719,13 +719,13 @@ struct StandaloneCalendarView: View {
             ZStack {
                 if isSelected {
                     Circle()
-                        .fill(Color.effectiveAccent)
+                        .fill(AnchorPalette.selection(for: .dark))
                         .frame(width: 28, height: 28)
                 }
 
                 Text(day.formatted(.dateTime.day()))
-                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(dayTextColor(isCurrentMonth: isCurrentMonth, isSelected: isSelected, isToday: isToday))
+                    .font(.system(size: 12, weight: isSelected || isToday ? .semibold : .medium))
+                    .foregroundStyle(dayTextColor(isCurrentMonth: isCurrentMonth, isSelected: isSelected))
             }
             .frame(maxWidth: .infinity, minHeight: 30)
             .contentShape(Rectangle())
@@ -733,10 +733,9 @@ struct StandaloneCalendarView: View {
         .buttonStyle(.plain)
     }
 
-    private func dayTextColor(isCurrentMonth: Bool, isSelected: Bool, isToday: Bool) -> Color {
+    private func dayTextColor(isCurrentMonth: Bool, isSelected: Bool) -> Color {
         if isSelected { return .white }
         if !isCurrentMonth { return Color(white: 0.35) }
-        if isToday { return Color.effectiveAccent }
         return .white
     }
 

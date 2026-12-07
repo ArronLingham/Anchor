@@ -17,11 +17,13 @@ final class AnchorPaletteTests: XCTestCase {
             let ink = AnchorPalette.text(for: scheme)
             let surface = AnchorPalette.surface(for: scheme)
             let selected = AnchorPalette.selection(for: scheme)
+            let rgb = try XCTUnwrap(NSColor(selected).usingColorSpace(.sRGB))
+            XCTAssertEqual(rgb.redComponent, rgb.greenComponent, accuracy: 0.001)
+            XCTAssertEqual(rgb.greenComponent, rgb.blueComponent, accuracy: 0.001)
             let focus = AnchorPalette.accentInk(for: scheme)
             XCTAssertGreaterThanOrEqual(try contrast(ink, selected), 4.5)
             XCTAssertGreaterThanOrEqual(try contrast(AnchorPalette.muted(for: scheme), surface), 4.5)
             XCTAssertGreaterThanOrEqual(try contrast(focus, surface), 4.5)
-            XCTAssertGreaterThanOrEqual(try contrast(AnchorPalette.selectedAccentInk(for: scheme), selected), 4.5)
         }
     }
 
