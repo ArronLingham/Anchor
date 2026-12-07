@@ -13,7 +13,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     case general, appearance, features, shortcuts
     case launcher, docks, workspaceModes
     case liveActivities, lockScreen
-    case media, hudAndOSD, devices, vinyl
+    case media, hudAndOSD, devices
     case timer, calendar, todo, notes, clipboard, dictation
     case menuBar, battery, downloads, cleanup
     case connections, gemini, terminal, gitCommit, claudeUsage, about
@@ -34,7 +34,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
             return .essentials
         case .launcher, .docks, .workspaceModes:
             return .windowsDock
-        case .media, .hudAndOSD, .vinyl:
+        case .media, .hudAndOSD:
             return .sound
         case .devices, .battery:
             return .energyDisplay
@@ -65,7 +65,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .appearance: return String(localized: "Appearance")
         case .lockScreen: return String(localized: "Lock Screen")
         case .media: return String(localized: "Media")
-        case .vinyl: return String(localized: "Vinyl")
         case .devices: return String(localized: "Bluetooth Devices")
         case .timer: return String(localized: "Timer")
         case .calendar: return String(localized: "Calendar")
@@ -99,7 +98,6 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .appearance: return "paintpalette"
         case .lockScreen: return "lock.laptopcomputer"
         case .media: return "play.laptopcomputer"
-        case .vinyl: return "opticaldisc"
         case .devices: return "headphones"
         case .timer: return "timer"
         case .calendar: return "calendar"
@@ -320,7 +318,6 @@ struct AnchorSettingsPane: View {
         case .timer: return "Timer controls, focus sessions, presets, and sounds."
         case .media: return "Playback, per-app audio, input, and external displays."
         case .devices: return "Connection notifications and headphone battery indicators."
-        case .vinyl: return "A desktop record widget for the music you play."
         case .calendar: return "Choose calendars, events, and meeting behavior."
         case .notes: return "Quick notes and optional Apple Notes synchronization."
         case .todo: return "Task sorting, appearance, and Reminders synchronization."
@@ -363,7 +360,6 @@ struct AnchorSettingsPane: View {
             SettingsSearchEntry(tab: .workspaceModes, title: "Automatically switch modes", keywords: ["travel", "desktop", "monitor", "charging", "power", "automation"], highlightID: SettingsTab.workspaceModes.highlightID(for: "Automatically switch modes")),
             SettingsSearchEntry(tab: .workspaceModes, title: "Choose a mode", keywords: ["workspace", "apps", "layout", "capture", "sizing", "profile"], highlightID: SettingsTab.workspaceModes.highlightID(for: "Choose a mode")),
             // General
-            SettingsSearchEntry(tab: .vinyl, title: "Show the vinyl widget", keywords: ["vinyl", "record", "turntable", "desktop widget", "album art"], highlightID: SettingsTab.vinyl.highlightID(for: "Show the vinyl widget")),
             SettingsSearchEntry(tab: .menuBar, title: "Shrink the menu bar", keywords: ["menu bar", "menubar", "ice", "bartender", "hide icons", "status items"], highlightID: SettingsTab.menuBar.highlightID(for: "Shrink the menu bar")),
             SettingsSearchEntry(tab: .launcher, title: "Enable app switcher", keywords: ["cmd tab", "command tab", "alt tab", "switcher", "ring", "radial"], highlightID: SettingsTab.launcher.highlightID(for: "Enable app switcher")),
             SettingsSearchEntry(tab: .launcher, title: "Use ⌘Tab for Anchor’s app switcher", keywords: ["cmd tab", "command tab", "replace", "system shortcut"], highlightID: SettingsTab.launcher.highlightID(for: "Use ⌘Tab for Anchor’s app switcher")),
@@ -721,11 +717,6 @@ struct AnchorSettingsPane: View {
             SettingsSearchEntry(tab: .todo, title: "Clear Completed", keywords: ["clear", "completed", "todo"], highlightID: SettingsTab.todo.highlightID(for: "Clear Completed")),
             SettingsSearchEntry(tab: .todo, title: "Show completed items", keywords: ["completed", "items", "todo"], highlightID: SettingsTab.todo.highlightID(for: "Show completed items")),
             SettingsSearchEntry(tab: .todo, title: "Storage & Backup", keywords: ["backup", "restore", "export", "persistence", "todo", "file"], highlightID: SettingsTab.todo.highlightID(for: "Storage & Backup")),
-            SettingsSearchEntry(tab: .vinyl, title: "Backing", keywords: ["backing", "vinyl"], highlightID: SettingsTab.vinyl.highlightID(for: "Backing")),
-            SettingsSearchEntry(tab: .vinyl, title: "Layer", keywords: ["layer", "vinyl"], highlightID: SettingsTab.vinyl.highlightID(for: "Layer")),
-            SettingsSearchEntry(tab: .vinyl, title: "Show progress", keywords: ["progress", "vinyl"], highlightID: SettingsTab.vinyl.highlightID(for: "Show progress")),
-            SettingsSearchEntry(tab: .vinyl, title: "Show the tonearm", keywords: ["tonearm", "vinyl"], highlightID: SettingsTab.vinyl.highlightID(for: "Show the tonearm")),
-            SettingsSearchEntry(tab: .vinyl, title: "Tint with the album colour", keywords: ["tint", "album", "colour", "vinyl"], highlightID: SettingsTab.vinyl.highlightID(for: "Tint with the album colour")),
             SettingsSearchEntry(tab: .launcher, title: "Clock", keywords: ["clock", "launcher"], highlightID: SettingsTab.launcher.highlightID(for: "Clock")),
             SettingsSearchEntry(tab: .launcher, title: "Now playing", keywords: ["now", "playing", "launcher"], highlightID: SettingsTab.launcher.highlightID(for: "Now playing")),
             SettingsSearchEntry(tab: .launcher, title: "Order", keywords: ["order", "launcher"], highlightID: SettingsTab.launcher.highlightID(for: "Order")),
@@ -797,10 +788,6 @@ struct AnchorSettingsPane: View {
         case .media:
             SettingsForm(tab: .media) {
                 Media()
-            }
-        case .vinyl:
-            SettingsForm(tab: .vinyl) {
-                VinylSettings()
             }
         case .devices:
             SettingsForm(tab: .devices) {

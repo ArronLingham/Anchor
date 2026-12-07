@@ -373,29 +373,17 @@ private struct DashboardMediaCard: View {
 
     private var playerMenu: some View {
         Menu("Player") {
-                Button("Open player", systemImage: "rectangle.on.rectangle") { setPlayerVisible(true) }
-                    .disabled(playerVisible)
-                Button("Hide player", systemImage: "rectangle.slash") { hidePlayer() }
-                    .disabled(!playerVisible && !DesktopFullScreenController.shared.isOpen)
-                Divider()
-                Button("Open full-screen player", systemImage: "arrow.up.left.and.arrow.down.right", action: openFullScreen)
-            }
-            .font(.caption)
+            Button("Open player", systemImage: "rectangle.on.rectangle") { PlayerWindowManager.shared.open() }
+            Button("Hide player", systemImage: "rectangle.slash") { PlayerWindowManager.shared.hide() }
+                .disabled(!playerVisible)
+            Divider()
+            Button("Open full-screen player", systemImage: "arrow.up.left.and.arrow.down.right", action: openFullScreen)
+        }
+        .font(.caption)
     }
 
     private func openFullScreen() {
-        setPlayerVisible(true)
-        DesktopFullScreenController.shared.open()
-    }
-
-    private func setPlayerVisible(_ visible: Bool) {
-        Defaults[.enablePlayerWidget] = visible
-        PlayerWindowManager.shared.sync()
-    }
-
-    private func hidePlayer() {
-        DesktopFullScreenController.shared.close()
-        setPlayerVisible(false)
+        PlayerWindowManager.shared.open(fullScreen: true)
     }
 }
 

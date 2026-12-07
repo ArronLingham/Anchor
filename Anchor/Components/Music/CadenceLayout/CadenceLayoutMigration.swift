@@ -56,7 +56,6 @@ enum CadenceLayoutMigration {
             Defaults[.lockFullBackground] = background
         }
         importBoolean("playerTintsWithAlbum", from: source, to: .playerTintsWithAlbum)
-        importBoolean("hoverGrowsWidget", from: source, to: .hoverGrowsWidget)
         importBoolean("playerFollowsSpaces", from: source, to: .playerFollowsSpaces)
         importBoolean("playerUsesGlass", from: source, to: .playerUsesGlass)
         importBoolean("volumeControlsApp", from: source, to: .volumeControlsApp)

@@ -17,432 +17,711 @@
  */
 
 import AppKit
-import AnchorUtilities
+import CoreGraphics
 import Combine
 import Defaults
 import SwiftUI
 
-/// Owns the desktop player's window.
-///
-/// Derived from Anchor's `VinylWidgetWindowManager` — the panel setup, the frame
-/// autosave, the on-screen clamp and the display-sleep teardown all come from
-/// there and were all worth keeping. What is new is everything to do with the
-/// pointer: mouse resize, hover growth, and double-click to send to the back.
+/// Owns the single desktop player window, including its immersive presentation.
 @MainActor
-final class PlayerWindowManager: ObservableObject {
+final class PlayerWindowManager: NSObject, ObservableObject, NSWindowDelegate {
     static let shared = PlayerWindowManager()
+    private static let frameName = "AnchorUnifiedMusicPlayer"
 
-    /// Width is the one thing the user sets directly. Height follows from what
-    /// the layout needs, so there is never an empty strip at the bottom.
-    @Published private(set) var width: CGFloat = Defaults[.playerWidth]
-    @Published private(set) var isHovering = false
-
-    private var panel: PlayerPanel?
+    @Published private(set) var isImmersive = false
+    @Published private(set) var isSuspended = false
+    private var window: KeyableWindow?
+    private var windowedFrame: NSRect?
     private var screenObserver: NSObjectProtocol?
+    private var preferredDisplay: String?
+    private var currentDisplay: String?
     private var cancellables = Set<AnyCancellable>()
-    private var hoverModel = PlayerHoverModel()
 
-    private init() {}
+    private override init() {}
 
     func start() {
         guard cancellables.isEmpty else { return }
+        DesktopPlayerMigration.importIfNeeded()
         Defaults.publisher(.enablePlayerWidget, options: [])
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] change in
-                guard let self else { return }
-                if !change.newValue { self.tearDown() }
-                self.sync()
-            }
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.sync() }
             .store(in: &cancellables)
         Defaults.publisher(.playerWindowLevel, options: [])
-            .sink { [weak self] _ in Task { @MainActor in self?.applyLevel() } }
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.applyWindowPolicy() }
             .store(in: &cancellables)
         Defaults.publisher(.playerFollowsSpaces, options: [])
-            .sink { [weak self] _ in
-                Task { @MainActor in self?.panel?.applySpaceBehaviour() }
-            }
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.applyWindowPolicy() }
             .store(in: &cancellables)
-        // The budget is written by Reset in the editor, which is a different
-        // window — without this the card keeps the old height until something
-        // else happens to relayout it.
-        //
-        // Skipped while resizing, and that guard is load-bearing rather than
-        // defensive: `applyUserSize` writes this key on EVERY step of a resize
-        // drag, so without it each step did two relayouts instead of one, the
-        // second of them animated — an animation started sixty times a second
-        // that also fights the pointer it is chasing.
-        Defaults.publisher(.playerHeightBudget, options: [])
-            .sink { [weak self] _ in
-                Task { @MainActor in
-                    guard let self, !(self.panel?.isResizing ?? false) else { return }
-                    self.relayout(animated: true)
-                }
-            }
-            .store(in: &cancellables)
-        Defaults.publisher(.playerLayouts, options: [])
-            .sink { [weak self] _ in
-                Task { @MainActor in
-                    self?.cachedLayout = nil
-                    self?.relayout(animated: true)
-                }
-            }
-            .store(in: &cancellables)
-
-        // The widget is torn down entirely while the display sleeps rather than
-        // left running behind a black screen. Same reason the record's
-        // CABasicAnimation is removed on pause rather than set to zero speed.
         SystemActivityGate.shared.$shouldSuspendBackgroundWork
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] suspended in
-                MainActor.assumeIsolated { suspended == true ? self?.tearDown() : self?.sync() }
-            }
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.sync() }
             .store(in: &cancellables)
-
         sync()
     }
 
-    // MARK: Lifecycle
-
     func sync() {
-        guard Defaults[.enablePlayerWidget], !SystemActivityGate.shared.shouldSuspendBackgroundWork
-        else {
-            tearDown()
+        guard Defaults[.enablePlayerWidget] else { close(); return }
+        let suspended = SystemActivityGate.shared.shouldSuspendBackgroundWork
+        if isSuspended != suspended { isSuspended = suspended }
+        if suspended {
+            window?.orderOut(nil)
             return
         }
-        if panel == nil { build() }
-        relayout(animated: false)
-        applyLevel()
-        panel?.orderFrontRegardless()
+        if window == nil { build() }
+        if let window, !window.isVisible, !window.isMiniaturized { window.orderFront(nil) }
     }
 
-    private var airPlayScope: AirPlayPresentation?
+    func open(fullScreen: Bool = false) {
+        Defaults[.enablePlayerWidget] = true
+        sync()
+        guard let window, !SystemActivityGate.shared.shouldSuspendBackgroundWork else { return }
+        if fullScreen { select(.fullScreen) }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        restoreForegroundLevel()
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
 
     private func build() {
-        let scope = AirPlayPresentation()
-        airPlayScope = scope
-        let host = NSHostingView(rootView: PlayerRootView(manager: self)
-            .environment(\.airPlayContainingPresentation, scope))
-        host.translatesAutoresizingMaskIntoConstraints = true
-        let size = NSSize(width: width, height: targetHeight(hovering: false))
-        let created = PlayerPanel(contentView: host, size: size)
-
-        created.onResize = { [weak self] proposed in
-            MainActor.assumeIsolated { self?.applyUserSize(proposed) }
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        let transport = FullScreenTransport()
+        let host = NSHostingView(rootView: DesktopMusicPlayerView(manager: self, transport: transport))
+        host.sizingOptions = []
+        let created = KeyableWindow(contentRect: NSRect(origin: screen.visibleFrame.origin,
+                                                        size: DesktopPlayerPreset.defaultWindowSize),
+                                    styleMask: windowedStyle, backing: .buffered, defer: false)
+        created.contentView = host
+        created.delegate = self
+        created.minSize = DesktopPlayerPreset.minimumSize
+        created.title = String(localized: "Anchor Music Player")
+        created.isReleasedWhenClosed = false
+        created.acceptsMouseMovedEvents = true
+        created.onMouseMove = { [weak self] event in
+            if self?.isImmersive == true { transport.move(event) }
         }
-        created.onHoverChange = { [weak self] hovering in
-            MainActor.assumeIsolated { self?.setHovering(hovering) }
+        created.onClose = { [weak self] in self?.hide() }
+        created.onEscape = { [weak self] in
+            guard let self, self.isImmersive else { return false }
+            self.restoreWindowed()
+            return true
         }
-        // One gesture, both directions. Sending to the back used to be a
-        // one-way trip: the card was behind everything and double-clicking it
-        // again did nothing, which reads as the widget having disappeared.
-        created.onToggleFront = {
-            MainActor.assumeIsolated {
-                Defaults[.playerWindowLevel] =
-                    Defaults[.playerWindowLevel] == .desktop ? .normal : .desktop
+        created.onFullScreen = { [weak self] in self?.toggleFullScreen() }
+        created.onContextMenu = { [weak self] event in self?.showMenu(for: event) }
+        window = created
+        configureWindow()
+        if !created.setFrameUsingName(Self.frameName) {
+            created.center()
+            if UserDefaults.standard.object(forKey: "anchorCadencePlayerWidth") != nil {
+                let width = Defaults[.playerWidth]
+                let height = Defaults[.playerHeightBudget]
+                let seed = DesktopPlayerPreset.defaultWindowSize
+                let frame = NSRect(origin: created.frame.origin,
+                                   size: CGSize(width: width, height: height > 0 ? height : seed.height))
+                created.setFrame(DesktopPlayerPreset.fit(frame, inside: screen.visibleFrame), display: false)
             }
         }
-        created.onDragEnded = { [weak self] in
-            MainActor.assumeIsolated { self?.persistFrame() }
+        if let display = Display(created.screen ?? screen) {
+            move(to: display, centerWindow: false)
         }
-        created.isDeadSpace = { [weak self] point in
-            MainActor.assumeIsolated { self?.isDeadSpace(at: point) ?? true }
-        }
-
-        // Named so it reads as "Cadence Player" in the Window menu rather than
-        // as an untitled window, once a Dock icon makes that menu visible.
-        created.title = "Anchor Player"
-        created.setFrameAutosaveName("AnchorCadencePlayer")
-        if created.frame.origin == .zero { created.setFrameOrigin(defaultOrigin(for: size)) }
-        panel = created
+        AnchorApplicationPresentation.shared.register(created)
+        NSApp.addWindowsItem(created, title: created.title, filename: false)
         screenObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification, object: nil,
-            queue: .main
-        ) { [weak self, weak created] _ in
-            MainActor.assumeIsolated {
-                guard let self, let created, self.panel === created else { return }
-                self.clampOnScreen()
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.resizeForDisplayChanges() }
+        }
+    }
+
+    func hide() {
+        Defaults[.enablePlayerWidget] = false
+        close()
+    }
+
+    func persistFrame() {
+        if let window, !isImmersive { window.saveFrame(usingName: Self.frameName) }
+    }
+
+    private func close() {
+        guard let window else { return }
+        persistFrame()
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+        screenObserver = nil
+        NSApp.removeWindowsItem(window)
+        window.orderOut(nil)
+        AnchorApplicationPresentation.shared.unregister(window)
+        self.window = nil
+        windowedFrame = nil
+        currentDisplay = nil
+        isImmersive = false
+    }
+
+    private let windowedStyle: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+
+    private func configureWindow() {
+        guard let window else { return }
+        window.styleMask = isImmersive ? [.borderless, .fullSizeContentView] : windowedStyle
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = !isImmersive
+        window.isMovableByWindowBackground = false
+        applyWindowPolicy()
+    }
+
+    private func applyWindowPolicy() {
+        window?.level = isImmersive ? .normal : Defaults[.playerWindowLevel].windowLevel
+        window?.collectionBehavior = !isImmersive && Defaults[.playerFollowsSpaces] ? [.canJoinAllSpaces] : []
+    }
+
+    func toggleFullScreen() {
+        isImmersive ? restoreWindowed() : select(.fullScreen)
+    }
+
+    private func restoreWindowed() {
+        guard let window, let screen = window.screen ?? NSScreen.main else { return }
+        let frame = windowedFrame ?? NSRect(origin: window.frame.origin, size: DesktopPlayerPreset.defaultWindowSize)
+        isImmersive = false
+        configureWindow()
+        if window.isKeyWindow { restoreForegroundLevel() }
+        let destination = NSScreen.screens.first { $0.visibleFrame.intersects(frame) } ?? screen
+        window.setFrame(DesktopPlayerPreset.fit(frame, inside: destination.visibleFrame), display: true)
+        persistFrame()
+    }
+
+    private func select(_ preset: DesktopPlayerPreset) {
+        guard let window, let screen = window.screen ?? NSScreen.main else { return }
+        if let size = preset.windowSize {
+            if isImmersive { restoreWindowed() }
+            let currentScreen = window.screen ?? screen
+            let origin = CGPoint(x: window.frame.midX - size.width / 2, y: window.frame.maxY - size.height)
+            window.setFrame(DesktopPlayerPreset.fit(NSRect(origin: origin, size: size), inside: currentScreen.visibleFrame),
+                            display: true, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+            persistFrame()
+        } else if !isImmersive {
+            persistFrame()
+            windowedFrame = window.frame
+            isImmersive = true
+            configureWindow()
+            currentDisplay = Display(screen)?.id
+            preferredDisplay = currentDisplay
+            window.setFrame(screen.frame, display: true)
+        }
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        restoreForegroundLevel()
+    }
+
+    private func restoreForegroundLevel() {
+        window?.level = !isImmersive && Defaults[.playerWindowLevel] == .floating ? .floating : .normal
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        hide()
+        return false
+    }
+
+    func sendBehind() {
+        guard let window else { return }
+        window.level = !isImmersive && Defaults[.playerWindowLevel] == .desktop
+            ? PlayerWindowLevel.desktop.windowLevel : .normal
+        window.orderBack(nil)
+        if window.isKeyWindow { NSApp.deactivate() }
+    }
+
+    private struct Display {
+        let id: String
+        let screen: NSScreen
+        let builtIn: Bool
+
+        init?(_ screen: NSScreen) {
+            guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else {
+                return nil
             }
+            let displayID = number.uint32Value
+            let uuid = CGDisplayCreateUUIDFromDisplayID(displayID)?.takeRetainedValue()
+            id = uuid.map { CFUUIDCreateString(nil, $0) as String } ?? String(displayID)
+            self.screen = screen
+            builtIn = CGDisplayIsBuiltin(displayID) != 0
         }
-        clampOnScreen()
     }
 
-    private func tearDown() {
-        guard let panel else { return }
-        airPlayScope?.retire()
-        airPlayScope = nil
-        panel.saveFrame(usingName: "AnchorCadencePlayer")
-        if let screenObserver {
-            NotificationCenter.default.removeObserver(screenObserver)
-            self.screenObserver = nil
-        }
-        self.panel = nil
-        isHovering = false
-        panel.retireInteraction()
-        panel.orderOut(nil)
-        panel.contentView = nil
+    private func availableDisplays() -> [Display] {
+        NSScreen.screens.compactMap(Display.init)
     }
 
-    func persistFrame() { panel?.saveFrame(usingName: "AnchorCadencePlayer") }
-
-    // MARK: Size
-
-    /// Cached, because `Defaults[.playerLayouts]` decodes JSON for **all four**
-    /// surfaces on every read, and a resize drag reads it several times per
-    /// mouse event — twice in `relayout`, once in `isDeadSpace`, once more in
-    /// the view body. Invalidated by the same publisher that triggers a
-    /// relayout, so it cannot go stale.
-    private var cachedLayout: SurfaceLayout?
-
-    private var layout: SurfaceLayout {
-        if let cachedLayout { return cachedLayout }
-        let resolved = Defaults[.playerLayouts].desktop
-        cachedLayout = resolved
-        return resolved
+    private func resizeForDisplayChanges() {
+        let displays = availableDisplays()
+        let destination = isImmersive
+            ? displays.first(where: { $0.id == preferredDisplay }) ?? displays.first(where: { $0.id == currentDisplay })
+            : window?.screen.flatMap(Display.init)
+        guard let display = destination ?? displays.first(where: \.builtIn) ?? displays.first else { return }
+        move(to: display, centerWindow: false)
     }
 
-    /// The height the window should be.
-    ///
-    /// When the user has dragged a vertical edge, that is a *budget*.
-    ///
-    /// Below the intrinsic height the solver drops elements to fit it. ABOVE it
-    /// the window simply gets taller and the content centres in the extra room:
-    /// the budget used to be clamped with `min(intrinsic, budget)`, so dragging
-    /// to make the card taller was silently ignored and twenty drag steps gave
-    /// twenty identical heights. Growing leaves an empty band by definition,
-    /// which is what the user asked for and is not the `VinylWidgetSize.height`
-    /// mistake — that was an empty strip nobody chose.
-    private func targetHeight(hovering: Bool) -> CGFloat {
-        let intrinsic = GridSolver.intrinsicHeight(
-            layout: layout, width: width, hovering: hovering)
-        let budget = Defaults[.playerHeightBudget]
-        guard budget > 0 else { return intrinsic }
-        return budget
-    }
-
-    private func applyUserSize(_ proposed: CGSize) {
-        width = proposed.width
-        Defaults[.playerWidth] = proposed.width
-        // -1 means "this drag was horizontal only" — leave the budget alone
-        // rather than pinning it to whatever the height happened to be, which
-        // would silently freeze the layout after any sideways resize.
-        if proposed.height >= 0 { Defaults[.playerHeightBudget] = proposed.height }
-        relayout(animated: false)
-    }
-
-    /// Resize during a drag is not animated — an animation lagging behind the
-    /// pointer feels like the window resisting.
-    private func relayout(animated: Bool) {
-        guard let panel else { return }
-        let height = targetHeight(hovering: isHovering)
-        // Anchored at the TOP edge: a widget that grows downward stays put where
-        // the user left it. But at the bottom of a display there is nothing to
-        // grow INTO, so the top anchor pushes the card off the edge and
-        // `clampOnScreen` then yanks the whole thing upward — the card jumps
-        // under the pointer, which is what "hover doesn't work well near the
-        // bottom" is. When there is no room below, anchor the BOTTOM instead
-        // and let it grow up.
-        var originY = panel.frame.maxY - height
-        if let visible = (panel.screen ?? NSScreen.main)?.visibleFrame,
-            originY < visible.minY
-        {
-            originY = min(panel.frame.minY, visible.maxY - height)
-        }
-        let target = NSRect(x: panel.frame.minX, y: originY, width: width, height: height)
-        // Anchored at the TOP edge: a widget that grows downward stays put where
-        // the user left it, whereas growing from the bottom-left origin makes
-        // the whole card jump up the screen on hover.
-        if animated {
-            NSAnimationContext.runAnimationGroup { context in
-                // 0.24s in, matching the timings Anchor's music control window
-                // arrived at.
-                context.duration = 0.24
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                panel.animator().setFrame(target, display: true)
+    private func move(to display: Display, centerWindow: Bool = true) {
+        guard let window else { return }
+        currentDisplay = display.id
+        let bounds = isImmersive ? display.screen.frame : display.screen.visibleFrame
+        var target = isImmersive ? bounds : window.frame
+        if !isImmersive {
+            if centerWindow {
+                target.origin = CGPoint(x: bounds.midX - target.width / 2, y: bounds.midY - target.height / 2)
             }
-        } else {
-            panel.setFrame(target, display: true)
+            target = DesktopPlayerPreset.fit(target, inside: bounds)
         }
-        clampOnScreen()
+        if window.frame != target { window.setFrame(target, display: true) }
+        persistFrame()
     }
 
-    // MARK: Hover
-
-    private func setHovering(_ hovering: Bool) {
-        guard isHovering != hovering else { return }
-        isHovering = hovering
-        guard Defaults[.hoverGrowsWidget], !(panel?.isResizing ?? false) else { return }
-
-        // Only move the window if the hover set genuinely needs more room. A
-        // hover-only button placed as an overlay adds no row, so nothing here
-        // fires — which is the requirement, and the reason growth is derived
-        // rather than configured.
-        let metrics = GridSolver.hoverMetrics(layout: layout, width: width)
-        guard metrics.grows else { return }
-        relayout(animated: true)
+    private func showMenu(for event: NSEvent) {
+        guard let window, let content = window.contentView else { return }
+        let menu = NSMenu()
+        let sizeItem = NSMenuItem(title: String(localized: "Player Size"), action: nil, keyEquivalent: "")
+        let sizes = NSMenu()
+        for preset in DesktopPlayerPreset.allCases {
+            let item = NSMenuItem(title: preset.label, action: #selector(selectSize(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = preset.rawValue
+            item.state = (isImmersive ? preset == .fullScreen : preset.matches(window.frame.size)) ? .on : .off
+            sizes.addItem(item)
+        }
+        sizeItem.submenu = sizes
+        menu.addItem(sizeItem)
+        let moveItem = NSMenuItem(title: String(localized: "Move to Display"), action: nil, keyEquivalent: "")
+        let displaysMenu = NSMenu()
+        let displays = availableDisplays()
+        let selected = window.screen.flatMap(Display.init)?.id ?? currentDisplay
+        let repeatedNames = Dictionary(grouping: displays.filter { !$0.builtIn }, by: { $0.screen.localizedName })
+        for display in displays.filter(\.builtIn) + displays.filter({ !$0.builtIn }) {
+            let name = display.screen.localizedName
+            let title: String
+            if display.builtIn {
+                title = String(localized: "Built-in Display")
+            } else if let matching = repeatedNames[name], matching.count > 1,
+                      let position = matching.firstIndex(where: { $0.id == display.id }) {
+                title = String(localized: "\(name) (\(position + 1))")
+            } else {
+                title = name
+            }
+            let item = NSMenuItem(title: title, action: #selector(selectDisplay(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = display.id
+            item.state = selected == display.id ? .on : .off
+            displaysMenu.addItem(item)
+        }
+        moveItem.submenu = displaysMenu
+        menu.addItem(moveItem)
+        menu.addItem(.separator())
+        addToggle(String(localized: "Show Lyrics"), checked: DesktopFullScreenAppearance.lyricsEnabled,
+                  action: #selector(toggleLyrics), to: menu)
+        addToggle(String(localized: "Show Time"), checked: Defaults[.desktopFullShowTime],
+                  action: #selector(toggleTime), to: menu)
+        addToggle(String(localized: "Show Date"), checked: Defaults[.desktopFullShowDate],
+                  action: #selector(toggleDate), to: menu)
+        if !isImmersive {
+            menu.addItem(.separator())
+            let position = NSMenuItem(title: String(localized: "Desktop position"), action: nil, keyEquivalent: "")
+            let levels = NSMenu()
+            for level in PlayerWindowLevel.allCases {
+                let item = NSMenuItem(title: level.label, action: #selector(selectWindowLevel(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = level.rawValue
+                item.state = Defaults[.playerWindowLevel] == level ? .on : .off
+                levels.addItem(item)
+            }
+            position.submenu = levels
+            menu.addItem(position)
+            addToggle(String(localized: "Tint with the album colour"), checked: Defaults[.playerTintsWithAlbum],
+                      action: #selector(toggleTint), to: menu)
+            addToggle(String(localized: "Customize player layouts…"), checked: false,
+                      action: #selector(customizeLayouts), to: menu)
+        }
+        NSMenu.popUpContextMenu(menu, with: event, for: content)
     }
 
-    /// Whether a point is somewhere a double-click should send the widget back.
-    ///
-    /// Asks the solver rather than guessing: anything whose `ElementMetrics`
-    /// says it is interactive is not dead space.
-    private func isDeadSpace(at point: CGPoint) -> Bool {
-        guard let panel else { return true }
-        let resolved = GridSolver.solve(
-            layout: layout,
-            available: CGSize(width: panel.frame.width, height: panel.frame.height),
-            hovering: isHovering)
-        return !resolved.elements.contains {
-            $0.placement.element.metrics.isInteractive && $0.frame.contains(point)
+    private func addToggle(_ title: String, checked: Bool, action: Selector, to menu: NSMenu) {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        item.state = checked ? .on : .off
+        menu.addItem(item)
+    }
+
+    @objc private func selectSize(_ item: NSMenuItem) {
+        guard let rawValue = item.representedObject as? String,
+              let preset = DesktopPlayerPreset(rawValue: rawValue) else { return }
+        select(preset)
+    }
+
+    @objc private func selectDisplay(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? String,
+              let display = availableDisplays().first(where: { $0.id == id }) else { return }
+        preferredDisplay = id
+        move(to: display)
+    }
+
+    @objc private func selectWindowLevel(_ item: NSMenuItem) {
+        guard let rawValue = item.representedObject as? String,
+              let level = PlayerWindowLevel(rawValue: rawValue) else { return }
+        Defaults[.playerWindowLevel] = level
+        if level == .desktop { sendBehind() }
+    }
+
+    @objc private func toggleTint() { Defaults[.playerTintsWithAlbum].toggle() }
+
+    @objc private func customizeLayouts() {
+        SettingsWindowController.shared.showWindow(
+            tab: .launcher,
+            highlightID: SettingsTab.launcher.highlightID(for: "Customize all player layouts"))
+    }
+
+    @objc private func toggleLyrics() {
+        let enabled = !DesktopFullScreenAppearance.lyricsEnabled
+        Defaults[.desktopFullShowLyrics] = enabled
+        guard enabled else { return }
+        if !Defaults[.enableLyrics] {
+            // An explicit show request opts in to the shared lookup, as the other player controls do.
+            Defaults[.enableLyrics] = true
+        } else if MusicManager.shared.syncedLyrics.isEmpty {
+            MusicManager.shared.fetchLyrics()
         }
     }
 
-    // MARK: Placement
+    @objc private func toggleTime() { Defaults[.desktopFullShowTime].toggle() }
+    @objc private func toggleDate() { Defaults[.desktopFullShowDate].toggle() }
+}
 
-    private func applyLevel() { panel?.level = Defaults[.playerWindowLevel].windowLevel }
+private final class KeyableWindow: NSWindow {
+    var onMouseMove: (NSEvent) -> Void = { _ in }
+    var onClose: () -> Void = {}
+    var onEscape: () -> Bool = { false }
+    var onFullScreen: () -> Void = {}
+    var onContextMenu: (NSEvent) -> Void = { _ in }
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
 
-    /// The display the card is currently on. `NSScreen.main` is "the screen
-    /// with the key window", and this panel deliberately cannot become key, so
-    /// it is the wrong answer here.
-    var currentScreen: NSScreen? { panel?.screen }
-
-    private func defaultOrigin(for size: NSSize) -> NSPoint {
-        guard let visible = NSScreen.main?.visibleFrame else { return .zero }
-        return NSPoint(x: visible.maxX - size.width - 40, y: visible.minY + 40)
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .rightMouseDown ||
+            (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
+            onContextMenu(event)
+            return
+        }
+        if event.type == .mouseMoved { onMouseMove(event) }
+        if event.type == .keyDown, event.keyCode == 53, onEscape() { return }
+        super.sendEvent(event)
     }
 
-    /// Resizing keeps the origin, so shrinking or growing near a screen edge can
-    /// walk a borderless panel off the display — and one you cannot see is one
-    /// you cannot drag back. Anchor hit this going from Small (190pt) to Desktop
-    /// (560pt) in the corner.
-    private func clampOnScreen() {
-        guard let panel,
-            let visible = (panel.screen ?? NSScreen.main)?.visibleFrame
-        else { return }
-        var frame = panel.frame
-        frame.origin.x = min(frame.origin.x, visible.maxX - frame.width)
-        frame.origin.y = min(frame.origin.y, visible.maxY - frame.height)
-        frame.origin.x = max(frame.origin.x, visible.minX)
-        frame.origin.y = max(frame.origin.y, visible.minY)
-        if frame != panel.frame { panel.setFrame(frame, display: true) }
+    override func performClose(_ sender: Any?) { onClose() }
+    override func toggleFullScreen(_ sender: Any?) { onFullScreen() }
+}
+
+@MainActor
+private final class FullScreenTransport: ObservableObject {
+    @Published private(set) var visible = false
+    private var shake = FullScreenMouseShake()
+    private var hovering = false
+    private var dismissal: Task<Void, Never>?
+
+    func move(_ event: NSEvent) {
+        if shake.update(x: event.deltaX, y: event.deltaY, at: event.timestamp) {
+            visible = true
+            dismissal?.cancel()
+            dismissal = nil
+            scheduleDismissal()
+        }
+    }
+
+    func reset() {
+        dismissal?.cancel()
+        dismissal = nil
+        visible = false
+        hovering = false
+        shake = FullScreenMouseShake()
+    }
+
+    func hover(_ inside: Bool) {
+        hovering = inside
+        dismissal?.cancel()
+        dismissal = nil
+        if !inside && visible { scheduleDismissal() }
+    }
+
+    private func scheduleDismissal() {
+        guard !hovering else { return }
+        dismissal = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.visible = false
+            self?.dismissal = nil
+        }
     }
 }
 
-/// Placeholder for hover state that will grow when the settings editor lands.
-private struct PlayerHoverModel {}
+private extension Defaults.Keys {
+    static let desktopFullShowLyrics = Key<Bool?>("anchorDesktopFullShowLyrics", default: nil)
+    static let desktopFullShowTime = Key<Bool>("anchorDesktopFullShowTime", default: false)
+    static let desktopFullShowDate = Key<Bool>("anchorDesktopFullShowDate", default: false)
+}
 
-// MARK: - Root view
+@MainActor
+private enum DesktopFullScreenAppearance {
+    static var lyricsEnabled: Bool {
+        Defaults[.enableLyrics] && (Defaults[.desktopFullShowLyrics] ?? MusicManager.shared.showLyrics)
+    }
+}
 
-private struct PlayerRootView: View {
+private struct DesktopMusicPlayerView: View {
     @ObservedObject var manager: PlayerWindowManager
+    @ObservedObject var transport: FullScreenTransport
     @ObservedObject private var music = MusicManager.shared
-
     @Default(.playerLayouts) private var layouts
-    @Default(.playerTintsWithAlbum) private var tinted
-    @Default(.playerBackgroundOpacity) private var backgroundOpacity
+    @Default(.enableLyrics) private var enableLyrics
+    @Default(.desktopFullShowLyrics) private var showLyrics
+    @Default(.desktopFullShowTime) private var showTime
+    @Default(.desktopFullShowDate) private var showDate
     @Default(.sliderColor) private var sliderColour
-    @Default(.playerUsesGlass) private var usesGlass
     @Default(.accentColor) private var accentColour
-
-    @State private var showingCloseChoice = false
+    @Default(.lockFullBackground) private var background
+    @Default(.playerTintsWithAlbum) private var tinted
+    @Default(.playerUsesGlass) private var usesGlass
+    @Default(.playerBackgroundOpacity) private var backgroundOpacity
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
-        PlayerSurfaceView(
-            layout: layouts.desktop,
-            style: .forSurface(
-                .desktop, albumColor: music.avgColor, tinted: tinted && music.hasActiveSession,
-                scale: layouts.desktop.geometry.contentScale,
-                sliderColor: sliderColour, accentColor: accentColour),
-            hovering: manager.isHovering,
-            onExpand: { DesktopFullScreenController.shared.toggle() }
-        )
+            if manager.isSuspended {
+                Color.clear
+            } else if manager.isImmersive {
+                immersiveContent.onDisappear { transport.reset() }
+            } else {
+                windowedContent
+            }
+        }
+        .anchorTheme()
+    }
+
+    private var windowedContent: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            let tier = DesktopPlayerPreset.responsiveSize(for: size)
+            let data = PlayerSnapshot.live(music)
+            let hasLyrics = tier == .large && enableLyrics && (showLyrics ?? music.showLyrics) && data.hasSyncedLyrics
+            let showsClock = tier != .small && size.height >= 180 && (showTime || showDate)
+            let artworkHeight = size.height - (showsClock ? 64 : 38)
+            let artworkSize = hasLyrics
+                ? min(size.width * 0.36, 160, size.height * 0.3)
+                : min(size.width * (tier == .large && size.width >= 450 ? 0.45 : 0.36), max(42, artworkHeight))
+            var actions = PlayerActions.live(music)
+            let _ = actions.expand = { manager.toggleFullScreen() }
+            var style = SurfaceStyle.forSurface(
+                .desktop, albumColor: music.avgColor, tinted: tinted,
+                scale: min(1.45, max(0.86, size.width / 420)),
+                sliderColor: sliderColour, accentColor: accentColour)
+            let _ = style.metadataAlignment = .leading
+            let _ = style.emphasizesPlayButton = false
+            VStack(spacing: 12) {
+                HStack(spacing: 14) {
+                    playerArtwork(style: style, data: data, actions: actions)
+                        .frame(width: artworkSize, height: artworkSize)
+                    VStack(alignment: .leading, spacing: 4) {
+                        element(.title, style: style, data: data, actions: actions)
+                        if size.height >= 125 {
+                            element(.artist, style: style, data: data, actions: actions)
+                        }
+                        if tier != .small {
+                            HStack(spacing: 5) {
+                                ForEach([PlayerElement.previous, .playPause, .next], id: \.self) { control in
+                                    element(control, style: style, data: data, actions: actions)
+                                        .frame(width: 27, height: 30)
+                                }
+                                if tier == .large {
+                                    element(.shuffle, style: style, data: data, actions: actions)
+                                        .frame(width: 27, height: 30)
+                                }
+                            }
+                            element(.progressBar, style: style, data: data, actions: actions)
+                                .frame(height: 16)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if hasLyrics {
+                    PlayerElementView(placement: ElementPlacement(element: .lyrics, col: 0, row: 0, colSpan: 2),
+                                      style: style, data: data, actions: actions, allowsLyricBrowsing: true)
+                        .frame(maxHeight: .infinity)
+                }
+                if showsClock {
+                    TimelineView(.everyMinute) { context in
+                        HStack(spacing: 8) {
+                            if showTime { Text(context.date, format: .dateTime.hour().minute()) }
+                            if showDate { Text(context.date, format: .dateTime.month().day()) }
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(AnchorDesign.muted)
+                        .lineLimit(1)
+                    }
+                    .frame(alignment: .trailing)
+                    .allowsHitTesting(false)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
+            .padding(.top, 22)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
         .background {
-            AnchorSurface(depth: usesGlass ? .glass : .raised, radius: AnchorDesign.radius)
+            AnchorSurface(depth: usesGlass ? .glass : .raised, radius: 12)
                 .overlay {
-                    if tinted, music.hasActiveSession {
-                        AnchorCorners.rectangle(cornerRadius: AnchorDesign.radius)
-                            .fill(LinearGradient(
-                                colors: [cardColor.opacity(0.16), .clear],
-                                startPoint: .topLeading, endPoint: .bottomTrailing))
+                    if tinted && music.hasActiveSession {
+                        RoundedRectangle(cornerRadius: 12)
+                            .fill(Color(nsColor: SurfaceStyle.muted(music.avgColor)).opacity(0.16))
                     }
                 }
                 .opacity(backgroundOpacity)
         }
-        .anchorCornerContainer(radius: AnchorDesign.radius)
-        .overlay(alignment: .topTrailing) { closeButton }
-        .contextMenu { menu }
-        .animation(.easeInOut(duration: 0.35), value: music.avgColor)
-            }
-        .anchorTheme()
+        .background {
+            Color.clear.contentShape(Rectangle())
+                .onTapGesture(count: 2) { manager.sendBehind() }
+        }
+        .ignoresSafeArea()
     }
 
-    private var cardColor: Color {
-        // An album colour with no album is not a colour to trust — the average
-        // is taken from the placeholder glyph, which produced a pink card for a
-        // player showing "Nothing playing".
-        guard tinted, music.hasActiveSession else { return Color(white: 0.12) }
-        return Color(nsColor: SurfaceStyle.muted(music.avgColor))
+    private func playerArtwork(style: SurfaceStyle, data: PlayerSnapshot, actions: PlayerActions) -> some View {
+        let cover = ArtworkStyle(kind: .cover, showsStylus: false, showsProgressRing: false)
+        let artwork = layouts.desktop.placements.first { $0.element == .artwork }?.artworkStyle
+        let savedStyle = layouts.desktop == .defaultDesktop ? nil : artwork
+        return PlayerElementView(
+            placement: ElementPlacement(element: .artwork, col: 0, row: 0, artworkStyle: savedStyle ?? cover),
+            style: style, data: data, actions: actions
+        )
     }
 
-    /// Closing offers a choice rather than doing something silently. Anchor's
-    /// close button set the window level to desktop with no indication that is
-    /// what it had done, so it read as a broken quit.
-    @ViewBuilder private var closeButton: some View {
-        // Stays mounted while its own popover is open. It used to be gated on
-        // hover alone, so moving the pointer off the glyph towards the popover
-        // unmounted the button — and a popover dies with the view it is
-        // attached to. The menu appeared correctly and then vanished the moment
-        // you tried to reach it.
-        if manager.isHovering || showingCloseChoice {
-            Button {
-                showingCloseChoice = true
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .padding(5)
-                    .background(Circle().fill(.black.opacity(0.35)))
-            }
-            .buttonStyle(.plain)
-            .padding(8)
-            .popover(isPresented: $showingCloseChoice, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("Close the player").font(.headline)
-                    Button("Send to the back") {
-                        Defaults[.playerWindowLevel] = .desktop
-                        showingCloseChoice = false
-                    }
-                    Text("Stays on the desktop, behind your windows.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Divider()
-                    Button("Hide desktop player") { Defaults[.enablePlayerWidget] = false }
-                    Text("Turn it back on in Anchor Settings.")
-                        .font(.caption).foregroundStyle(.secondary)
+    @ViewBuilder private var immersiveContent: some View {
+        let data = PlayerSnapshot.live(music)
+        let actions = PlayerActions.live(music)
+        var style = SurfaceStyle.forSurface(
+            .desktopFull, albumColor: music.avgColor, tinted: false,
+            scale: layouts.desktopFull.geometry.contentScale,
+            sliderColor: sliderColour, accentColor: accentColour)
+        let _ = style.emphasizesPlayButton = false
+        let lyricsVisible = enableLyrics && (showLyrics ?? music.showLyrics) && !music.syncedLyrics.isEmpty
+
+        ZStack(alignment: .bottom) {
+            PlayerFullscreenBackdrop(
+                background: background,
+                artwork: music.hasActiveSession ? music.albumArt : nil,
+                albumColor: music.avgColor)
+                .overlay {
+                    Color.clear.contentShape(Rectangle())
+                        .onTapGesture(count: 2) { manager.sendBehind() }
                 }
-                .padding(14)
-                .frame(width: 250)
+
+            GeometryReader { geo in
+                let layout = GridSolver.fullscreenLayout(layouts.desktopFull,
+                    lyricsVisible: lyricsVisible)
+                let solved = GridSolver.solveFullscreen(layout: layout, available: geo.size, hovering: false)
+                let lyrics = solved.elements.first {
+                    $0.placement.element == .lyrics && $0.placement.colSpan >= 2
+                }
+                ZStack(alignment: .topLeading) {
+                    ForEach(solved.elements.filter {
+                        $0.placement.element == .artwork ||
+                            ($0.placement.element == .lyrics && $0.placement.colSpan >= 2)
+                    }, id: \.placement.id) { item in
+                        PlayerElementView(placement: item.placement, style: style,
+                                          data: data, actions: actions, allowsLyricBrowsing: true)
+                            .padding(.top, item.placement.id == lyrics?.placement.id ? clockInset : 0)
+                            .frame(width: item.frame.width, height: item.frame.height)
+                            .offset(x: item.frame.minX, y: item.frame.minY)
+                            .allowsHitTesting(item.placement.element == .lyrics)
+                    }
+                    if showTime || showDate {
+                        if let lyrics {
+                            clock(alignment: .center)
+                                .frame(width: lyrics.frame.width)
+                                .offset(x: lyrics.frame.minX, y: lyrics.frame.minY + 8)
+                        } else {
+                            clock(alignment: .trailing)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                                .padding(.top, 12)
+                        }
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: lyricsVisible)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: showTime)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: showDate)
             }
+            .padding(40)
+
+            VStack(spacing: 4) {
+                element(.title, style: style, data: data, actions: actions)
+                    .allowsHitTesting(false)
+                element(.artist, style: style, data: data, actions: actions)
+                    .allowsHitTesting(false)
+                HStack(spacing: 20) {
+                    ForEach([PlayerElement.previous, .playPause, .next], id: \.self) { control in
+                        element(control, style: style, data: data, actions: actions)
+                            .frame(width: 44, height: 36)
+                    }
+                }
+                .onHover(perform: transport.hover)
+                .opacity(transport.visible ? 1 : 0)
+                .allowsHitTesting(transport.visible)
+                .accessibilityHidden(!transport.visible)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: transport.visible)
+
+                element(.progressBar, style: style, data: data, actions: actions)
+                    .frame(height: 24)
+            }
+            .padding(.horizontal, 40)
+            .padding(.bottom, 8)
+        }
+        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.28), value: music.avgColor)
+    }
+
+    private var clockInset: CGFloat {
+        switch (showTime, showDate) {
+        case (true, true): 96
+        case (true, false): 72
+        case (false, true): 40
+        case (false, false): 0
         }
     }
 
-    @ViewBuilder private var menu: some View {
-        Picker("Position", selection: Binding(
-            get: { Defaults[.playerWindowLevel] },
-            set: { Defaults[.playerWindowLevel] = $0 })
-        ) {
-            ForEach(PlayerWindowLevel.allCases, id: \.self) { Text($0.label).tag($0) }
+    private func clock(alignment: HorizontalAlignment) -> some View {
+        TimelineView(.everyMinute) { context in
+            VStack(alignment: alignment, spacing: 4) {
+                if showTime {
+                    Text(context.date, format: .dateTime.hour().minute())
+                        .font(.system(size: 44, weight: .light))
+                        .foregroundStyle(AnchorDesign.text)
+                }
+                if showDate {
+                    Text(context.date, format: .dateTime.weekday(.wide).month(.wide).day())
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(AnchorDesign.muted)
+                }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.5)
+            .shadow(color: .black.opacity(0.55), radius: 4, y: 1)
         }
-        Toggle("Tint with the album colour", isOn: Binding(
-            get: { Defaults[.playerTintsWithAlbum] },
-            set: { Defaults[.playerTintsWithAlbum] = $0 }))
-        Toggle("Grow on hover", isOn: Binding(
-            get: { Defaults[.hoverGrowsWidget] },
-            set: { Defaults[.hoverGrowsWidget] = $0 }))
-        Divider()
-        Button("Customize player layouts…") {
-            SettingsWindowController.shared.showWindow(
-                tab: .launcher,
-                highlightID: SettingsTab.launcher.highlightID(for: "Customize all player layouts"))
-        }
+        .allowsHitTesting(false)
     }
+
+    private func element(_ element: PlayerElement, style: SurfaceStyle, data: PlayerSnapshot,
+                         actions: PlayerActions) -> some View {
+        PlayerElementView(placement: ElementPlacement(element: element, col: 0, row: 0, colSpan: 1),
+                          style: style, data: data, actions: actions)
+    }
+}
+
+enum LockFullBackground: String, Codable, CaseIterable, Defaults.Serializable {
+    case blurredArtwork
+    case albumColour
 }

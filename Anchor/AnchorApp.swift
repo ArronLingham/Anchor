@@ -233,7 +233,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         PerAppAudioManager.shared.unmuteAll()
         // Saves where the user dragged the record to; the panel is torn down
         // before AppKit would autosave it.
-        VinylWidgetWindowManager.shared.persistFrame()
         PlayerWindowManager.shared.persistFrame()
         SystemOSDManager.resumeOSDUIHelperForTermination()
 
@@ -969,7 +968,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             // rotation is a CABasicAnimation, so a spinning record costs this
             // process nothing per frame.
             CadenceLayoutMigration.importIfNeeded()
-            VinylWidgetWindowManager.shared.start()
             PlayerWindowManager.shared.start()
             // Watches the audio process list through CoreAudio property
             // listeners — no timer — and re-applies any stored per-app volume,

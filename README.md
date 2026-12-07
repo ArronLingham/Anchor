@@ -92,7 +92,7 @@ Create movable desktop docks with their own apps, orientation, and size. Workspa
 ### Media and per-app sound
 
 - Control supported players, including Apple Music, Spotify, and YouTube Music integrations, with artwork, progress, lyrics, and playback controls. Available actions depend on the player and integration.
-- Use a floating player, desktop vinyl, or lock-screen player. Open **Settings → Launcher → Customize all player layouts** to edit the desktop and lock-screen arrangements.
+- Open the desktop music player from Dashboard or Launcher. Right-click the player to choose a size or move it to another display. Drag a window edge to resize it. **Settings → Launcher → Customize all player layouts** includes the immersive, lock-screen, and launcher layouts.
 - Control application volume and mute, route supported audio, and apply a 10-band equalizer, imported AutoEQ profiles, and loudness processing.
 - Choose audio devices, pin a microphone, or assign shortcuts for output switching and microphone mute.
 - Customize volume and brightness HUDs using notch, pill, circular, or vertical presentations. External-monitor controls depend on the display and connection; Lunar integration is available for supported setups.

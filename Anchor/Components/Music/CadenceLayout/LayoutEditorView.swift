@@ -39,7 +39,7 @@ struct LayoutEditorView: View {
     @Default(.visualizerBarCount) private var visualizerBars
     @Default(.coloredSpectrogram) private var colouredBars
     @Default(.accentColor) private var accentColour
-    @State private var surface: PlayerSurface = .desktop
+    @State private var surface: PlayerSurface = .desktopFull
     /// The element the inspector edits. Always a member of `selectedIDs` when
     /// anything is selected.
     @State private var selection: UUID?
@@ -199,7 +199,7 @@ struct LayoutEditorView: View {
     private var surfacePicker: some View {
         HStack {
             Picker("", selection: $surface) {
-                ForEach(PlayerSurface.allCases, id: \.self) { option in
+                ForEach(PlayerSurface.allCases.filter { $0 != .desktop }, id: \.self) { option in
                     Text(compactSurfaceName(option))
                         .tag(option)
                         .help(option.displayName)

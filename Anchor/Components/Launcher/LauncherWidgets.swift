@@ -247,8 +247,7 @@ struct LauncherWidgetShelf: View {
         case .calendar: LauncherCalendarWidget(isPageActive: isPageActive)
         case .reminders: LauncherRemindersWidget(isPageActive: isPageActive)
         case .music: LauncherPlayerWidget(size: size, isPageActive: isPageActive, onOpen: {
-            Defaults[.enablePlayerWidget] = true
-            PlayerWindowManager.shared.sync()
+            PlayerWindowManager.shared.open()
         })
         .help("Open the desktop player")
         }

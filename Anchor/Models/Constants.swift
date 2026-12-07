@@ -1031,7 +1031,6 @@ extension Defaults.Keys {
     static let playerTintsWithAlbum = Key<Bool>("anchorCadencePlayerTintsWithAlbum", default: true)
     static let playerBackgroundOpacity = Key<Double>(
         "anchorCadencePlayerBackgroundOpacity", default: 1)
-    static let hoverGrowsWidget = Key<Bool>("anchorCadenceHoverGrowsWidget", default: true)
     static let playerFollowsSpaces = Key<Bool>("anchorCadencePlayerFollowsSpaces", default: false)
     static let playerUsesGlass = Key<Bool>("anchorCadencePlayerUsesGlass", default: true)
     static let lockFullBackground = Key<LockFullBackground>(
@@ -1577,21 +1576,6 @@ extension Defaults.Keys {
     // MARK: HUD placement
     /// Which display the volume / brightness HUD appears on.
     static let hudDisplayPlacement = Key<HUDDisplayPlacement>("hudDisplayPlacement", default: .allDisplays)
-
-    // MARK: Vinyl widget
-    /// A spinning record on the desktop showing what is playing.
-    static let enableVinylWidget = Key<Bool>("enableVinylWidget", default: false)
-    static let vinylWidgetSize = Key<VinylWidgetSize>("vinylWidgetSize", default: .regular)
-    /// Vertical (record above the text) or horizontal (record beside it).
-    static let vinylOrientation = Key<VinylOrientation>("vinylOrientation", default: .portrait)
-    static let vinylWindowLevel = Key<VinylWindowLevel>("vinylWindowLevel", default: .desktop)
-    static let vinylShowStylus = Key<Bool>("vinylShowStylus", default: true)
-    static let vinylShowProgress = Key<Bool>("vinylShowProgress", default: true)
-    /// Ring around the record, or a bar with elapsed and remaining times.
-    static let vinylProgressStyle = Key<VinylProgressStyle>("vinylProgressStyle", default: .bar)
-    static let vinylShowTitle = Key<Bool>("vinylShowTitle", default: true)
-    static let vinylUseAlbumColor = Key<Bool>("vinylUseAlbumColor", default: true)
-    static let vinylBackgroundOpacity = Key<Double>("vinylBackgroundOpacity", default: 0)
 
     // MARK: Per-app volume
     /// Gain per bundle identifier, 1 meaning untouched. Keyed by bundle id

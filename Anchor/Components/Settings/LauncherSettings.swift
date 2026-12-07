@@ -320,7 +320,7 @@ struct LauncherSettings: View {
                     .foregroundStyle(.secondary)
             }
 
-            Section("Cadence player") {
+            Section("Desktop music player") {
                 Defaults.Toggle(key: .enablePlayerWidget) {
                     Text("Show desktop music player")
                 }
@@ -335,7 +335,6 @@ struct LauncherSettings: View {
                     Slider(value: $playerBackgroundOpacity, in: 0.15...1)
                         .frame(width: 180)
                 }
-                Defaults.Toggle(key: .hoverGrowsWidget) { Text("Grow for controls on hover") }
                 Defaults.Toggle(key: .playerFollowsSpaces) { Text("Show on all desktops") }
                 Defaults.Toggle(key: .volumeControlsApp) { Text("Control app volume") }
                 Defaults.Toggle(key: .useCadenceLockLayouts) {
