@@ -67,6 +67,7 @@ extension Defaults.Keys {
     static let desktopFullShowLyrics = Key<Bool?>("anchorDesktopFullShowLyrics", default: nil)
     static let desktopFullShowTime = Key<Bool>("anchorDesktopFullShowTime", default: false)
     static let desktopFullShowDate = Key<Bool>("anchorDesktopFullShowDate", default: false)
+    static let fullScreenShowsArtworkBackground = Key<Bool>("anchorFullScreenShowsArtworkBackground", default: true)
 }
 
 @MainActor
@@ -99,6 +100,7 @@ struct FullScreenMusicPlayer: View {
     @Default(.desktopFullShowLyrics) private var showLyrics
     @Default(.desktopFullShowTime) private var showTime
     @Default(.desktopFullShowDate) private var showDate
+    @Default(.fullScreenShowsArtworkBackground) private var showsArtworkBackground
     @Default(.sliderColor) private var sliderColour
     @Default(.accentColor) private var accentColour
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -117,7 +119,7 @@ struct FullScreenMusicPlayer: View {
         let hasCover = music.hasActiveSession && artwork !== defaultImage && !music.usingAppIconForArtwork
 
         ZStack(alignment: .bottom) {
-            PlayerFullscreenBackdrop(artwork: hasCover ? artwork : nil)
+            PlayerFullscreenBackdrop(artwork: showsArtworkBackground && hasCover ? artwork : nil)
                 .overlay {
                     Color.clear.contentShape(Rectangle())
                         .onTapGesture(count: 2, perform: onBackgroundDoubleClick)

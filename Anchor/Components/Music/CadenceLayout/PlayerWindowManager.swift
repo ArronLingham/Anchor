@@ -188,6 +188,8 @@ final class PlayerWindowManager: NSObject {
                   action: #selector(toggleTime), to: menu)
         addToggle(String(localized: "Show Date"), checked: Defaults[.desktopFullShowDate],
                   action: #selector(toggleDate), to: menu)
+        addToggle(String(localized: "Show Album Artwork Background"), checked: Defaults[.fullScreenShowsArtworkBackground],
+                  action: #selector(toggleArtworkBackground), to: menu)
         NSMenu.popUpContextMenu(menu, with: event, for: content)
     }
 
@@ -209,6 +211,7 @@ final class PlayerWindowManager: NSObject {
 
     @objc private func toggleTime() { Defaults[.desktopFullShowTime].toggle() }
     @objc private func toggleDate() { Defaults[.desktopFullShowDate].toggle() }
+    @objc private func toggleArtworkBackground() { Defaults[.fullScreenShowsArtworkBackground].toggle() }
 }
 
 private final class DesktopPlayerWindow: NSWindow {

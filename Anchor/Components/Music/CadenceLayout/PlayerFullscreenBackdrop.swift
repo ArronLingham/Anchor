@@ -36,10 +36,11 @@ struct PlayerFullscreenBackdrop: View {
                         .id(ObjectIdentifier(artwork))
                         .transition(.opacity)
                         .zIndex(1)
+                    LinearGradient(colors: [.black.opacity(0.55), .black.opacity(0.58), .black.opacity(0.80)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                        .transition(.opacity)
+                        .zIndex(2)
                 }
-                LinearGradient(colors: [.black.opacity(0.55), .black.opacity(0.58), .black.opacity(0.80)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                    .zIndex(2)
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
             .clipped()

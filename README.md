@@ -92,7 +92,7 @@ Create movable desktop docks with their own apps, orientation, and size. Workspa
 ### Media and per-app sound
 
 - Control supported players, including Apple Music, Spotify, and YouTube Music integrations, with artwork, progress, lyrics, and playback controls. Available actions depend on the player and integration.
-- Open the full-screen music player from Dashboard, Launcher, Command Bar, the menu bar, or the expand button below the notch player’s end time. Right-click the desktop player to move it to a display or to show lyrics, time, or date. Those appearance settings also apply when the player is opened from the compact lock-screen panel. The full-screen player uses the song’s artwork as its background. Double-click its background on the desktop to send it behind other windows.
+- Open the full-screen music player from Dashboard, Launcher, Command Bar, the menu bar, or the expand button below the notch player’s end time. Right-click the desktop player to move it to a display or toggle lyrics, time, date, or the album artwork background. Those appearance settings also apply when the player is opened from the compact lock-screen panel. The artwork background is on by default. Double-click its background on the desktop to send it behind other windows.
 - Control application volume and mute, route supported audio, and apply a 10-band equalizer, imported AutoEQ profiles, and loudness processing.
 - Choose audio devices, pin a microphone, or assign shortcuts for output switching and microphone mute.
 - Customize volume and brightness HUDs using notch, pill, circular, or vertical presentations. External-monitor controls depend on the display and connection; Lunar integration is available for supported setups.
