@@ -733,14 +733,11 @@ extension Defaults.Keys {
     static let didMigrateMusicAuxControls = Key<Bool>("didMigrateMusicAuxControls", default: false)
     static let musicControlSlots = Key<[MusicControlButton]>("musicControlSlots", default: MusicControlButton.defaultLayout)
     static let didMigrateMusicControlSlots = Key<Bool>("didMigrateMusicControlSlots", default: false)
-    static let musicSkipBehavior = Key<MusicSkipBehavior>("musicSkipBehavior", default: .track)
-    static let musicControlWindowEnabled = Key<Bool>("musicControlWindowEnabled", default: false)
     static let enablePlaybackMonitoring = Key<Bool>("enablePlaybackMonitoring", default: true)
     static let showStandardMediaControls = Key<Bool>("showStandardMediaControls", default: true)
     static let autoHideInactiveNotchMediaPlayer = Key<Bool>("autoHideInactiveNotchMediaPlayer", default: true)
     static let cachedMusicLiveActivityPreference = Key<Bool?>("cachedMusicLiveActivityPreference", default: nil)
     static let cachedLockScreenMediaWidgetPreference = Key<Bool?>("cachedLockScreenMediaWidgetPreference", default: nil)
-    static let cachedMusicControlWindowPreference = Key<Bool?>("cachedMusicControlWindowPreference", default: nil)
     // Enable lock screen media widget (shows the standalone panel when screen is locked)
     static let enableLockScreenMediaWidget = Key<Bool>("enableLockScreenMediaWidget", default: true)
     static let enableLockScreenWeatherWidget = Key<Bool>("enableLockScreenWeatherWidget", default: true)
@@ -788,10 +785,6 @@ extension Defaults.Keys {
     )
     static let lockScreenPanelUsesBlur = Key<Bool>("lockScreenPanelUsesBlur", default: true)
     static let lockScreenMusicMergedAirPlayOutput = Key<Bool>("lockScreenMusicMergedAirPlayOutput", default: true)
-    static let lockScreenMusicFullscreenArtworkEnabled = Key<Bool>("lockScreenMusicFullscreenArtworkEnabled", default: true)
-    static let lockScreenKeepAlbumArtVisibleDuringFullscreenArtwork = Key<Bool>("lockScreenKeepAlbumArtVisibleDuringFullscreenArtwork", default: false)
-    static let lockScreenMusicFullscreenVideoArtwork = Key<Bool>("lockScreenMusicFullscreenVideoArtwork", default: true)
-    static let lockScreenUseArtworkLayoutOverFullscreenCanvas = Key<Bool>("lockScreenShowCenteredAlbumArtOverFullscreenCanvas", default: true)
     static let lockScreenTimerWidgetUsesBlur = Key<Bool>("lockScreenTimerWidgetUsesBlur", default: false)
     static let lockScreenReminderChipStyle = Key<LockScreenReminderChipStyle>("lockScreenReminderChipStyle", default: .eventColor)
     static let lockScreenReminderWidgetHorizontalAlignment = Key<String>("lockScreenReminderWidgetHorizontalAlignment", default: "center")
@@ -1018,30 +1011,8 @@ extension Defaults.Keys {
     /// Cards enabled in the launcher widget shelf.
     static let launcherShowClockWidget = Key<Bool>("launcherShowClockWidget", default: false)
     static let launcherShowWeatherWidget = Key<Bool>("launcherShowWeatherWidget", default: false)
-    static let launcherShowVinylWidget = Key<Bool>("launcherShowVinylWidget", default: false)
     static let launcherShowCalendarWidget = Key<Bool>("launcherShowCalendarWidget", default: false)
     static let launcherShowRemindersWidget = Key<Bool>("launcherShowRemindersWidget", default: false)
-    static let playerLayouts = Key<PlayerLayouts>("anchorCadencePlayerLayouts", default: .defaults)
-    static let anchorCadenceLayoutsImported = Key<Bool>(
-        "anchorCadenceLayoutsImported", default: false)
-    static let enablePlayerWidget = Key<Bool>("anchorCadenceDesktopPlayerEnabled", default: false)
-    static let playerWidth = Key<Double>("anchorCadencePlayerWidth", default: 320)
-    static let playerWindowLevel = Key<PlayerWindowLevel>(
-        "anchorCadencePlayerWindowLevel", default: .normal)
-    static let playerTintsWithAlbum = Key<Bool>("anchorCadencePlayerTintsWithAlbum", default: true)
-    static let playerBackgroundOpacity = Key<Double>(
-        "anchorCadencePlayerBackgroundOpacity", default: 1)
-    static let playerFollowsSpaces = Key<Bool>("anchorCadencePlayerFollowsSpaces", default: false)
-    static let playerUsesGlass = Key<Bool>("anchorCadencePlayerUsesGlass", default: true)
-    static let lockFullBackground = Key<LockFullBackground>(
-        "anchorCadenceFullBackground", default: .blurredArtwork)
-    static let useCadenceLockLayouts = Key<Bool>("anchorCadenceLockLayouts", default: true)
-    static let launcherWidgetSize = Key<LauncherPlayerWidget.Size>(
-        "anchorCadenceLauncherWidgetSize", default: .regular)
-    static let launcherAlwaysShowsControls = Key<Bool>(
-        "anchorCadenceLauncherAlwaysShowsControls", default: false)
-    static let volumeControlsApp = Key<Bool>("anchorCadenceVolumeControlsApp", default: false)
-    static let playerHeightBudget = Key<Double>("anchorCadencePlayerHeightBudget", default: 0)
     static let clipboardHistorySize = Key<Int>("clipboardHistorySize", default: 100)
     static let clipboardRetentionDays = Key<Int>("clipboardRetentionDays", default: 0)
     static let clipboardIgnoredApps = Key<[String]>("clipboardIgnoredApps", default: [])
@@ -1182,6 +1153,7 @@ extension Defaults.Keys {
     
     // MARK: Lyrics Feature
     static let enableLyrics = Key<Bool>("enableLyrics", default: false)
+    static let showInlineNotchLyrics = Key<Bool>("anchorShowInlineNotchLyrics", default: true)
     /// How many lyric lines the notch shows at once. Zero means "as many as
     /// fit", which is what it did before this was a setting.
     static let lyricsVisibleLines = Key<Int>("lyricsVisibleLines", default: 0)

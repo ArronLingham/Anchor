@@ -25,8 +25,6 @@ import Defaults
 import AppKit
 #endif
 
-// Lyrics are shown/hidden only via Defaults[.enableLyrics] in settings. Inline display is used in the player views.
-
 struct MinimalisticMusicPlayerView: View {
     @EnvironmentObject var vm: AnchorViewModel
     @Environment(\.notchContentTopInset) private var notchContentTopInset
@@ -34,7 +32,6 @@ struct MinimalisticMusicPlayerView: View {
     @Default(.showShuffleAndRepeat) private var showCustomControls
     @Default(.musicControlSlots) private var slotConfig
     @Default(.showMediaOutputControl) private var showMediaOutputControl
-    @Default(.musicSkipBehavior) private var musicSkipBehavior
     @Default(.showMinimalisticBatteryIndicator) private var showMinimalisticBatteryIndicator
     @ObservedObject private var reminderManager = ReminderLiveActivityManager.shared
     @ObservedObject private var timerManager = TimerManager.shared
@@ -43,7 +40,6 @@ struct MinimalisticMusicPlayerView: View {
     @State private var hudDragging: Bool = false
     @State private var hudLastDragged: Date = .distantPast
     @Default(.enableReminderLiveActivity) private var enableReminderLiveActivity
-    @Default(.enableLyrics) private var enableLyrics
     @Default(.timerPresets) private var timerPresets
     private let seekInterval: TimeInterval = 10
     private let skipMagnitude: CGFloat = 8
@@ -134,6 +130,8 @@ struct MinimalisticMusicPlayerView: View {
                 progressBar
                     .padding(.top, batteryOffNotchMode ? 4 : 6)
                 
+                NotchMusicProgressFooter(line: musicManager.currentLyrics, hasSession: true)
+
                 // Compact playback controls
                 if shouldShowControlHUDRow {
                     controlHUDRow
@@ -141,11 +139,6 @@ struct MinimalisticMusicPlayerView: View {
                 } else {
                     playbackControls
                         .padding(.top, 4)
-                }
-
-                if enableLyrics {
-                    lyricsView
-                        .padding(.top, 10)
                 }
 
                 timerCountdownSection
@@ -262,7 +255,6 @@ struct MinimalisticMusicPlayerView: View {
 
     private var dynamicHeightSignature: Int {
         var signature = reminderEntries.count * 10
-        if enableLyrics { signature += 1 }
         if shouldShowTimerCountdown { signature += 100 }
         if showMinimalisticBatteryIndicator { signature += 1000 }
         return signature
@@ -282,9 +274,7 @@ struct MinimalisticMusicPlayerView: View {
             height += 6 + 4          // progress bar top padding + bar
             height += 54 + 2         // controls + top padding
 
-            if enableLyrics {
-                height += 10 + 34 // lyrics padding + estimated height
-            }
+            if musicManager.hasActiveSession { height += notchMusicProgressFooterHeight }
             if shouldShowTimerCountdown {
                 height += minimalisticTimerCountdownBlockHeight
             }
@@ -304,9 +294,7 @@ struct MinimalisticMusicPlayerView: View {
         height += 4 + 4          // progress bar top padding + bar
         height += 54 + 2         // controls + top padding
 
-        if enableLyrics {
-            height += 10 + 34
-        }
+        if musicManager.hasActiveSession { height += notchMusicProgressFooterHeight }
         if shouldShowTimerCountdown {
             height += minimalisticTimerCountdownBlockHeight
         }
@@ -452,35 +440,7 @@ struct MinimalisticMusicPlayerView: View {
             .environmentObject(vm)
     }
 
-    private var lyricsView: some View {
-        let line = musicManager.currentLyrics.trimmingCharacters(in: .whitespacesAndNewlines)
-        let transition: AnyTransition = .asymmetric(
-            insertion: .move(edge: .bottom).combined(with: .opacity),
-            removal: .move(edge: .top).combined(with: .opacity)
-        )
 
-        return HStack(spacing: 6) {
-            if !line.isEmpty {
-                Image(systemName: "music.note")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.7))
-                    .symbolRenderingMode(.monochrome)
-
-                Text(line)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.88))
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.trailing, 6)
-                    .id(line)
-                    .transition(transition)
-            }
-        }
-        .padding(.horizontal, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(.smooth(duration: 0.32), value: line)
-    }
     
 
 private struct MinimalisticReminderEventListView: View {
@@ -798,7 +758,7 @@ private struct MinimalisticReminderDetailsView: View {
                     musicManager.seek(to: newValue)
                 },
                 labelLayout: .inline,
-                trailingLabel: .remaining,
+                trailingLabel: .duration,
                 restingTrackHeight: 7,
                 draggingTrackHeight: 11
             )
@@ -994,17 +954,9 @@ private struct MinimalisticReminderDetailsView: View {
     }
 
     private var displayedSlots: [MusicControlButton] {
-        if showCustomControls {
-            let normalized = slotConfig.normalized(allowingMediaOutput: showMediaOutputControl, isAppleMusicActive: isAppleMusicActive)
-            return normalized.contains(where: { $0 != .none }) ? normalized : MusicControlButton.defaultLayout
-        }
-
-        switch musicSkipBehavior {
-        case .track:
-            return MusicControlButton.minimalLayout
-        case .tenSecond:
-            return [.none, .seekBackward, .playPause, .seekForward, .none]
-        }
+        showCustomControls
+            ? slotConfig.notchLayout(allowingMediaOutput: showMediaOutputControl, isAppleMusicActive: isAppleMusicActive)
+            : MusicControlButton.minimalLayout
     }
 
     @ViewBuilder
@@ -1063,14 +1015,7 @@ private struct MinimalisticReminderDetailsView: View {
         case .airPlay:
             MinimalisticAirPlayButton()
         case .lyrics:
-            controlButton(
-                icon: enableLyrics ? "quote.bubble.fill" : "quote.bubble",
-                isActive: enableLyrics,
-                activeColor: brandAccentColor,
-                symbolEffect: .replace
-            ) {
-                enableLyrics.toggle()
-            }
+            EmptyView()
         }
     }
 

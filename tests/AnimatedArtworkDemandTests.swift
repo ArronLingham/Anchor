@@ -1,7 +1,7 @@
 import Foundation
 
 enum Defaults {
-    enum Key { case enablePlaybackMonitoring, showLiveCanvasInDynamicIsland, enableLockScreenMediaWidget, lockScreenMusicFullscreenArtworkEnabled, lockScreenMusicFullscreenVideoArtwork }
+    enum Key { case enablePlaybackMonitoring, showLiveCanvasInDynamicIsland }
     static var enabled = Set<Key>()
     static subscript(key: Key) -> Bool { enabled.contains(key) }
 }
@@ -42,7 +42,7 @@ final class AnimatedArtworkManager {
 
 @MainActor
 final class ArtworkFixture {
-    var artworkConsumers: [UUID: ArtworkConsumer] = [:]
+    var artworkConsumers = Set<UUID>()
     var currentArtworkRequest: ArtworkRequest?
     var requestedArtwork: ArtworkRequest?
     var suppliedArtworkURL: URL?
@@ -60,24 +60,22 @@ enum AnimatedArtworkDemandTests {
         let artwork = ArtworkFixture()
         let spotify = artwork.spotifyCanvasResolver
         let island = UUID()
-        let screen = UUID()
+        let externalIsland = UUID()
         var state = PlaybackState(bundleIdentifier: SpotifyController.bundleIdentifier, title: "One", contentIdentifier: "1")
         artwork.updateArtworkRequest(for: state)
-        artwork.setArtworkConsumer(island, kind: .island, mounted: true)
+        artwork.setArtworkConsumer(island, mounted: true)
         precondition(artwork.liveArtworkTask == nil && spotify.requests.isEmpty)
 
         Defaults.enabled.insert(.showLiveCanvasInDynamicIsland)
         artwork.refreshLiveArtwork()
         await waitUntil { spotify.callbacks.count == 1 }
-        Defaults.enabled.formUnion([.enableLockScreenMediaWidget, .lockScreenMusicFullscreenArtworkEnabled, .lockScreenMusicFullscreenVideoArtwork])
-        artwork.setArtworkConsumer(screen, kind: .lockScreen, mounted: true)
-        artwork.setArtworkConsumer(island, kind: .island, mounted: false)
+        artwork.setArtworkConsumer(externalIsland, mounted: true)
+        artwork.setArtworkConsumer(island, mounted: false)
         precondition(artwork.liveArtworkTask != nil && spotify.requests == ["1"])
-        Defaults.enabled.remove(.lockScreenMusicFullscreenVideoArtwork)
-        artwork.refreshLiveArtwork()
+        artwork.setArtworkConsumer(externalIsland, mounted: false)
         precondition(artwork.liveArtworkTask == nil && artwork.videoArtworkURL == nil)
 
-        artwork.setArtworkConsumer(island, kind: .island, mounted: true)
+        artwork.setArtworkConsumer(island, mounted: true)
         await waitUntil { spotify.callbacks.count == 2 }
         spotify.callbacks[0].resume(returning: URL(string: "https://fixture.invalid/stale"))
         state.contentIdentifier = "2"

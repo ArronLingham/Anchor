@@ -12,6 +12,7 @@ struct NotchMusicView: View {
     @ObservedObject private var features = FeatureRuntime.shared
     @ObservedObject private var shuffle = NotchShuffleService.shared
     @AppStorage(DefaultsKey.notchLyricsEnabled, store: UtilityPreferences.standard) private var lyricsEnabled = true
+    @AppStorage("anchorShowInlineNotchLyrics") private var showsInlineLyrics = true
     @AppStorage(DefaultsKey.notchQueueEnabled, store: UtilityPreferences.standard) private var queueEnabled = true
     @State private var extra: MusicExtra?
     private enum MusicExtra { case lyrics, queue }
@@ -23,6 +24,8 @@ struct NotchMusicView: View {
     private var accent: Color { service.artworkTint?.color ?? .white }
     private var halo: Color { service.artworkTint?.color ?? .clear }
     private var showsLyrics: Bool { lyricsEnabled && AppFeature.notchLyrics.isAvailable }
+    private var hasIntegratedPlayerAction: Bool { UtilityWorkspace.shared.onOpenFullScreenMusicPlayer != nil }
+    private var usesInlineLyrics: Bool { hasIntegratedPlayerAction && showsLyrics && showsInlineLyrics }
     private var showsQueue: Bool { queueEnabled && AppFeature.notchQueue.isAvailable }
     private var hasControlsRow: Bool { AppFeature.mixer.isAvailable || showsLyrics || showsQueue }
     private var openExtra: MusicExtra? {
@@ -72,7 +75,8 @@ struct NotchMusicView: View {
                     if AppFeature.mixer.isAvailable { NotchAudioControls(style: .inline) }
                     Spacer(minLength: 16)
                     if showsLyrics {
-                        extraButton(.lyrics, title: FeatureStrings.notchMusicExtras(l10n.language).lyrics, symbol: "quote.bubble")
+                        extraButton(.lyrics, title: FeatureStrings.notchMusicExtras(l10n.language).lyrics,
+                                    symbol: hasIntegratedPlayerAction ? "text.alignleft" : "quote.bubble")
                     }
                     if showsQueue {
                         extraButton(.queue, title: FeatureStrings.notchMusicExtras(l10n.language).queue, symbol: "list.bullet")
@@ -101,6 +105,7 @@ struct NotchMusicView: View {
         }
         .onChange(of: features.revision) { syncExtras() }
         .onChange(of: lyricsEnabled) { syncExtras() }
+        .onChange(of: showsInlineLyrics) { syncExtras() }
         .onChange(of: queueEnabled) { syncExtras() }
         .onDisappear {
             guard !preview else { return }
@@ -117,7 +122,7 @@ struct NotchMusicView: View {
         NotchService.shared.setMusicDetailsVisible(openExtra != nil)
         // Escape closes lyrics or the queue before the island.
         NotchService.shared.setPageLayer(.music, close: openExtra == nil ? nil : { extra = nil })
-        NotchLyricsService.shared.update(playback: service.playback, visible: extra == .lyrics)
+        NotchLyricsService.shared.update(playback: service.playback, visible: openExtra == .lyrics || usesInlineLyrics)
         service.setQueueVisible(extra == .queue)
     }
 
@@ -230,6 +235,9 @@ struct NotchMusicView: View {
                 }
             }
             if timeline { NotchMusicTimeline(playback: playback, service: service, tint: accent, timesBeside: true) }
+            if hasIntegratedPlayerAction {
+                inlineActions(playback)
+            }
             if !preview && shuffle.isOffered {
                 // Shuffle sits beside the transport as one more of its buttons,
                 // spaced like them. The other side keeps its room while it
@@ -250,6 +258,35 @@ struct NotchMusicView: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func inlineActions(_ playback: NotchPlayback) -> some View {
+        HStack(spacing: 5) {
+            if showsLyrics {
+                Button { showsInlineLyrics.toggle() } label: {
+                    Image(systemName: usesInlineLyrics ? "quote.bubble.fill" : "quote.bubble")
+                        .frame(width: 20, alignment: .leading)
+                }
+                .accessibilityLabel(usesInlineLyrics ? "Hide inline lyrics" : "Show inline lyrics")
+            }
+            if usesInlineLyrics && !preview {
+                IntegratedNotchLyricLine(playback: playback)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Spacer(minLength: 0)
+            }
+            Button {
+                UtilityWorkspace.shared.onOpenFullScreenMusicPlayer?()
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .frame(width: 20, alignment: .trailing)
+            }
+            .accessibilityLabel("Open full-screen music player")
+        }
+        .font(.system(size: 10, weight: .medium))
+        .foregroundStyle(.secondary)
+        .buttonStyle(.plain)
+        .frame(height: 14)
     }
 
     private func sourcePicker(_ playback: NotchPlayback?) -> some View {
@@ -285,6 +322,21 @@ struct NotchMusicView: View {
         .accessibilityValue([service.sourceIsAutomatic ? extras.automaticSource : nil,
                              playback == nil ? nil : name].compactMap { $0 }.joined(separator: ", "))
         .help(extras.playbackSource)
+    }
+}
+
+private struct IntegratedNotchLyricLine: View {
+    let playback: NotchPlayback
+    @ObservedObject private var service = NotchLyricsService.shared
+
+    var body: some View {
+        if let lyrics = service.lyrics {
+            TimelineView(.animation(minimumInterval: 0.25, paused: !playback.isPlaying)) { context in
+                let line = lyrics.activeIndex(at: playback.position(at: context.date), offset: service.offset)
+                    .map { lyrics.lines[$0].text } ?? ""
+                Text(line).lineLimit(1).truncationMode(.tail)
+            }
+        }
     }
 }
 

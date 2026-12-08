@@ -482,7 +482,7 @@ enum UISnapshotHarness {
         } else {
             manager.syncedLyrics = []
         }
-        return AnyView(LockScreenImmersivePlayer())
+        return AnyView(FullScreenMusicPlayer(transport: FullScreenTransport(), onBackgroundDoubleClick: {}))
     }
 
     #if DEBUG

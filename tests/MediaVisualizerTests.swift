@@ -81,7 +81,7 @@ final class MusicManager {
     let avgColor = NSColor.red
 }
 
-enum SurfaceStyle {
+enum MusicArtworkColor {
     static func vivid(_ color: NSColor) -> NSColor { color }
 }
 

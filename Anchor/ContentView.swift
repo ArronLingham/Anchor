@@ -200,7 +200,6 @@ struct ContentView: View {
     /// Owns the floating music-control window's scheduling and visibility.
     /// One per ContentView, matching the @State it replaces — see the type's
     /// note on why this is not shared.
-    @State private var musicControlWindow = MusicControlWindowController()
     @State private var skipGestureActiveDirection: MusicManager.SkipDirection?
 
     @State private var haptics: Bool = false
@@ -208,7 +207,6 @@ struct ContentView: View {
     @Namespace var albumArtNamespace
 
     @Default(.useMusicVisualizer) var useMusicVisualizer
-    @Default(.musicControlWindowEnabled) var musicControlWindowEnabled
     @Default(.showNotHumanFace) var showNotHumanFace
     @Default(.useModernCloseAnimation) var useModernCloseAnimation
     @Default(.enableMinimalisticUI) var enableMinimalisticUI
@@ -932,22 +930,8 @@ struct ContentView: View {
     }
 
     private func installRootLifecycleHandlers<Content: View>(on view: Content) -> some View {
-        installSecondaryRootLifecycleHandlers(
-            on: installPrimaryRootLifecycleHandlers(on: view)
-        )
-    }
-
-    private func installPrimaryRootLifecycleHandlers<Content: View>(on view: Content) -> some View {
         view
             .onAppear {
-                musicControlWindow.configure(viewModel: vm)
-                musicControlWindow.adoptCurrentState()
-                syncMusicControlChrome()
-                if musicManager.isPlaying || !musicManager.isPlayerIdle {
-                    musicControlWindow.clearVisibilityDeadline()
-                }
-                musicControlWindow.clearVisibilityDeadlineIfExpired()
-                musicControlWindow.enqueueSync(forceRefresh: true)
                 // Deterministic teardown for borderless panels (`.onDisappear` is
                 // unreliable); the window-cleanup path calls this before closing.
                 vm.onViewTeardown = { performViewTeardown() }
@@ -960,84 +944,6 @@ struct ContentView: View {
             }
             .onChange(of: terminalFeatureEnabled) { _, _ in
                 syncStickyTerminalOutsideClickMonitor()
-            }
-            .onChange(of: vm.notchState) { _, state in
-                if state == .open {
-                    musicControlWindow.suspend()
-                } else {
-                    musicControlWindow.resume()
-                }
-            }
-            .onChange(of: musicControlWindowEnabled) { _, enabled in
-                if enabled {
-                    if musicManager.isPlaying || !musicManager.isPlayerIdle {
-                        musicControlWindow.clearVisibilityDeadline()
-                    }
-                    musicControlWindow.enqueueSync(forceRefresh: true)
-                } else {
-                    musicControlWindow.disable()
-                }
-            }
-            .onChange(of: coordinator.musicLiveActivityEnabled) { _, enabled in
-                if enabled {
-                    musicControlWindow.enqueueSync(forceRefresh: true)
-                } else {
-                    musicControlWindow.disable()
-                }
-            }
-            .onChange(of: vm.hideOnClosed) { _, hidden in
-                if hidden {
-                    musicControlWindow.cancelSync()
-                    musicControlWindow.hide()
-                } else {
-                    musicControlWindow.enqueueSync(forceRefresh: true, delay: 0.05)
-                }
-            }
-            .onChange(of: lockScreenManager.isLocked) { _, locked in
-                if locked {
-                    musicControlWindow.suspend()
-                } else {
-                    musicControlWindow.resume()
-                }
-            }
-            .onChange(of: lockScreenManager.shouldDelayPostUnlockMusicHUD) { _, deferred in
-                if deferred {
-                    musicControlWindow.suspend()
-                } else {
-                    musicControlWindow.resume(after: 0)
-                }
-            }
-    }
-
-    private func installSecondaryRootLifecycleHandlers<Content: View>(on view: Content) -> some View {
-        view
-            .onChange(of: showStandardMediaControls) { _, _ in
-                musicControlWindow.handleStandardControlsAvailabilityChange()
-            }
-            .onChange(of: enableMinimalisticUI) { _, _ in
-                musicControlWindow.handleStandardControlsAvailabilityChange()
-            }
-            .onChange(of: gestureProgress) { _, _ in
-                syncMusicControlChrome()
-                musicControlWindow.resyncGeometryIfShowing(delay: 0.05)
-            }
-            .onChange(of: isHovering) { _, hovering in
-                syncMusicControlChrome()
-                musicControlWindow.resyncGeometryIfShowing(delay: hovering ? 0.05 : 0.12)
-            }
-            .onChange(of: musicManager.isPlaying) { _, isPlaying in
-                musicControlWindow.handlePlaybackChange(isPlaying: isPlaying)
-            }
-            .onChange(of: musicManager.isPlayerIdle) { _, isIdle in
-                musicControlWindow.handleIdleChange(isIdle: isIdle)
-            }
-            .onChange(of: vm.closedNotchSize) { _, _ in
-                syncMusicControlChrome()
-                musicControlWindow.resyncGeometryIfShowing()
-            }
-            .onChange(of: vm.effectiveClosedNotchHeight) { _, _ in
-                syncMusicControlChrome()
-                musicControlWindow.resyncGeometryIfShowing()
             }
             .onDisappear {
                 performViewTeardown()
@@ -1984,22 +1890,11 @@ struct ContentView: View {
 
     /// Cancels every long-lived task / event monitor this view owns. Called from
     /// `.onDisappear` and from `vm.onViewTeardown` on window close. Idempotent.
-    /// Hands the controller the three view-owned values the floating window's
-    /// geometry depends on. Called wherever any of them can change.
-    private func syncMusicControlChrome() {
-        musicControlWindow.updateChrome(
-            .init(
-                isHovering: isHovering,
-                gestureProgress: gestureProgress,
-                closedBottomCornerRadius: activeCornerRadiusInsets.closed.bottom))
-    }
-
     private func performViewTeardown() {
         hoverTask?.cancel()
         stopHoverClickMonitor()
         removeStickyTerminalClickMonitor()
         stopHiddenEdgeHoverPolling()
-        musicControlWindow.teardown()
         isHoveringClosedMusicWaveformControl = false
     }
 

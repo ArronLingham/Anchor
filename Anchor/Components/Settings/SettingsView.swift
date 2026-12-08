@@ -483,7 +483,6 @@ struct AnchorSettingsPane: View {
 
             // Media
             SettingsSearchEntry(tab: .media, title: "Music Source", keywords: ["media source", "controller"], highlightID: SettingsTab.media.highlightID(for: "Music Source")),
-            SettingsSearchEntry(tab: .media, title: "Skip buttons", keywords: ["skip", "controls", "±10"], highlightID: SettingsTab.media.highlightID(for: "Skip buttons")),
             SettingsSearchEntry(tab: .media, title: "Sneak Peek Style", keywords: ["sneak peek", "preview"], highlightID: SettingsTab.media.highlightID(for: "Sneak Peek Style")),
             SettingsSearchEntry(tab: .media, title: "Enable lyrics", keywords: ["lyrics", "song text"], highlightID: SettingsTab.media.highlightID(for: "Enable lyrics")),
             SettingsSearchEntry(tab: .media, title: "Show live canvas in Dynamic Island", keywords: ["canvas", "live canvas", "album art", "dynamic island", "spotify canvas"], highlightID: SettingsTab.media.highlightID(for: "Show live canvas in Dynamic Island")),
@@ -676,10 +675,8 @@ struct AnchorSettingsPane: View {
             SettingsSearchEntry(tab: .liveActivities, title: "Show Caps Lock Indicator", keywords: ["caps", "lock", "indicator", "live activities"], highlightID: SettingsTab.liveActivities.highlightID(for: "Show Caps Lock Indicator")),
             SettingsSearchEntry(tab: .liveActivities, title: "Show Caps Lock label", keywords: ["caps", "lock", "label", "live activities"], highlightID: SettingsTab.liveActivities.highlightID(for: "Show Caps Lock label")),
             SettingsSearchEntry(tab: .liveActivities, title: "Show Focus as brief toast", keywords: ["focus", "brief", "toast", "live activities"], highlightID: SettingsTab.liveActivities.highlightID(for: "Show Focus as brief toast")),
-            SettingsSearchEntry(tab: .lockScreen, title: "Fullscreen artwork on right-click", keywords: ["fullscreen", "artwork", "right-click", "lock screen"], highlightID: SettingsTab.lockScreen.highlightID(for: "Fullscreen artwork on right-click")),
             SettingsSearchEntry(tab: .lockScreen, title: "Glass mode", keywords: ["glass", "mode", "lock screen"], highlightID: SettingsTab.lockScreen.highlightID(for: "Glass mode")),
             SettingsSearchEntry(tab: .lockScreen, title: "Hide active event and show next upcoming event", keywords: ["hide", "active", "event", "next", "upcoming", "lock screen"], highlightID: SettingsTab.lockScreen.highlightID(for: "Hide active event and show next upcoming event")),
-            SettingsSearchEntry(tab: .lockScreen, title: "Keep album art visible during fullscreen artwork", keywords: ["keep", "album", "art", "visible", "during", "lock screen"], highlightID: SettingsTab.lockScreen.highlightID(for: "Keep album art visible during fullscreen artwork")),
             SettingsSearchEntry(tab: .lockScreen, title: "Show countdown", keywords: ["countdown", "lock screen"], highlightID: SettingsTab.lockScreen.highlightID(for: "Show countdown")),
             SettingsSearchEntry(tab: .lockScreen, title: "Show event for entire duration", keywords: ["event", "entire", "duration", "lock screen"], highlightID: SettingsTab.lockScreen.highlightID(for: "Show event for entire duration")),
             SettingsSearchEntry(tab: .lockScreen, title: "Show events from all calendars", keywords: ["events", "all", "calendars", "lock screen"], highlightID: SettingsTab.lockScreen.highlightID(for: "Show events from all calendars")),
@@ -690,7 +687,6 @@ struct AnchorSettingsPane: View {
             SettingsSearchEntry(tab: .lockScreen, title: "Show start time after event begins", keywords: ["start", "time", "after", "event", "begins", "lock screen"], highlightID: SettingsTab.lockScreen.highlightID(for: "Show start time after event begins")),
             SettingsSearchEntry(tab: .lockScreen, title: "Show sunrise time", keywords: ["sunrise", "time", "lock screen"], highlightID: SettingsTab.lockScreen.highlightID(for: "Show sunrise time")),
             SettingsSearchEntry(tab: .lockScreen, title: "Show time remaining", keywords: ["time", "remaining", "lock screen"], highlightID: SettingsTab.lockScreen.highlightID(for: "Show time remaining")),
-            SettingsSearchEntry(tab: .lockScreen, title: "Use album art layout over fullscreen canvas", keywords: ["album", "art", "layout", "over", "fullscreen", "lock screen"], highlightID: SettingsTab.lockScreen.highlightID(for: "Use album art layout over fullscreen canvas")),
             SettingsSearchEntry(tab: .lockScreen, title: "Use enhanced liquid border", keywords: ["enhanced", "liquid", "border", "lock screen"], highlightID: SettingsTab.lockScreen.highlightID(for: "Use enhanced liquid border")),
             SettingsSearchEntry(tab: .media, title: "Enable real-time waveform", keywords: ["real-time", "waveform", "media"], highlightID: SettingsTab.media.highlightID(for: "Enable real-time waveform")),
             SettingsSearchEntry(tab: .media, title: "Lyrics timing", keywords: ["lyrics", "timing", "media"], highlightID: SettingsTab.media.highlightID(for: "Lyrics timing")),
@@ -714,7 +710,6 @@ struct AnchorSettingsPane: View {
             SettingsSearchEntry(tab: .todo, title: "Show completed items", keywords: ["completed", "items", "todo"], highlightID: SettingsTab.todo.highlightID(for: "Show completed items")),
             SettingsSearchEntry(tab: .todo, title: "Storage & Backup", keywords: ["backup", "restore", "export", "persistence", "todo", "file"], highlightID: SettingsTab.todo.highlightID(for: "Storage & Backup")),
             SettingsSearchEntry(tab: .launcher, title: "Clock", keywords: ["clock", "launcher"], highlightID: SettingsTab.launcher.highlightID(for: "Clock")),
-            SettingsSearchEntry(tab: .launcher, title: "Now playing", keywords: ["now", "playing", "launcher"], highlightID: SettingsTab.launcher.highlightID(for: "Now playing")),
             SettingsSearchEntry(tab: .launcher, title: "Order", keywords: ["order", "launcher"], highlightID: SettingsTab.launcher.highlightID(for: "Order")),
             SettingsSearchEntry(tab: .launcher, title: "Paging", keywords: ["paging", "launcher"], highlightID: SettingsTab.launcher.highlightID(for: "Paging")),
             SettingsSearchEntry(tab: .launcher, title: "Remember the last search for", keywords: ["remember", "last", "search", "launcher"], highlightID: SettingsTab.launcher.highlightID(for: "Remember the last search for")),
@@ -755,14 +750,15 @@ struct AnchorSettingsPane: View {
             SettingsSearchEntry(tab: .media, title: "Customize the lock screen player", keywords: ["customize", "lock", "screen", "player", "media"], highlightID: SettingsTab.media.highlightID(for: "Customize the lock screen player")),
             SettingsSearchEntry(tab: .workspaceModes, title: "Enable Workspace Modes", keywords: ["workspace", "modes", "workspace modes"], highlightID: SettingsTab.workspaceModes.highlightID(for: "Enable Workspace Modes")),
             SettingsSearchEntry(tab: .launcher, title: "Opening page", keywords: ["opening", "page", "launcher"], highlightID: SettingsTab.launcher.highlightID(for: "Opening page")),
-            SettingsSearchEntry(tab: .launcher, title: "Customize all player layouts", keywords: ["customize", "all", "player", "layouts", "launcher"], highlightID: SettingsTab.launcher.highlightID(for: "Customize all player layouts")),
-            SettingsSearchEntry(tab: .lockScreen, title: "Use animated fullscreen artwork", keywords: ["animated", "fullscreen", "artwork", "lock screen"], highlightID: SettingsTab.lockScreen.highlightID(for: "Use animated fullscreen artwork")),
             SettingsSearchEntry(tab: .media, title: "Monitor media playback", keywords: ["monitor", "media", "playback"], highlightID: SettingsTab.media.highlightID(for: "Monitor media playback")),
             SettingsSearchEntry(tab: .general, title: "Show Shelf in notch", keywords: ["shelf", "notch", "general"], highlightID: SettingsTab.general.highlightID(for: "Show Shelf in notch")),
             SettingsSearchEntry(tab: .calendar, title: "Enable Calendar events", keywords: ["calendar", "events"], highlightID: SettingsTab.calendar.highlightID(for: "Enable Calendar events")),
             SettingsSearchEntry(tab: .menuBar, title: "Menubar icon", keywords: ["menubar", "icon", "menu bar"], highlightID: SettingsTab.menuBar.highlightID(for: "Menubar icon")),
             SettingsSearchEntry(tab: .menuBar, title: "Configure Control Centre", keywords: ["configure", "control", "centre", "menu bar"], highlightID: SettingsTab.menuBar.highlightID(for: "Configure Control Centre")),
             SettingsSearchEntry(tab: .menuBar, title: "Configure pinned metrics", keywords: ["configure", "pinned", "metrics", "menu bar"], highlightID: SettingsTab.menuBar.highlightID(for: "Configure pinned metrics")),
+            SettingsSearchEntry(tab: .media, title: "Show full-screen date", keywords: ["full-screen", "date", "media"], highlightID: SettingsTab.media.highlightID(for: "Show full-screen date")),
+            SettingsSearchEntry(tab: .media, title: "Show full-screen lyrics", keywords: ["full-screen", "lyrics", "media"], highlightID: SettingsTab.media.highlightID(for: "Show full-screen lyrics")),
+            SettingsSearchEntry(tab: .media, title: "Show full-screen time", keywords: ["full-screen", "time", "media"], highlightID: SettingsTab.media.highlightID(for: "Show full-screen time")),
         ]
 
     @ViewBuilder

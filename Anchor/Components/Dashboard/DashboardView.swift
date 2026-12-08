@@ -323,7 +323,6 @@ private struct DashboardSoundDisplayCard: View {
 
 private struct DashboardMediaCard: View {
     @ObservedObject private var music = MusicManager.shared
-    @Default(.enablePlayerWidget) private var playerVisible
     var expanded = false
 
     var body: some View {
@@ -347,43 +346,13 @@ private struct DashboardMediaCard: View {
                 }
                 Spacer()
             }
-            if music.songDuration.isFinite && music.songDuration > 0 && !music.isLiveStream {
-                Slider(value: Binding(get: { music.elapsedTime.isFinite ? min(music.songDuration, max(0, music.elapsedTime)) : 0 },
-                                      set: { music.seek(to: $0) }), in: 0...music.songDuration).accessibilityLabel("Playback position")
+            Button {
+                PlayerWindowManager.shared.open()
+            } label: {
+                Label("Open full-screen music player", systemImage: "arrow.up.left.and.arrow.down.right")
             }
-            HStack {
-                HStack(spacing: 14) {
-                Button { music.toggleShuffle() } label: { Image(systemName: "shuffle").foregroundStyle(music.isShuffled ? Color.accentColor : .secondary) }.help("Shuffle").accessibilityLabel("Shuffle")
-                Button { music.previousTrack() } label: { Image(systemName: "backward.fill") }.help("Previous track").accessibilityLabel("Previous track")
-                Button { music.playPause() } label: { Image(systemName: music.isPlaying ? "pause.fill" : "play.fill").font(.title2) }.help(music.isPlaying ? "Pause" : "Play").accessibilityLabel(music.isPlaying ? "Pause" : "Play")
-                Button { music.nextTrack() } label: { Image(systemName: "forward.fill") }.help("Next track").accessibilityLabel("Next track")
-                Button { music.toggleRepeat() } label: { Image(systemName: music.repeatMode == .one ? "repeat.1" : "repeat")
-                    .foregroundStyle(music.repeatMode == .off ? Color.secondary : .accentColor) }.help("Repeat").accessibilityLabel("Repeat")
-                }.buttonStyle(AnchorButtonStyle()).disabled(!music.hasActiveSession)
-                Spacer(minLength: 12)
-                if expanded {
-                    Button { openFullScreen() } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                    }.help("Open full-screen player")
-                }
-                playerMenu
-            }
+            .buttonStyle(AnchorButtonStyle())
         }
-    }
-
-    private var playerMenu: some View {
-        Menu("Player") {
-            Button("Open player", systemImage: "rectangle.on.rectangle") { PlayerWindowManager.shared.open() }
-            Button("Hide player", systemImage: "rectangle.slash") { PlayerWindowManager.shared.hide() }
-                .disabled(!playerVisible)
-            Divider()
-            Button("Open full-screen player", systemImage: "arrow.up.left.and.arrow.down.right", action: openFullScreen)
-        }
-        .font(.caption)
-    }
-
-    private func openFullScreen() {
-        PlayerWindowManager.shared.open(fullScreen: true)
     }
 }
 

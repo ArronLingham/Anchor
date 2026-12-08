@@ -54,17 +54,8 @@ enum MusicControlButton: String, CaseIterable, Identifiable, Codable, Defaults.S
         .none
     ]
 
-    static let pickerOptions: [MusicControlButton] = [
-        .trackBackward,
-        .playPause,
-        .trackForward,
-        .seekBackward,
-        .seekForward,
-        .shuffle,
-        .repeatMode,
-        .lyrics,
-        .mediaOutput,
-        .airPlay
+    static let auxiliaryOptions: [MusicControlButton] = [
+        .none, .seekBackward, .seekForward, .shuffle, .repeatMode, .mediaOutput, .airPlay
     ]
 
     /// Controls that are only available when Apple Music is the active media source.
@@ -134,6 +125,22 @@ enum MusicControlButton: String, CaseIterable, Identifiable, Codable, Defaults.S
 }
 
 extension Array where Element == MusicControlButton {
+    /// Keep the previous/play/next trio in the center and carry forward the
+    /// first two configurable controls from layouts saved by older versions.
+    func notchLayout(allowingMediaOutput: Bool, isAppleMusicActive: Bool) -> [MusicControlButton] {
+        let available = normalized(allowingMediaOutput: allowingMediaOutput, isAppleMusicActive: isAppleMusicActive)
+        let supported = MusicControlButton.auxiliaryOptions
+        let first = supported.contains(available[0]) ? available[0] : .none
+        let last = supported.contains(available[4]) ? available[4] : .none
+        if available[1...3].elementsEqual([.trackBackward, .playPause, .trackForward]) {
+            return [first, .trackBackward, .playPause, .trackForward, last]
+        }
+        let accessories = available.filter { $0 != .none && supported.contains($0) }
+        let left = first != .none ? first : accessories.first(where: { $0 != last }) ?? .none
+        let right = last != .none ? last : accessories.first(where: { $0 != left }) ?? .none
+        return [left, .trackBackward, .playPause, .trackForward, right]
+    }
+
     func normalized(allowingMediaOutput: Bool, isAppleMusicActive: Bool = true) -> [MusicControlButton] {
         var sanitized = map { button -> MusicControlButton in
             if button == .mediaOutput && !allowingMediaOutput { return .none }

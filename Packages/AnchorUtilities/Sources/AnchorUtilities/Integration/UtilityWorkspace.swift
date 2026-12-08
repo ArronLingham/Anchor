@@ -33,6 +33,7 @@ public final class UtilityWorkspace: ObservableObject {
     public var onControlOwnershipChange: ((Set<String>) -> Void)?
     public var onOpenSettings: (() -> Void)?
     public var onOpenDashboard: (() -> Void)?
+    public var onOpenFullScreenMusicPlayer: (() -> Void)?
     public var menuBarExtras: (() -> AnyView)?
     public var onShowAnchorMenuIcon: (() -> Void)?
     public var onWindowActivityChange: ((Bool) -> Void)?

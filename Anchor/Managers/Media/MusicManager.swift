@@ -431,7 +431,6 @@ private actor SpotifyExplicitnessResolver {
 }
 
 class MusicManager: ObservableObject {
-    enum ArtworkConsumer { case island, lockScreen }
     private enum ArtworkRequest: Equatable {
         case apple(title: String, artist: String, contentID: String?)
         case spotify(trackURI: String)
@@ -454,7 +453,7 @@ class MusicManager: ObservableObject {
     static let shared = MusicManager()
     private var cancellables = Set<AnyCancellable>()
     private var controllerCancellables = Set<AnyCancellable>()
-    private var artworkConsumers: [UUID: ArtworkConsumer] = [:]
+    private var artworkConsumers = Set<UUID>()
     private var currentArtworkRequest: ArtworkRequest?
     private var requestedArtwork: ArtworkRequest?
     private var suppliedArtworkURL: URL?
@@ -617,13 +616,10 @@ class MusicManager: ObservableObject {
             .sink { [weak self] _ in self?.calculateAverageColor() }
             .store(in: &cancellables)
 
-        for key in [Defaults.Key<Bool>.showLiveCanvasInDynamicIsland, .enableLockScreenMediaWidget,
-                    .lockScreenMusicFullscreenArtworkEnabled, .lockScreenMusicFullscreenVideoArtwork] {
-            Defaults.publisher(key, options: [])
-                .receive(on: DispatchQueue.main)
-                .sink { [weak self] _ in self?.refreshLiveArtwork() }
-                .store(in: &cancellables)
-        }
+        Defaults.publisher(.showLiveCanvasInDynamicIsland, options: [])
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.refreshLiveArtwork() }
+            .store(in: &cancellables)
         NotificationCenter.default.publisher(for: .spotifyCanvasSessionDidChange)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
@@ -955,10 +951,8 @@ class MusicManager: ObservableObject {
                 self.updateArtwork(artwork)
             } else if state.artwork == nil {
                 // Try to use app icon if no artwork but track changed
-                if let appIconImage = AppIconAsNSImage(for: state.bundleIdentifier) {
-                    self.usingAppIconForArtwork = true
-                    self.updateAlbumArt(newAlbumArt: appIconImage)
-                }
+                self.usingAppIconForArtwork = true
+                self.updateAlbumArt(newAlbumArt: AppIconAsNSImage(for: state.bundleIdentifier) ?? defaultImage)
             }
             self.artworkData = state.artwork
 
@@ -1262,11 +1256,11 @@ class MusicManager: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
 
-            if let artworkImage = NSImage(data: artworkData) {
-                DispatchQueue.main.async { [weak self] in
-                    self?.usingAppIconForArtwork = false
-                    self?.updateAlbumArt(newAlbumArt: artworkImage)
-                }
+            let artworkImage = NSImage(data: artworkData)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.artworkData == artworkData else { return }
+                self.usingAppIconForArtwork = artworkImage == nil
+                self.updateAlbumArt(newAlbumArt: artworkImage ?? defaultImage)
             }
         }
     }
@@ -1916,25 +1910,13 @@ class MusicManager: ObservableObject {
 
     // MARK: - Video Artwork
 
-    static var lockScreenArtworkEnabled: Bool {
-        Defaults[.enablePlaybackMonitoring] && Defaults[.enableLockScreenMediaWidget]
-            && Defaults[.lockScreenMusicFullscreenArtworkEnabled]
-            && Defaults[.lockScreenMusicFullscreenVideoArtwork]
-    }
-
-    func setArtworkConsumer(_ id: UUID, kind: ArtworkConsumer, mounted: Bool) {
-        if mounted { artworkConsumers[id] = kind } else { artworkConsumers.removeValue(forKey: id) }
+    func setArtworkConsumer(_ id: UUID, mounted: Bool) {
+        if mounted { artworkConsumers.insert(id) } else { artworkConsumers.remove(id) }
         refreshLiveArtwork()
     }
 
     private var hasArtworkDemand: Bool {
-        guard Defaults[.enablePlaybackMonitoring] else { return false }
-        return artworkConsumers.values.contains {
-            switch $0 {
-            case .island: return Defaults[.showLiveCanvasInDynamicIsland]
-            case .lockScreen: return Self.lockScreenArtworkEnabled
-            }
-        }
+        Defaults[.enablePlaybackMonitoring] && Defaults[.showLiveCanvasInDynamicIsland] && !artworkConsumers.isEmpty
     }
 
     private func updateArtworkRequest(for state: PlaybackState) {

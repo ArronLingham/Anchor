@@ -46,9 +46,8 @@ final class SpaceIndicatorManager: ObservableObject {
         let total: Int
     }
 
-    /// Per display, keyed by `NSScreen.localizedName` — the same key
-    /// `MusicControlWindowManager` uses, so the two agree about what a display
-    /// is. Spaces are per-display whenever "Displays have separate Spaces" is
+    /// Per display, keyed by `NSScreen.localizedName` like the notch.
+    /// Spaces are per-display whenever "Displays have separate Spaces" is
     /// on, and the notch exists once per screen, so a single global number was
     /// always going to be wrong on one of them.
     @Published private(set) var positions: [String: Position] = [:]

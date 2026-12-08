@@ -313,6 +313,15 @@ enum CommandBarCatalog {
             Permissions.shared.accessibility ? nil : .needsPermission
         }
 
+        if let openFullScreenPlayer = UtilityWorkspace.shared.onOpenFullScreenMusicPlayer {
+            entries.append(CommandBarEntry(
+                id: "action.fullScreenMusicPlayer",
+                title: String(localized: "Open Full-Screen Music Player"),
+                subtitle: String(localized: "Artwork, lyrics, and playback"),
+                icon: .symbol("music.note"),
+                run: { _ in afterBeat { openFullScreenPlayer() } }))
+        }
+
         // Screen tools first: the beat lets the bar leave before capture.
         if AppFeature.screenshot.isAvailable {
             let screenshot = FeatureStrings.screenshot(language)

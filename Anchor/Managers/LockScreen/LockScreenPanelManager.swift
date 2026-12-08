@@ -38,7 +38,7 @@ final class LockScreenPanelAnimator: ObservableObject {
     }
     @Published private(set) var airPlayScope = hiddenAirPlayScope
     @Published var contentSize: CGSize = .zero
-    @Published var isExpanded = false
+    let transport = FullScreenTransport()
     @Published var isImmersive = false
 
     init(ownsAirPlay: Bool = false) {
@@ -50,18 +50,16 @@ final class LockScreenPanelAnimator: ObservableObject {
 class LockScreenPanelManager {
     static let shared = LockScreenPanelManager()
 
-    private var panelWindow: NSWindow?
+    private var panelWindow: LockScreenPlayerWindow?
     private var hasDelegated = false
     private var collapsedFrame: NSRect?
-    private var isPanelExpanded = false
     private var currentAdditionalHeight: CGFloat = 0
-    private let collapsedPanelCornerRadius: CGFloat = 28
-    private let expandedPanelCornerRadius: CGFloat = 52
+    private let collapsedPanelCornerRadius: CGFloat = 24
     private(set) var latestFrame: NSRect?
     /// Whether the panel is currently presenting the full-screen player. The
     /// relayout paths below re-apply the current size, and without this they
     /// would collapse it back to a panel on the next screen or lock change.
-    private(set) var isPanelImmersive = false
+    private var isPanelImmersive = false
     private let panelAnimator = LockScreenPanelAnimator(ownsAirPlay: true)
     private var presentation = LockScreenPresentationState()
     private var hideTask: Task<Void, Never>?
@@ -138,7 +136,8 @@ class LockScreenPanelManager {
         let presentationToken = presentation.present()
         hideTask?.cancel(); hideTask = nil
         isPanelImmersive = false
-        panelAnimator.isExpanded = false; panelAnimator.isImmersive = false
+        panelAnimator.isImmersive = false
+        panelAnimator.transport.reset()
         presentation.setMediaAvailable(MusicManager.shared.hasActiveSession)
 
         guard let screen = currentScreen() else {
@@ -150,15 +149,14 @@ class LockScreenPanelManager {
         let defaultCollapsedFrame = collapsedFrame(for: screenFrame)
         let targetFrame = targetFrame(for: screenFrame, panelSize: LockScreenMusicPanel.collapsedSize)
         collapsedFrame = defaultCollapsedFrame
-        isPanelExpanded = false
         currentAdditionalHeight = 0
 
-        let window: NSWindow
+        let window: LockScreenPlayerWindow
 
         if let existingWindow = panelWindow {
             window = existingWindow
         } else {
-            let newWindow = NSWindow(
+            let newWindow = LockScreenPlayerWindow(
                 contentRect: targetFrame,
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
@@ -172,6 +170,10 @@ class LockScreenPanelManager {
             newWindow.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary]
             newWindow.isMovable = false
             newWindow.hasShadow = false
+            newWindow.onMouseMove = { [weak animator = panelAnimator] event in
+                guard let animator, animator.isPresented, animator.isImmersive else { return }
+                animator.transport.move(event)
+            }
 
             ScreenCaptureVisibilityManager.shared.register(newWindow, scope: .entireInterface)
 
@@ -180,6 +182,7 @@ class LockScreenPanelManager {
             hasDelegated = false
         }
 
+        window.acceptsMouseMovedEvents = false
         window.setFrame(targetFrame, display: true)
         publishPanelFrame(targetFrame)
         hideTask?.cancel()
@@ -227,10 +230,7 @@ class LockScreenPanelManager {
     ///
     /// Read by the panel view so its SwiftUI frame matches the window it is
     /// hosted in when immersive.
-    var immersiveSize: CGSize { currentScreen()?.frame.size ?? .zero }
-
     func updatePanelSize(
-        expanded: Bool,
         additionalHeight: CGFloat = 0,
         animated: Bool = true,
         immersive: Bool = false
@@ -239,9 +239,10 @@ class LockScreenPanelManager {
               let window = panelWindow, let screen = currentScreen() else {
             return
         }
+        let changesPresentation = isPanelImmersive != immersive
         isPanelImmersive = immersive
-
-        let resizeDuration: CFTimeInterval = 0.28
+        let shouldAnimate = animated && !changesPresentation && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let resizeDuration: CFTimeInterval = 0.24
 
         // Immersive takes the whole screen, so it bypasses the two fixed panel
         // sizes and the centring in targetFrame(for:panelSize:) entirely.
@@ -249,14 +250,14 @@ class LockScreenPanelManager {
         if immersive {
             targetFrame = screen.frame
         } else {
-            let baseSize = expanded ? LockScreenMusicPanel.expandedSize : LockScreenMusicPanel.collapsedSize
+            let baseSize = LockScreenMusicPanel.collapsedSize
             targetFrame = self.targetFrame(
                 for: screen.frame,
                 panelSize: CGSize(width: baseSize.width, height: baseSize.height + additionalHeight)
             )
         }
 
-        if animated {
+        if shouldAnimate {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = resizeDuration
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -267,13 +268,17 @@ class LockScreenPanelManager {
         }
 
         if panelAnimator.contentSize != targetFrame.size { panelAnimator.contentSize = targetFrame.size }
+        if changesPresentation {
+            if !immersive { panelAnimator.transport.reset() }
+            panelAnimator.isImmersive = immersive
+            window.acceptsMouseMovedEvents = immersive
+        }
         publishPanelFrame(presentation.mediaAvailable ? targetFrame : nil)
 
         LockScreenTimerWidgetManager.shared.notifyMusicPanelFrameChanged(animated: animated)
 
-        // Update corner radius to match the SwiftUI panel's style
-        let targetRadius = expanded ? expandedPanelCornerRadius : collapsedPanelCornerRadius
-        if animated {
+        let targetRadius: CGFloat = immersive ? 0 : collapsedPanelCornerRadius
+        if shouldAnimate {
             CATransaction.begin()
             CATransaction.setAnimationDuration(resizeDuration)
             CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(name: .easeInEaseOut))
@@ -283,7 +288,6 @@ class LockScreenPanelManager {
             window.contentView?.layer?.cornerRadius = targetRadius
         }
 
-        isPanelExpanded = expanded
         currentAdditionalHeight = additionalHeight
     }
 
@@ -299,7 +303,7 @@ class LockScreenPanelManager {
         collapsedFrame = newCollapsed
 
         guard panelWindow != nil else { return }
-        updatePanelSize(expanded: isPanelExpanded, additionalHeight: currentAdditionalHeight, animated: animated, immersive: isPanelImmersive)
+        updatePanelSize(additionalHeight: currentAdditionalHeight, animated: animated, immersive: isPanelImmersive)
         LockScreenTimerWidgetManager.shared.notifyMusicPanelFrameChanged(animated: animated)
     }
 
@@ -307,8 +311,9 @@ class LockScreenPanelManager {
         let hideToken = presentation.hide()
         panelAnimator.isPresented = false
         hideTask?.cancel(); hideTask = nil
-        isPanelImmersive = false; isPanelExpanded = false; currentAdditionalHeight = 0
-        panelAnimator.isExpanded = false; panelAnimator.isImmersive = false
+        isPanelImmersive = false; currentAdditionalHeight = 0
+        panelAnimator.isImmersive = false
+        panelAnimator.transport.reset()
         guard let window = panelWindow else { publishPanelFrame(nil); return }
         if !animated || !LockScreenManager.shared.isLocked {
             window.orderOut(nil)
@@ -334,7 +339,7 @@ class LockScreenPanelManager {
 
         let screenFrame = screen.frame
         collapsedFrame = collapsedFrame(for: screenFrame)
-        updatePanelSize(expanded: isPanelExpanded, additionalHeight: currentAdditionalHeight, animated: false, immersive: isPanelImmersive)
+        updatePanelSize(additionalHeight: currentAdditionalHeight, animated: false, immersive: isPanelImmersive)
         LockScreenTimerWidgetManager.shared.notifyMusicPanelFrameChanged(animated: false)
 
         print("[\(timestamp())] LockScreenPanelManager: realigned window due to \(reason)")
@@ -373,9 +378,10 @@ class LockScreenPanelManager {
         guard presentation.shouldBeVisible(isLocked: true, isEnabled: enabled) else {
             panelAnimator.isPresented = false
             window.orderOut(nil)
-            if FullScreenArtworkWindowManager.shared.isShowing { FullScreenArtworkWindowManager.shared.hide() }
-            panelAnimator.isExpanded = false; panelAnimator.isImmersive = false
-            isPanelExpanded = false; isPanelImmersive = false; currentAdditionalHeight = 0
+            panelAnimator.isImmersive = false
+            panelAnimator.transport.reset()
+            window.acceptsMouseMovedEvents = false
+            isPanelImmersive = false; currentAdditionalHeight = 0
             publishPanelFrame(nil)
             return
         }
@@ -390,70 +396,10 @@ class LockScreenPanelManager {
     private func targetFrame(for screenFrame: NSRect, panelSize: CGSize) -> NSRect {
         let defaultCollapsedFrame = collapsedFrame(for: screenFrame)
 
-        if FullScreenArtworkWindowManager.shared.isShowingSpotifyCanvasFallback {
-            return spotifyCanvasFallbackPanelFrame(
-                screenFrame: screenFrame,
-                defaultCollapsedFrame: defaultCollapsedFrame,
-                panelSize: panelSize
-            )
-        }
-
         let originX = defaultCollapsedFrame.midX - (panelSize.width / 2)
         return NSRect(
             x: originX,
             y: defaultCollapsedFrame.origin.y,
-            width: panelSize.width,
-            height: panelSize.height
-        )
-    }
-
-    private func spotifyCanvasFallbackPanelFrame(
-        screenFrame: NSRect,
-        defaultCollapsedFrame: NSRect,
-        panelSize: CGSize
-    ) -> NSRect {
-        let fullscreenArtworkManager = FullScreenArtworkWindowManager.shared
-        let spacing = fullscreenArtworkManager.spotifyCanvasFallbackInterItemSpacing(screenFrame: screenFrame)
-        let artworkSide = fullscreenArtworkManager.spotifyCanvasFallbackArtworkSideLength(
-            screenFrame: screenFrame,
-            panelSize: panelSize
-        )
-        if !fullscreenArtworkManager.hasVisibleFullscreenLyrics {
-            return GridSolver.fullscreenStackedPanelFrame(
-                screen: screenFrame, panelSize: panelSize, artworkSide: artworkSide, spacing: spacing)
-        }
-        let totalWidth = artworkSide + spacing + panelSize.width
-        let horizontalMargin: CGFloat = 48
-        let minGroupOriginX = screenFrame.minX + horizontalMargin
-        let maxGroupOriginX = max(screenFrame.maxX - horizontalMargin - totalWidth, minGroupOriginX)
-        let groupOriginX = min(
-            max(screenFrame.midX - (totalWidth / 2), minGroupOriginX),
-            maxGroupOriginX
-        )
-
-        let baseCenterY = screenFrame.midY
-        let largestHalfHeight = max(artworkSide, panelSize.height) / 2
-        let minCenterY = screenFrame.minY + largestHalfHeight + 56
-        var maxCenterY = screenFrame.maxY - largestHalfHeight - 84
-
-        let widgetClearance: CGFloat = 20
-        if let weatherFrame = LockScreenWeatherPanelManager.existing?.latestFrame,
-           !weatherFrame.isEmpty {
-            let weatherTopConstrainedCenterY = weatherFrame.minY - widgetClearance - largestHalfHeight
-            maxCenterY = min(maxCenterY, weatherTopConstrainedCenterY)
-        }
-        if let timerFrame = LockScreenTimerWidgetPanelManager.shared.latestFrame,
-           !timerFrame.isEmpty {
-            let timerTopConstrainedCenterY = timerFrame.minY - widgetClearance - largestHalfHeight
-            maxCenterY = min(maxCenterY, timerTopConstrainedCenterY)
-        }
-
-        let resolvedMaxCenterY = max(maxCenterY, minCenterY)
-        let centerY = min(max(baseCenterY, minCenterY), resolvedMaxCenterY)
-
-        return NSRect(
-            x: groupOriginX + artworkSide + spacing,
-            y: centerY - (panelSize.height / 2),
             width: panelSize.width,
             height: panelSize.height
         )
@@ -484,4 +430,15 @@ class LockScreenPanelManager {
 
 extension Notification.Name {
     static let atollLockScreenPanelFrameDidChange = Notification.Name("atollLockScreenPanelFrameDidChange")
+}
+
+/// Observe pointer motion already delivered to the existing lock-screen window.
+/// The window remains nonactivating and does not monitor events directed at macOS.
+private final class LockScreenPlayerWindow: NSWindow {
+    var onMouseMove: ((NSEvent) -> Void)?
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .mouseMoved { onMouseMove?(event) }
+        super.sendEvent(event)
+    }
 }

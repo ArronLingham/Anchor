@@ -148,8 +148,8 @@ struct AnchorArtworkSourceView: View {
         }
         .clipShape(AnchorCorners.rectangle(cornerRadius: cornerRadius))
         .anchorCornerContainer(radius: cornerRadius)
-        .onAppear { musicManager.setArtworkConsumer(artworkConsumerID, kind: .island, mounted: true) }
-        .onDisappear { musicManager.setArtworkConsumer(artworkConsumerID, kind: .island, mounted: false) }
+        .onAppear { musicManager.setArtworkConsumer(artworkConsumerID, mounted: true) }
+        .onDisappear { musicManager.setArtworkConsumer(artworkConsumerID, mounted: false) }
     }
 }
 
@@ -296,8 +296,6 @@ struct MusicControlsView: View {
     @Default(.showShuffleAndRepeat) private var showCustomControls
     @Default(.musicControlSlots) private var slotConfig
     @Default(.showMediaOutputControl) private var showMediaOutputControl
-    @Default(.musicSkipBehavior) private var musicSkipBehavior
-    @Default(.enableLyrics) private var enableLyrics
     private let seekInterval: TimeInterval = 10
     private let skipMagnitude: CGFloat = 6
 
@@ -321,6 +319,7 @@ struct MusicControlsView: View {
                     .zIndex(1) // Ensure it draws above the waveform scrubber
                 musicSlider
                     .zIndex(0)
+                NotchMusicProgressFooter(line: musicManager.currentLyrics, hasSession: musicManager.hasActiveSession)
             }
         }
         .padding(.top, 10)
@@ -348,35 +347,7 @@ struct MusicControlsView: View {
                 frameWidth: width
             )
             .fontWeight(.medium)
-            // Lyrics shown under the author name (same font size as author) when enabled in settings
-            if enableLyrics {
-                let transition = AnyTransition.asymmetric(
-                    insertion: .move(edge: .bottom).combined(with: .opacity),
-                    removal: .move(edge: .top).combined(with: .opacity)
-                )
 
-                let line = musicManager.currentLyrics.trimmingCharacters(in: .whitespacesAndNewlines)
-
-                if !line.isEmpty {
-                    let lyricsBinding = Binding<String>(
-                        get: { musicManager.currentLyrics },
-                        set: { _ in }
-                    )
-
-                    MarqueeText(
-                        lyricsBinding,
-                        font: .system(size: 12, weight: .regular),
-                        nsFont: .headline,
-                        textColor: .white.opacity(0.7),
-                        minDuration: 0.35,
-                        frameWidth: width
-                    )
-                    .padding(.top, 2)
-                    .id(line)
-                    .transition(transition)
-                    .animation(.easeInOut(duration: 0.32), value: line)
-                }
-            }
         }
     }
 
@@ -561,17 +532,9 @@ struct MusicControlsView: View {
     }
 
     private var displayedSlots: [MusicControlButton] {
-        if showCustomControls {
-            let normalized = slotConfig.normalized(allowingMediaOutput: showMediaOutputControl, isAppleMusicActive: isAppleMusicActive)
-            return normalized.contains(where: { $0 != .none }) ? normalized : MusicControlButton.defaultLayout
-        }
-
-        switch musicSkipBehavior {
-        case .track:
-            return MusicControlButton.minimalLayout
-        case .tenSecond:
-            return [.none, .seekBackward, .playPause, .seekForward, .none]
-        }
+        showCustomControls
+            ? slotConfig.notchLayout(allowingMediaOutput: showMediaOutputControl, isAppleMusicActive: isAppleMusicActive)
+            : MusicControlButton.minimalLayout
     }
 
     @ViewBuilder
@@ -639,24 +602,7 @@ struct MusicControlsView: View {
         case .airPlay:
             AirPlayPickerButton()
         case .lyrics:
-            // Opens the lyrics, rather than toggling the feature off.
-            //
-            // This used to be `enableLyrics.toggle()`, which reads as "show me
-            // the lyrics" and does the opposite: it disables the feature, and
-            // now also removes the Lyrics tab, so the lyrics become harder to
-            // reach by pressing the lyrics button. Turning the feature on and
-            // off belongs in Settings; the control next to the transport is a
-            // navigation control.
-            HoverButton(
-                icon: coordinator.currentView == .lyrics ? "quote.bubble.fill" : "quote.bubble",
-                iconColor: coordinator.currentView == .lyrics ? brandAccentColor : .white,
-                scale: .medium
-            ) {
-                if !enableLyrics { enableLyrics = true }
-                withAnimation(.smooth) {
-                    coordinator.currentView = coordinator.currentView == .lyrics ? .home : .lyrics
-                }
-            }
+            EmptyView()
         }
     }
 
@@ -1484,4 +1430,61 @@ final class MediaOutputVolumeViewModel: ObservableObject {
         albumArtNamespace: Namespace().wrappedValue
     )
     .environmentObject(AnchorViewModel())
+}
+
+/// Under the elapsed and end times on either notch homepage layout.
+let notchMusicProgressFooterHeight: CGFloat = 22
+
+struct NotchMusicProgressFooter: View {
+    @EnvironmentObject private var vm: AnchorViewModel
+    let line: String
+    let hasSession: Bool
+    @Default(.enableLyrics) private var enableLyrics
+    @Default(.showInlineNotchLyrics) private var showsInlineLyrics
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var showsLyrics: Bool { enableLyrics && showsInlineLyrics }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Button {
+                let show = !showsLyrics
+                showsInlineLyrics = show
+                if show && !enableLyrics { enableLyrics = true }
+            } label: {
+                Image(systemName: showsLyrics ? "quote.bubble.fill" : "quote.bubble")
+                    .foregroundStyle(.white.opacity(showsLyrics ? 0.9 : 0.56))
+                    .frame(width: 20, height: notchMusicProgressFooterHeight, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(showsLyrics ? "Hide inline lyrics" : "Show inline lyrics")
+            .help(showsLyrics ? "Hide inline lyrics" : "Show inline lyrics")
+            if showsLyrics && hasSession {
+                Text(line.trimmingCharacters(in: .whitespacesAndNewlines))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .foregroundStyle(.white.opacity(0.76))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentTransition(.opacity)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: line)
+            } else {
+                Spacer(minLength: 0)
+            }
+            Button {
+                vm.close()
+                PlayerWindowManager.shared.open()
+            } label: {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .foregroundStyle(.white.opacity(0.76))
+                    .frame(width: 24, height: notchMusicProgressFooterHeight, alignment: .trailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Open full-screen music player")
+            .help("Open full-screen music player")
+        }
+        .font(.system(size: 11, weight: .medium))
+        .frame(height: notchMusicProgressFooterHeight)
+    }
 }

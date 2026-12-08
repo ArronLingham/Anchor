@@ -45,6 +45,7 @@ struct Media: View {
     @Default(.lyricsOffsetSeconds) var lyricsOffsetSeconds
     @Default(.enableLyrics) var enableLyrics
     @Default(.lyricsVisibleLines) var lyricsVisibleLines
+    @Default(.desktopFullShowLyrics) private var fullScreenLyrics
     @Default(.waitInterval) var waitInterval
     @Default(.mediaController) var mediaController
     @ObservedObject var coordinator = AnchorViewCoordinator.shared
@@ -53,8 +54,6 @@ struct Media: View {
     @Default(.sneakPeekStyles) var sneakPeekStyles
     @Default(.enableMinimalisticUI) var enableMinimalisticUI
     @Default(.showShuffleAndRepeat) private var showShuffleAndRepeat
-    @Default(.musicSkipBehavior) private var musicSkipBehavior
-    @Default(.musicControlWindowEnabled) private var musicControlWindowEnabled
     @Default(.showSneakPeekOnTrackChange) private var showSneakPeekOnTrackChange
     @Default(.showStandardMediaControls) private var showStandardMediaControls
     @Default(.autoHideInactiveNotchMediaPlayer) private var autoHideInactiveNotchMediaPlayer
@@ -311,7 +310,7 @@ struct Media: View {
                     .settingsInfo("Adds the AirPlay/route picker button back to the customizable controls palette.")
                     MusicSlotConfigurationView()
                 } else {
-                    Text("Turn on customizable controls to rearrange media buttons.")
+                    Text("Turn on customizable controls to choose the buttons beside the transport.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 4)
@@ -320,23 +319,6 @@ struct Media: View {
                 Text("Media controls")
             }
 
-            if musicControlWindowEnabled {
-                Section {
-                    Picker("Skip buttons", selection: $musicSkipBehavior) {
-                        ForEach(MusicSkipBehavior.allCases) { behavior in
-                            Text(behavior.displayName).tag(behavior)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .settingsHighlight(id: highlightID("Skip buttons"))
-
-                    Text(musicSkipBehavior.description)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } header: {
-                    Text("Floating window panel skip behaviour")
-                }
-            }
             Section {
                 Toggle(
                     "Enable music live activity",
@@ -344,11 +326,6 @@ struct Media: View {
                 )
                 .disabled(standardControlsSuppressed)
                 .help(standardControlsSuppressed ? "Standard notch media controls are hidden while this toggle is off." : "")
-                Defaults.Toggle(key: .musicControlWindowEnabled) {
-                    Text("Show floating media controls")
-                }
-                .disabled(!coordinator.musicLiveActivityEnabled || standardControlsSuppressed)
-                .settingsInfo("Displays play/pause and skip buttons beside the notch while music is active. Disabled by default.")
                 Toggle("Enable sneak peek", isOn: $enableSneakPeek)
                 Toggle("Show sneak peek on playback changes", isOn: $showSneakPeekOnTrackChange)
                     .disabled(!enableSneakPeek)
@@ -434,6 +411,20 @@ struct Media: View {
                 .settingsHighlight(id: highlightID("Show song title and artist in closed notch"))
             } header: {
                 Text("Media playback live activity")
+            }
+
+            Section("Full-screen music player") {
+                Toggle("Show full-screen lyrics", isOn: Binding(
+                    get: { enableLyrics && (fullScreenLyrics ?? musicManager.showLyrics) },
+                    set: { FullScreenPlayerAppearance.setLyrics($0) }))
+                    .settingsHighlight(id: highlightID("Show full-screen lyrics"))
+                Defaults.Toggle(key: .desktopFullShowTime) { Text("Show full-screen time") }
+                    .settingsHighlight(id: highlightID("Show full-screen time"))
+                Defaults.Toggle(key: .desktopFullShowDate) { Text("Show full-screen date") }
+                    .settingsHighlight(id: highlightID("Show full-screen date"))
+                Text("These settings apply to the desktop and lock-screen full-screen player.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section {

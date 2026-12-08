@@ -34,7 +34,7 @@ class AudioSpectrumVisibilityView: NSView {
     }
 
     var barColor: NSColor {
-        Defaults[.coloredSpectrogram] ? SurfaceStyle.vivid(MusicManager.shared.avgColor) : .white
+        Defaults[.coloredSpectrogram] ? MusicArtworkColor.vivid(MusicManager.shared.avgColor) : .white
     }
 
     var isVisibleForAnimation: Bool {

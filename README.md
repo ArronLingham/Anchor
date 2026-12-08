@@ -63,7 +63,7 @@ Dashboard has four tabs: **Overview**, **Productivity**, **Media**, and **System
 | --- | --- |
 | Tasks | Add and complete tasks, set priorities, and open the full list. |
 | Upcoming | See upcoming calendar events from the next seven days. |
-| Now playing | View the current track and use playback controls. |
+| Now playing | View the current track and open the full-screen player. |
 | Focus & timers | Start a focus session or countdown without leaving the dashboard. |
 | Files & clipboard | Stage files and return to saved clipboard items. |
 | Sound & display | Adjust available volume and brightness controls. |
@@ -83,7 +83,7 @@ Open it from Anchor’s menu, the notch’s dashboard button, or launcher search
 
 Search installed applications, built-in commands, Apple Shortcuts, and saved quicklinks in one interface. App matching supports prefixes, acronyms, accents, reordered words, and small typing mistakes. Exact and prefix matches take priority over usage history.
 
-Launchpad opens on Categories by default. Swipe horizontally to reach your app pages. **Add Widgets** on each page lets you place a clock, weather, calendar, reminders, or a music player there. Use **Edit Widgets** to move or resize cards. In **Settings → Launcher**, choose the opening page and a full-screen or compact presentation.
+Launchpad opens on Categories by default. Swipe horizontally to reach your app pages. **Add Widgets** on each page lets you place a clock, weather, calendar, or reminders there. Use **Edit Widgets** to move or resize cards. In **Settings → Launcher**, choose the opening page and a full-screen or compact presentation.
 
 A ring switcher provides forward and reverse application switching. Replacing macOS’s **Command-Space** or **Command-Tab** behavior is optional.
 
@@ -92,12 +92,10 @@ Create movable desktop docks with their own apps, orientation, and size. Workspa
 ### Media and per-app sound
 
 - Control supported players, including Apple Music, Spotify, and YouTube Music integrations, with artwork, progress, lyrics, and playback controls. Available actions depend on the player and integration.
-- Open the desktop music player from Dashboard or Launcher. Right-click the player to choose a size or move it to another display. Drag a window edge to resize it. **Settings → Launcher → Customize all player layouts** includes the immersive, lock-screen, and launcher layouts.
+- Open the full-screen music player from Dashboard, Launcher, Command Bar, the menu bar, or the expand button below the notch player’s end time. Right-click the desktop player to move it to a display or to show lyrics, time, or date. Those appearance settings also apply when the player is opened from the compact lock-screen panel. The full-screen player uses the song’s artwork as its background. Double-click its background on the desktop to send it behind other windows.
 - Control application volume and mute, route supported audio, and apply a 10-band equalizer, imported AutoEQ profiles, and loudness processing.
 - Choose audio devices, pin a microphone, or assign shortcuts for output switching and microphone mute.
 - Customize volume and brightness HUDs using notch, pill, circular, or vertical presentations. External-monitor controls depend on the display and connection; Lunar integration is available for supported setups.
-
-<img src="media/lock-player.jpg" alt="Compact lock-screen player with sample media and playback controls" width="520">
 
 ### Capture, write, and organize
 

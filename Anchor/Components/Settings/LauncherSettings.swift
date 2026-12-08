@@ -38,15 +38,9 @@ struct LauncherSettings: View {
     @Default(.launcherRecallSeconds) private var launcherRecallSeconds
     @Default(.launcherCustomOrder) private var launcherCustomOrder
     @Default(.launcherFolders) private var launcherFolders
-    @Default(.launcherShowVinylWidget) private var showMusicWidget
-    @Default(.launcherWidgetSize) private var musicWidgetSize
-    @Default(.playerWindowLevel) private var playerWindowLevel
-    @Default(.playerBackgroundOpacity) private var playerBackgroundOpacity
-    @Default(.lockFullBackground) private var fullPlayerBackground
 
     @State private var didClearHistory = false
     @State private var didClearIcons = false
-    @State private var showingPlayerLayoutEditor = false
 
     @Default(.enableAppSwitcher) private var enableAppSwitcher
     @Default(.launcherUsesCommandSpace) private var useCommandSpace
@@ -298,59 +292,12 @@ struct LauncherSettings: View {
                     .disabled(!enableLauncher)
                 Defaults.Toggle(key: .launcherShowRemindersWidget) { Text("Reminders") }
                     .disabled(!enableLauncher)
-                Defaults.Toggle(key: .launcherShowVinylWidget) { Text("Now playing") }
-                    .disabled(!enableLauncher)
-                    .settingsHighlight(id: highlightID("Now playing"))
-                    .settingsInfo("A music player in the launcher with playback controls and seeking.")
-                if showMusicWidget {
-                    Picker("Music player size", selection: $musicWidgetSize) {
-                        ForEach(LauncherPlayerWidget.Size.allCases, id: \.self) { size in
-                            Text(size.label).tag(size)
-                        }
-                    }
-                    Defaults.Toggle(key: .launcherAlwaysShowsControls) {
-                        Text("Always show music controls")
-                    }
-                }
             } header: {
                 Text("Widgets")
             } footer: {
                 Text("Choose the cards and controls that are useful in your launcher.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            }
-
-            Section("Desktop music player") {
-                Defaults.Toggle(key: .enablePlayerWidget) {
-                    Text("Show desktop music player")
-                }
-                Picker("Desktop position", selection: $playerWindowLevel) {
-                    ForEach(PlayerWindowLevel.allCases, id: \.self) { level in
-                        Text(level.label).tag(level)
-                    }
-                }
-                Defaults.Toggle(key: .playerUsesGlass) { Text("Glass background") }
-                Defaults.Toggle(key: .playerTintsWithAlbum) { Text("Tint from album art") }
-                LabeledContent("Background opacity") {
-                    Slider(value: $playerBackgroundOpacity, in: 0.15...1)
-                        .frame(width: 180)
-                }
-                Defaults.Toggle(key: .playerFollowsSpaces) { Text("Show on all desktops") }
-                Defaults.Toggle(key: .volumeControlsApp) { Text("Control app volume") }
-                Defaults.Toggle(key: .useCadenceLockLayouts) {
-                    Text("Use Cadence layouts on the lock screen")
-                }
-                Picker("Full-screen background", selection: $fullPlayerBackground) {
-                    Text("Blurred artwork").tag(LockFullBackground.blurredArtwork)
-                    Text("Album colour").tag(LockFullBackground.albumColour)
-                }
-                Button("Customize all player layouts…") {
-                    showingPlayerLayoutEditor = true
-                }
-                .sheet(isPresented: $showingPlayerLayoutEditor) {
-                    LayoutEditorView()
-                }
-                .settingsHighlight(id: highlightID("Customize all player layouts"))
             }
 
             Section {

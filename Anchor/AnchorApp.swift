@@ -52,8 +52,10 @@ struct AnchorApp: App {
 
         let workspace = UtilityWorkspace.shared
         workspace.onOpenDashboard = { DashboardWindowController.shared.show() }
+        workspace.onOpenFullScreenMusicPlayer = { PlayerWindowManager.shared.open() }
         workspace.menuBarExtras = { [updater = updaterController.updater] in
             AnyView(Group {
+                Button("Open Full-Screen Music Player") { PlayerWindowManager.shared.open() }
                 Menu("Workspace Modes") { WorkspaceModesMenu() }
                 Menu("Monitors") {
                     Button("Disconnect External Monitors") { ExternalMonitorController.shared.disconnectExternalMonitors() }
@@ -217,7 +219,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         PerAppAudioManager.shared.unmuteAll()
         // Saves where the user dragged the record to; the panel is torn down
         // before AppKit would autosave it.
-        PlayerWindowManager.shared.persistFrame()
         SystemOSDManager.resumeOSDUIHelperForTermination()
 
         // Cancel any pending window size updates
@@ -290,7 +291,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         if suppressed {
             vm.close()
             for model in viewModels.values { model.close() }
-            MusicControlWindowManager.hideAll()
             for panel in Array(windows.values) + (window.map { [$0] } ?? []) {
                 panel.ignoresMouseEvents = true
                 panel.alphaValue = 0
@@ -954,8 +954,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             // Creates its window only when the feature is on. The record's
             // rotation is a CABasicAnimation, so a spinning record costs this
             // process nothing per frame.
-            CadenceLayoutMigration.importIfNeeded()
-            PlayerWindowManager.shared.start()
+            Task.detached(priority: .utility) { LegacyMusicWallpaperRecovery().restoreIfNeeded() }
             BuiltInDisplayBlackoutController.shared.startRecovery()
             // Watches the audio process list through CoreAudio property
             // listeners — no timer — and re-applies any stored per-app volume,
@@ -1759,7 +1758,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // A music control panel belongs to one display. When that display goes
         // away its manager would otherwise keep a panel positioned off every
         // remaining screen.
-        MusicControlWindowManager.pruneDetachedScreens()
 
         let screensChanged =
             currentScreens.count != previousScreens?.count
@@ -1944,12 +1942,6 @@ enum MediaSurfacePreferenceMigration {
                 Defaults[.enableLockScreenMediaWidget] = true
             }
             Defaults[.cachedLockScreenMediaWidgetPreference] = nil
-        }
-        if let cached = Defaults[.cachedMusicControlWindowPreference] {
-            if cached, !Defaults[.musicControlWindowEnabled] {
-                Defaults[.musicControlWindowEnabled] = true
-            }
-            Defaults[.cachedMusicControlWindowPreference] = nil
         }
     }
 }

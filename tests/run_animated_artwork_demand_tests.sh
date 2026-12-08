@@ -8,8 +8,8 @@ from pathlib import Path
 import sys
 
 source = Path("Anchor/Managers/Media/MusicManager.swift").read_text()
-types = source[source.index("    enum ArtworkConsumer"):source.index("    enum SkipDirection")]
-methods = source[source.index("    static var lockScreenArtworkEnabled:"):source.index("    func toggleLyrics()")]
+types = source[source.index("    private enum ArtworkRequest"):source.index("    enum SkipDirection")]
+methods = source[source.index("    func setArtworkConsumer("):source.index("    func toggleLyrics()")]
 body = (types + methods).replace("private ", "")
 Path(sys.argv[1]).write_text("import Foundation\nextension ArtworkFixture {\n" + body + "}\n")
 PY

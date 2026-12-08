@@ -1,32 +1,31 @@
 import Foundation
 import CoreGraphics
+
 @main struct FullscreenLayoutTests {
     static func main() {
-        for size in [CGSize(width: 1366, height: 768), CGSize(width: 1920, height: 1080)] {
-            let original = SurfaceLayout.defaultLockFull
-            let hidden = GridSolver.fullscreenLayout(original, lyricsVisible: false)
-            let centered = GridSolver.solveFullscreen(layout: hidden, available: size, hovering: false)
-            let art = centered.elements.first { $0.placement.element == .artwork }!
-            precondition(abs(art.frame.midX - size.width / 2) < 0.01)
-            precondition(!centered.elements.contains { $0.placement.element == .lyrics })
-            let visible = GridSolver.solveFullscreen(layout: GridSolver.fullscreenLayout(original, lyricsVisible: true), available: size, hovering: false)
-            let splitArt = visible.elements.first { $0.placement.element == .artwork }!
-            let lyrics = visible.elements.first { $0.placement.element == .lyrics }!
-            precondition(splitArt.frame.midX < size.width / 2)
-            precondition(lyrics.frame.midX > size.width / 2)
-            let title = visible.elements.first { $0.placement.element == .title }!
-            precondition(abs(title.frame.midX - splitArt.frame.midX) < 0.01)
-            precondition(original.placements.contains { $0.element == .lyrics })
+        for size in [CGSize(width: 1390, height: 876), CGSize(width: 1840, height: 1000),
+                     CGSize(width: 700, height: 1200), CGSize(width: 2240, height: 590)] {
+            let bounds = CGRect(origin: .zero, size: size)
+            let centered = FullScreenPlayerLayout.frames(in: size, lyricsVisible: false)
+            let split = FullScreenPlayerLayout.frames(in: size, lyricsVisible: true)
+            let lyrics = split.lyrics!
+            precondition(centered.lyrics == nil)
+            precondition(abs(centered.artwork.midX - size.width / 2) < 0.01)
+            precondition(centered.artwork.size == split.artwork.size)
+            precondition(split.artwork.maxX < size.width / 2 && lyrics.minX > size.width / 2)
+            precondition(bounds.contains(lyrics) && bounds.contains(split.artwork))
+            precondition(lyrics.width == split.artwork.width && lyrics.minY > split.artwork.minY)
         }
-        for screen in [CGRect(x: 0, y: 0, width: 1470, height: 956), CGRect(x: -1920, y: -65, width: 1920, height: 1080)] {
-            let panel = GridSolver.fullscreenStackedPanelFrame(screen: screen, panelSize: CGSize(width: 440, height: 260), artworkSide: 300, spacing: 30)
-            let cover = GridSolver.fullscreenArtworkFrame(screen: screen, panel: panel, side: 300, spacing: 30, lyricsVisible: false)
-            precondition(abs(cover.midX - screen.midX) < 0.01)
-            precondition(abs(panel.midX - screen.midX) < 0.01)
-            precondition(cover.minY > panel.maxY && screen.contains(cover) && screen.contains(panel))
-            let split = GridSolver.fullscreenArtworkFrame(screen: screen, panel: panel, side: 300, spacing: 30, lyricsVisible: true)
-            precondition(split.maxX < panel.minX)
-        }
+
+        // Preserve the desktop artwork and lyrics positions measured before
+        // retiring the general-purpose layout editor.
+        let baseline = FullScreenPlayerLayout.frames(in: CGSize(width: 1390, height: 876), lyricsVisible: true)
+        precondition(abs(baseline.artwork.minX - 20.6) < 0.01)
+        precondition(abs(baseline.artwork.minY - 14) < 0.01)
+        precondition(abs(baseline.artwork.width - 670.4) < 0.01)
+        precondition(abs(baseline.lyrics!.minX - 699) < 0.01)
+        precondition(abs(baseline.lyrics!.minY - 51.6) < 0.01)
+
         var shake = FullScreenMouseShake()
         for i in 0..<15 {
             precondition(!shake.update(x: 40, y: 2, at: Double(i) * 0.05))
@@ -39,6 +38,6 @@ import CoreGraphics
             let detected = shake.update(x: i.isMultiple(of: 2) ? 40 : -40, y: 2, at: Double(i) * 0.08)
             precondition(detected == (i == 4))
         }
-        print("Passed fullscreen centering, lyrics split, spanning-column alignment, and saved-layout preservation")
+        print("Passed: shared full-screen layout on laptop, widescreen, portrait and ultrawide displays, plus mouse shake.")
     }
 }

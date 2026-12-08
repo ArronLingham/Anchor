@@ -45,6 +45,11 @@ struct LauncherCommand: Identifiable {
         LauncherCommand(id: "anchor.commandBar", title: "Command Bar", subtitle: "Actions, app menus, files, calculations and more", symbolName: "command", keywords: ["commands", "command bar", "palette", "actions"]) {
             UtilityWorkspace.shared.run("commandBar")
         },
+        LauncherCommand(id: "anchor.musicPlayer", title: "Open Full-Screen Music Player",
+                        subtitle: "Artwork, lyrics, and playback", symbolName: "music.note",
+                        keywords: ["music", "player", "now playing", "full screen"]) {
+            PlayerWindowManager.shared.open()
+        },
         LauncherCommand(id: "anchor.dashboard", title: "Anchor Dashboard", subtitle: "Media, sound, display, tasks and quick controls", symbolName: "square.grid.2x2", keywords: ["dashboard", "controls", "hub"]) {
             DashboardWindowController.shared.show()
         },

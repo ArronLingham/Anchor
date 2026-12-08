@@ -3,9 +3,37 @@ import AppKit
 /// Persist layout against the display UUID, which survives rearranging displays.
 struct LauncherWidgetProfile: Codable, Equatable {
     enum Widget: String, CaseIterable, Identifiable {
-        case clock, weather, calendar, reminders, music
+        case clock, weather, calendar, reminders
 
         var id: Self { self }
+    }
+
+    enum Size: CaseIterable, Hashable {
+        case compact, regular, wide
+
+        var width: CGFloat {
+            switch self {
+            case .compact: return 150
+            case .regular: return 220
+            case .wide: return 300
+            }
+        }
+
+        var profileValue: Int {
+            switch self {
+            case .compact: return 0
+            case .regular: return 1
+            case .wide: return 2
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .compact: return String(localized: "Compact")
+            case .regular: return String(localized: "Regular")
+            case .wide: return String(localized: "Wide")
+            }
+        }
     }
 
     static let widgets = Widget.allCases.map(\.rawValue)
@@ -55,6 +83,8 @@ struct LauncherWidgetProfile: Codable, Equatable {
         var profile = profiles[screen] ?? Self()
         var seen = Set<String>()
         profile.order = (profile.order + widgets).filter { widgets.contains($0) && seen.insert($0).inserted }
+        profile.sizes = profile.sizes.filter { widgets.contains($0.key) }
+        profile.pages = profile.pages.filter { widgets.contains($0.key) }
         return profile
     }
 

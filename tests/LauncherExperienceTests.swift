@@ -31,11 +31,11 @@ import Foundation
         precondition(!LunarDisplayRecoveryState.refreshSucceeded(Data("Unknown command\n".utf8)))
 
         var laptop = LauncherWidgetProfile()
-        laptop.order = ["music", "reminders", "calendar", "weather", "clock"]
-        laptop.sizes = ["music": 2, "calendar": 0]
+        laptop.order = ["reminders", "calendar", "weather", "clock"]
+        laptop.sizes = ["calendar": 0]
         var storage = laptop.saving(in: Data(), screen: "laptop")
         var monitor = LauncherWidgetProfile()
-        monitor.sizes = ["music": 0]
+        monitor.sizes = ["clock": 0]
         storage = monitor.saving(in: storage, screen: "monitor")
         precondition(LauncherWidgetProfile.load(storage, screen: "laptop") == laptop)
         precondition(LauncherWidgetProfile.load(storage, screen: "monitor") == monitor)
@@ -44,18 +44,18 @@ import Foundation
         laptop.order = ["music", "music", "removed"]
         storage = laptop.saving(in: storage, screen: "laptop")
         let repaired = LauncherWidgetProfile.load(storage, screen: "laptop")
-        precondition(repaired.order.count == 5 && Set(repaired.order).count == 5 && repaired.order.first == "music")
+        precondition(repaired.order == LauncherWidgetProfile.widgets)
         let legacy = Data("""
-        {"laptop":{"order":["music","reminders","calendar","weather","clock"],"sizes":{"clock":2}}}
+        {"laptop":{"order":["music","reminders","calendar","weather","clock"],"sizes":{"clock":2,"music":1},"pages":{"music":0}}}
         """.utf8)
         var placed = LauncherWidgetProfile.load(legacy, screen: "laptop")
-        precondition(placed.order.first == "music" && placed.sizes["clock"] == 2)
+        precondition(placed.order.first == "reminders" && placed.sizes == ["clock": 2])
         precondition(placed.pages.isEmpty)
         precondition(placed.page(for: .clock, appPageCount: 3, showCategories: true) == -1)
         precondition(placed.page(for: .clock, appPageCount: 3, showCategories: false) == 0)
-        placed.pages = ["clock": -1, "weather": 2, "music": 0]
-        placed.swapWidgets(.weather, .music)
-        precondition(placed.order == ["weather", "reminders", "calendar", "music", "clock"])
+        placed.pages = ["clock": -1, "weather": 2]
+        placed.swapWidgets(.weather, .reminders)
+        precondition(placed.order == ["weather", "calendar", "reminders", "clock"])
         precondition(placed.page(for: .weather, appPageCount: 3, showCategories: true) == 2)
         precondition(placed.page(for: .weather, appPageCount: 2, showCategories: true) == 1)
         precondition(placed.page(for: .weather, appPageCount: 0, showCategories: true) == -1)

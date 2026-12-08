@@ -39,8 +39,6 @@ struct LauncherWidgetShelf: View {
     @Default(.enableCalendarEvents) private var calendarEventsEnabled
     @Default(.launcherShowCalendarWidget) private var showCalendar
     @Default(.launcherShowRemindersWidget) private var showReminders
-    @Default(.launcherShowVinylWidget) private var showMusic
-    @Default(.launcherWidgetSize) private var defaultMusicSize
 
     private typealias Kind = LauncherWidgetProfile.Widget
 
@@ -52,7 +50,6 @@ struct LauncherWidgetShelf: View {
         case .weather: return showWeather
         case .calendar: return calendarEventsEnabled && showCalendar
         case .reminders: return showReminders
-        case .music: return showMusic
         }
     }
 
@@ -76,7 +73,7 @@ struct LauncherWidgetShelf: View {
                 LauncherWidgetFlow(spacing: 12) {
                     ForEach(visible) { kind in
                         let size = size(for: kind, in: layout)
-                        widgetTile(kind, size: size)
+                        widgetTile(kind)
                             .layoutValue(key: LauncherWidgetWidth.self, value: size.width)
                     }
                 }
@@ -143,7 +140,7 @@ struct LauncherWidgetShelf: View {
             get: { size(for: kind, in: profile) },
             set: { size in update { $0.sizes[kind.rawValue] = size.profileValue } }
         )) {
-            ForEach(LauncherPlayerWidget.Size.allCases, id: \.self) { size in
+            ForEach(LauncherWidgetProfile.Size.allCases, id: \.self) { size in
                 Text(size.label).tag(size)
             }
         }
@@ -182,16 +179,16 @@ struct LauncherWidgetShelf: View {
         update { $0.swapWidgets(kind, visible[index]) }
     }
 
-    private func size(for kind: Kind, in layout: LauncherWidgetProfile) -> LauncherPlayerWidget.Size {
+    private func size(for kind: Kind, in layout: LauncherWidgetProfile) -> LauncherWidgetProfile.Size {
         switch layout.sizes[kind.rawValue] {
         case 0: return .compact
         case 1: return .regular
         case 2: return .wide
-        default: return kind == .music ? defaultMusicSize : .regular
+        default: return .regular
         }
     }
 
-    private func widgetTile(_ kind: Kind, size: LauncherPlayerWidget.Size) -> some View {
+    private func widgetTile(_ kind: Kind) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             if arranging {
                 Label(kind.title, systemImage: "line.3.horizontal")
@@ -205,7 +202,7 @@ struct LauncherWidgetShelf: View {
                     .onDrag { LauncherWidgetDrop.itemProvider(for: kind, profileID: profileID) }
                     .help("Drag to another widget or a page marker")
             }
-            widget(kind, size: size)
+            widget(kind)
         }
         .overlay {
             if arranging && dropTarget == kind {
@@ -240,16 +237,12 @@ struct LauncherWidgetShelf: View {
         )
     }
 
-    @ViewBuilder private func widget(_ kind: Kind, size: LauncherPlayerWidget.Size) -> some View {
+    @ViewBuilder private func widget(_ kind: Kind) -> some View {
         switch kind {
         case .clock: LauncherClockWidget(isPageActive: isPageActive)
         case .weather: LauncherWeatherWidget(isPageActive: isPageActive)
         case .calendar: LauncherCalendarWidget(isPageActive: isPageActive)
         case .reminders: LauncherRemindersWidget(isPageActive: isPageActive)
-        case .music: LauncherPlayerWidget(size: size, isPageActive: isPageActive, onOpen: {
-            PlayerWindowManager.shared.open()
-        })
-        .help("Open the desktop player")
         }
     }
 }
@@ -347,7 +340,6 @@ private extension LauncherWidgetProfile.Widget {
         case .weather: return String(localized: "Weather")
         case .calendar: return String(localized: "Calendar")
         case .reminders: return String(localized: "Reminders")
-        case .music: return String(localized: "Now Playing")
         }
     }
 
@@ -357,7 +349,6 @@ private extension LauncherWidgetProfile.Widget {
         case .weather: return .launcherShowWeatherWidget
         case .calendar: return .launcherShowCalendarWidget
         case .reminders: return .launcherShowRemindersWidget
-        case .music: return .launcherShowVinylWidget
         }
     }
 }
