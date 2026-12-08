@@ -37,7 +37,7 @@ public struct UtilityLibraryView: View {
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Quick Panel") { workspace.showPanel() }
+                    Button("Control Centre") { workspace.showPanel() }
                 }
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)

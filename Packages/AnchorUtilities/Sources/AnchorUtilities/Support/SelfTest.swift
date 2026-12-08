@@ -100,67 +100,26 @@ enum SelfTest {
         }
         UtilityPreferences.standard.removeObject(forKey: "selftest")
 
+        let mark = AnchorMenuBarGlyph.mark()
+        if mark.size != AnchorMenuBarGlyph.pointSize || !mark.isTemplate || inkTouchesEdge(of: mark) {
+            failures.append("Anchor's template symbol must fit its menu bar slot")
+        }
         for style in KeepAwakeActiveIcon.allCases {
-            guard let image = BlackHoleGlyph.activeImage(style: style, tint: .orange) else {
-                failures.append("Keep Awake icon \(style.rawValue)")
+            guard let image = AnchorMenuBarGlyph.activeImage(style: style, tint: .orange) else {
+                failures.append("Missing Keep Awake status symbol: \(style.rawValue)")
                 continue
             }
-            if image.size != BlackHoleGlyph.pointSize {
-                failures.append("Keep Awake icon size \(style.rawValue)")
-            }
-            // image.size stays correct even when the symbol inside it is scaled
-            // too large, so an overflow only shows as ink clipped by the canvas.
-            if inkTouchesEdge(of: image) {
-                failures.append("Keep Awake icon \(style.rawValue) is clipped by its canvas")
+            if image.size.height != mark.size.height || image.size.width < mark.size.width {
+                failures.append("Keep Awake status symbol must retain the Anchor mark: \(style.rawValue)")
             }
         }
-
-        // A symbol chosen for the menu bar shares the active symbols' canvas,
-        // so every one the gallery offers must fit it; a name this Mac lacks
-        // must leave the mark, never an empty item.
-        for name in Defaults.menuBarIconGallery {
-            guard let symbol = BlackHoleGlyph.customMark(named: name) else {
-                failures.append("menu bar gallery symbol \(name)")
-                continue
-            }
-            if symbol.size != BlackHoleGlyph.pointSize || inkTouchesEdge(of: symbol) {
-                failures.append("menu bar gallery symbol \(name) does not fit its canvas")
-            }
-        }
-        let missingSymbol = "vorssaint.missing.symbol"
-        if BlackHoleGlyph.customMark(named: missingSymbol) != nil
-            || BlackHoleGlyph.mark(symbolName: missingSymbol) !== BlackHoleGlyph.mark(symbolName: "") {
-            failures.append("unknown menu bar symbol does not fall back to the glyph")
-        }
-
-        // Tools/MakeIcon.swift writes the glyph PNGs at BlackHoleGlyph.pointSize.
-        // Changing the canvas in one and not the other would squash the glyph.
-        // Asked for with no symbol name, since the glyph in use may be a
-        // symbol chosen in the menu bar settings.
-        if Bundle.main.url(forResource: "MenuBarIcon", withExtension: "png") == nil {
-            warnings.append("menu bar glyph asset not bundled")
-        } else if let rep = BlackHoleGlyph.mark(symbolName: "")?
-            .representations.min(by: { $0.pixelsWide < $1.pixelsWide }) {
-            if rep.pixelsWide != Int(BlackHoleGlyph.pointSize.width)
-                || rep.pixelsHigh != Int(BlackHoleGlyph.pointSize.height) {
-                failures.append("menu bar glyph is \(rep.pixelsWide)×\(rep.pixelsHigh) px at 1x, "
-                                + "expected \(Int(BlackHoleGlyph.pointSize.width))×"
-                                + "\(Int(BlackHoleGlyph.pointSize.height))")
-            }
-        } else {
-            failures.append("menu bar glyph representations")
-        }
-
-        for warning in warnings {
-            print("SELFTEST WARNING: \(warning)")
-        }
+        for warning in warnings { print("SELFTEST WARNING: \(warning)") }
         if failures.isEmpty {
             print("SELFTEST OK")
             exit(0)
-        } else {
-            print("SELFTEST FAILED: \(failures.joined(separator: ", "))")
-            exit(1)
         }
+        print("SELFTEST FAILED: \(failures.joined(separator: ", "))")
+        exit(1)
     }
 
     /// Whether any visible pixel of `image` sits on its outermost row or column.

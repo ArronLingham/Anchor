@@ -17,6 +17,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
+import AnchorUtilities
 import AppKit
 import Combine
 import Defaults
@@ -188,6 +189,7 @@ final class MenuBarShrinkManager: NSResponder, ObservableObject {
     /// Must run *before* the scene builds, so AppKit reads the corrected value
     /// when it creates the status items.
     static func keepOwnIconOnVisibleSide() {
+        let anchorItem = UtilityWorkspace.prepareMenuBarPlacement()
         guard Defaults[.enableMenuBarShrink] else { return }
 
         // Read current chevron position or default to 1 (left of position 0)
@@ -205,9 +207,8 @@ final class MenuBarShrinkManager: NSResponder, ObservableObject {
             StatusItemDefaults[.preferredPosition, Self.alwaysHiddenExpanderAutosaveName] = alwaysHiddenPos + 0.01
         }
 
-        // If Anchor's own icon (Item-0) has no position saved yet, seed it on the visible side (0)
-        if Defaults[.menubarIcon] && StatusItemDefaults[.preferredPosition, "Item-0"] == nil {
-            StatusItemDefaults[.preferredPosition, "Item-0"] = 0
+        if Defaults[.menubarIcon] && StatusItemDefaults[.preferredPosition, anchorItem] == nil {
+            StatusItemDefaults[.preferredPosition, anchorItem] = 0
         }
     }
 

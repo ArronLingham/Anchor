@@ -28,7 +28,6 @@ struct MenuBarSettings: View {
     @Default(.menuBarAlwaysHiddenSection) private var alwaysHidden
     @Default(.menuBarExpandOnHover) private var expandOnHover
 
-    @ObservedObject private var monitoring = UtilitySystemStats.shared
     @StateObject private var arranger = MenuBarItemArranger()
 
     @ObservedObject private var manager = MenuBarShrinkManager.shared
@@ -40,29 +39,20 @@ struct MenuBarSettings: View {
     var body: some View {
         Form {
             Section {
-                Defaults.Toggle(key: .menuBarShowCPU) {
-                    Text("Show CPU")
+                Defaults.Toggle(key: .menubarIcon) { Text("Menubar icon") }
+                    .settingsHighlight(id: highlightID("Menubar icon"))
+                Button("Configure Control Centre…") {
+                    UtilityWorkspace.shared.showMenuBarPanelSettings()
                 }
-                .settingsHighlight(id: highlightID("Show CPU"))
-
-                Defaults.Toggle(key: .menuBarShowMemory) {
-                    Text("Show memory")
+                .settingsHighlight(id: highlightID("Configure Control Centre"))
+                Button("Configure pinned metrics…") {
+                    UtilityWorkspace.shared.showSettings(at: FeatureSettingsDestination(.monitor))
                 }
-                .settingsHighlight(id: highlightID("Show memory"))
-
-                Defaults.Toggle(key: .menuBarShowNetwork) {
-                    Text("Show network throughput")
-                }
-                .settingsHighlight(id: highlightID("Show network throughput"))
-                Toggle("Keep monitoring when panels are closed", isOn: Binding(
-                    get: { monitoring.backgroundMonitoringEnabled },
-                    set: { monitoring.setBackgroundMonitoringEnabled($0) }))
+                .settingsHighlight(id: highlightID("Configure pinned metrics"))
             } header: {
-                Text("Live readout")
+                Text("Anchor")
             } footer: {
-                Text("Live readings share the Stats panel’s sampler. By default they pause when the panel closes. Enable closed-panel monitoring above to keep menu bar readings and background alerts active. Sampling stops while the display sleeps.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                Text("Click the anchor for Control Centre. Right-click for quick actions. Pinned metrics can open their own detail views.")
             }
 
             Section {

@@ -27,7 +27,6 @@ final class MenuPanelFocus: ObservableObject {
     @Published private(set) var activeMetric: MetricDetailKind?
     @Published private(set) var isSwitchingMetricAnchor = false
     @Published private(set) var popoverIsVisible = false
-    @Published private(set) var maximumContentHeight: CGFloat?
     private var serial = 0
 
     private init() {}
@@ -58,11 +57,6 @@ final class MenuPanelFocus: ObservableObject {
         isSwitchingMetricAnchor = switching
     }
 
-    func setMaximumContentHeight(_ height: CGFloat) {
-        guard maximumContentHeight != height else { return }
-        maximumContentHeight = height
-    }
-
     func setPopoverVisible(_ visible: Bool) {
         guard popoverIsVisible != visible else { return }
         popoverIsVisible = visible
@@ -71,13 +65,69 @@ final class MenuPanelFocus: ObservableObject {
 
 /// Content of the menu bar popover: keep-awake controls, the volume mixer and
 /// the system monitor.
+/// The same labeled destinations are drawn in the panel and its settings preview.
+struct MenuPanelDirectory: View {
+    let sections: [PanelSectionID]
+    let selection: PanelSectionID?
+    let select: (PanelSectionID) -> Void
+    @ObservedObject private var l10n = L10n.shared
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible())], spacing: 6) {
+            ForEach(sections) { id in
+                MenuPanelDestinationButton(title: id.title(l10n.s), symbol: id.symbolName,
+                                           selected: selection == id) { select(id) }
+            }
+        }
+    }
+}
+
+private struct MenuPanelDestinationButton: View {
+    let title: String
+    let symbol: String
+    var emphasized = false
+    var selected = false
+    let action: () -> Void
+    @State private var hovered = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: symbol).font(.system(size: 12, weight: .semibold))
+                    .frame(width: 16)
+                    .accessibilityHidden(true)
+                Text(title).font(.system(size: 11, weight: .medium))
+                    .lineLimit(1).minimumScaleFactor(0.78).truncationMode(.tail)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 33)
+            .contentShape(RoundedRectangle(cornerRadius: 7))
+            .background(emphasized ? AnchorPalette.accent : .white.opacity(selected || hovered ? 0.14 : 0.07),
+                        in: RoundedRectangle(cornerRadius: 7))
+            .overlay {
+                RoundedRectangle(cornerRadius: 7)
+                    .strokeBorder(focused ? .white.opacity(0.85) : .white.opacity(0.07), lineWidth: 1)
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.white)
+        .focused($focused)
+        .onHover { hovered = $0 }
+        .accessibilityLabel(title)
+        .help(title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
 struct MenuPanelView: View {
     var notchSize: CGSize? = nil
     @ObservedObject private var l10n = L10n.shared
-    @ObservedObject private var updates = UpdateService.shared
     @ObservedObject private var panelFocus = MenuPanelFocus.shared
     @ObservedObject private var features = FeatureRuntime.shared
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(DefaultsKey.monitorShowMixer, store: UtilityPreferences.standard) private var showMixer = true
     @AppStorage(DefaultsKey.monitorShowSystem, store: UtilityPreferences.standard) private var showSystem = true
     @AppStorage(DefaultsKey.monitorShowNetwork, store: UtilityPreferences.standard) private var showNetwork = true
@@ -93,25 +143,10 @@ struct MenuPanelView: View {
     @AppStorage(DefaultsKey.panelShowWallpaper, store: UtilityPreferences.standard) private var showWallpaper = true
     @AppStorage(DefaultsKey.panelSectionOrder, store: UtilityPreferences.standard) private var sectionOrderRaw = ""
     @State private var navigableContentHeight: CGFloat = 0
-    @State private var metricContentHeight: CGFloat = 0
-    @State private var updateBannerHeight: CGFloat = 0
     @State private var selectedSection: PanelSectionID = PanelLayout.order.first ?? .keepAwake
     @State private var selectedMetric: MetricDetailKind?
+    @State private var showsSection = false
     @FocusState private var focusedSection: PanelSectionID?
-
-    /// Cap the panel to the usable screen height so it never overflows the menu
-    /// bar; taller content scrolls inside. Measured against the display the
-    /// menu bar icon is on, which is not always the one holding the key window.
-    /// The popover's window is the panel plus 13 pt for the arrow and 13 pt
-    /// below it, and a window taller than the usable height makes AppKit open
-    /// the popover beside the icon instead of under it. The cap leaves those
-    /// 26 pt and 2 more.
-    private var maxHeight: CGFloat {
-        if let maximum = panelFocus.maximumContentHeight { return maximum }
-        let anchored = PanelInteractionState.shared.anchorScreen
-            .flatMap { anchor in anchor.isStillAttached ? anchor : nil }
-        return max(360, ((anchored ?? NSScreen.withMenuBar)?.visibleFrame.height ?? 760) - 28)
-    }
 
     var body: some View {
         Group {
@@ -139,11 +174,6 @@ struct MenuPanelView: View {
         .onChange(of: monitorNeeds) { _, _ in
             syncMonitorSampling()
         }
-        .onChange(of: updates.state) { _, state in
-            if !state.showsMenuPanelBanner {
-                updateBannerHeight = 0
-            }
-        }
         .onChange(of: panelFocus.request) { _, request in
             applyFocus(request)
         }
@@ -156,6 +186,7 @@ struct MenuPanelView: View {
         if let selectedMetric {
             return selectedMetric.monitorNeeds
         }
+        guard notchSize != nil || showsSection else { return .none }
         switch activeSection {
         case .system: return SystemMonitorPanelNeeds(system: true)
         case .network: return SystemMonitorPanelNeeds(network: true)
@@ -166,6 +197,7 @@ struct MenuPanelView: View {
     }
 
     private func syncMonitorSampling() {
+        guard notchSize != nil || panelFocus.popoverIsVisible else { return }
         SystemMonitor.shared.setMenuPanelNeeds(monitorNeeds)
     }
 
@@ -174,12 +206,15 @@ struct MenuPanelView: View {
         switch request.target {
         case .normal:
             selectedMetric = nil
+            showsSection = false
         case .section(let section):
             guard isSectionVisible(section) else { return }
             selectedMetric = nil
+            showsSection = true
             selectedSection = section
             focusedSection = section
         case .metric(let metric):
+            showsSection = false
             focusedSection = nil
             selectedMetric = metric
             selectedSection = metric.panelSection
@@ -196,7 +231,7 @@ struct MenuPanelView: View {
                 else { sectionNavigation }
             }
             .frame(height: 38)
-            OverlayScrollView(measuredHeight: $navigableContentHeight) {
+            ScrollView {
                 Group {
                     if let selectedMetric { MetricDetailView(kind: selectedMetric) }
                     else if visibleSections.isEmpty { noControlsPlaceholder }
@@ -215,27 +250,133 @@ struct MenuPanelView: View {
     private var navigablePanel: some View {
         VStack(alignment: .leading, spacing: 12) {
             UpdateBanner()
-                .reportHeight($updateBannerHeight)
-            header
-            sectionNavigation
+            controlCentreHeader
+            if showsSection, !visibleSections.isEmpty {
+                detailHeading(title: activeSection.title(l10n.s), symbol: activeSection.symbolName, back: showOverview)
+            }
 
             OverlayScrollView(measuredHeight: $navigableContentHeight) {
-                VStack(alignment: .leading, spacing: 12) {
-                    if visibleSections.isEmpty {
-                        noControlsPlaceholder
-                    } else {
+                Group {
+                    if showsSection, !visibleSections.isEmpty {
                         section(for: activeSection, collapsible: false)
+                    } else {
+                        VStack(alignment: .leading, spacing: 12) {
+                            quickAccess
+                            if visibleSections.isEmpty { noControlsPlaceholder }
+                            else { MenuPanelDirectory(sections: visibleSections, selection: nil, select: openSection) }
+                        }
                     }
                 }
                 .frame(width: 308)
             }
-            .frame(width: 308, height: navigableScrollHeight)
+            .id(showsSection ? activeSection.rawValue : "overview")
+            .frame(maxHeight: .infinity)
 
-            footer
+            Divider().overlay(.white.opacity(0.07))
+            controlCentreFooter
         }
         .padding(12)
-        .frame(width: 332, height: navigablePanelHeight)
-        .panelGlassSurface()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(AnchorPalette.charcoal)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var controlCentreHeader: some View {
+        HStack(spacing: 9) {
+            MenuBarGlyph().frame(width: 19, height: 19)
+                .padding(5)
+                .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityHidden(true)
+            Text("Anchor").font(.system(size: 15, weight: .semibold))
+            Spacer()
+            Text("Control Centre")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.white.opacity(0.65))
+        }
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private var quickAccess: some View {
+        HStack(spacing: 8) {
+            if let dashboard = UtilityWorkspace.shared.onOpenDashboard {
+                MenuPanelDestinationButton(title: "Dashboard", symbol: "rectangle.grid.2x2",
+                                           emphasized: true) {
+                    appDelegate()?.closePopover(preservingNotch: true)
+                    dashboard()
+                }
+            }
+            if AppFeature.commandBar.isAvailable {
+                MenuPanelDestinationButton(title: "Command Bar", symbol: "command") {
+                    appDelegate()?.closePopover(preservingNotch: true)
+                    UtilityWorkspace.shared.run("commandBar")
+                }
+            }
+        }
+    }
+
+    private func openSection(_ section: PanelSectionID) {
+        if !reduceMotion {
+            withAnimation(.easeInOut(duration: 0.16)) { showSection(section) }
+        } else { showSection(section) }
+    }
+
+    private func showSection(_ section: PanelSectionID) {
+        navigableContentHeight = 0
+        selectedSection = section
+        showsSection = true
+    }
+
+    private func showOverview() {
+        navigableContentHeight = 0
+        showsSection = false
+    }
+
+    private func detailHeading(title: String, symbol: String, back: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Button(action: back) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                    .background(.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 7))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Back to overview")
+            Label(title, systemImage: symbol)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var controlCentreFooter: some View {
+        HStack {
+            Button {
+                let destination = PanelInteractionState.shared.hostedSettingsPage.map { FeatureSettingsDestination($0) }
+                    ?? FeatureSettingsDestination(.general, sectionAnchor: .panelConfiguration)
+                UtilityWorkspace.shared.showSettings(at: destination)
+            } label: {
+                Label(l10n.s.panelSettings, systemImage: "gearshape")
+            }
+            .buttonStyle(.plain)
+            Spacer()
+            Menu {
+                Button("Features & Tools") { UtilityWorkspace.shared.showLibrary() }
+                UtilityWorkspace.shared.menuBarExtras?()
+                Divider()
+                Button("Restart Anchor") { UtilityWorkspace.shared.restartToReleaseMemory() }
+                Button(l10n.s.panelQuit, role: .destructive) { NSApp.terminate(nil) }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .frame(width: 20, height: 20)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityLabel("More Anchor actions")
+        }
+        .font(.system(size: 12, weight: .medium))
+        .frame(height: 28)
     }
 
     private var noControlsPlaceholder: some View {
@@ -249,23 +390,26 @@ struct MenuPanelView: View {
     private var metricPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
             UpdateBanner()
-                .reportHeight($updateBannerHeight)
-            header
-
+            controlCentreHeader
             if let selectedMetric {
-                metricNavigationHeader(selectedMetric)
-                OverlayScrollView(measuredHeight: $metricContentHeight) {
-                    MetricDetailView(kind: selectedMetric)
-                        .frame(width: 308)
+                detailHeading(title: selectedMetric.title(l10n.s), symbol: selectedMetric.symbolName) {
+                    self.selectedMetric = nil
+                    MenuPanelFocus.shared.clearMetricFocus()
+                    showOverview()
                 }
-                .frame(width: 308, height: metricScrollHeight)
+                ScrollView {
+                    MetricDetailView(kind: selectedMetric).frame(width: 308)
+                }
+                .id(selectedMetric)
+                .frame(maxHeight: .infinity)
             }
-
-            footer
+            Divider().overlay(.white.opacity(0.07))
+            controlCentreFooter
         }
         .padding(12)
-        .frame(width: 332, height: metricPanelHeight)
-        .panelGlassSurface()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(AnchorPalette.charcoal)
+        .environment(\.colorScheme, .dark)
     }
 
     /// The major sections in the user's saved order. Reading `sectionOrderRaw`
@@ -283,59 +427,6 @@ struct MenuPanelView: View {
 
     private var activeSection: PanelSectionID {
         visibleSections.contains(selectedSection) ? selectedSection : (visibleSections.first ?? .keepAwake)
-    }
-
-    private var navigableScrollHeight: CGFloat {
-        let measured = navigableContentHeight == 0 ? estimatedNavigableContentHeight : navigableContentHeight
-        return min(measured, max(80, maxHeight - navigableChromeHeight))
-    }
-
-    private var navigablePanelHeight: CGFloat {
-        min(maxHeight, max(220, navigableScrollHeight + navigableChromeHeight))
-    }
-
-    private var metricScrollHeight: CGFloat {
-        let measured = metricContentHeight == 0 ? estimatedMetricContentHeight : metricContentHeight
-        return min(measured, max(80, maxHeight - navigableChromeHeight))
-    }
-
-    private var metricPanelHeight: CGFloat {
-        min(maxHeight, max(220, metricScrollHeight + navigableChromeHeight))
-    }
-
-    private var navigableChromeHeight: CGFloat {
-        let bannerHeight = updates.state.showsMenuPanelBanner
-            ? (max(updateBannerHeight, 48) + 12)
-            : 0
-        return 180 + bannerHeight
-    }
-
-    private var estimatedNavigableContentHeight: CGFloat {
-        switch activeSection {
-        case .keepAwake: return 250
-        case .brightness: return 140
-        case .mixer: return 250
-        case .system: return 460
-        case .network: return 190
-        case .disk: return 360
-        case .power: return 170
-        case .fanControl: return 220
-        case .utilities: return 500
-        case .controls: return 360
-        case .toggles: return 420
-        case .wallpaper: return 480
-        }
-    }
-
-    private var estimatedMetricContentHeight: CGFloat {
-        guard let selectedMetric else { return 320 }
-        switch selectedMetric {
-        case .cpu, .gpu, .memory: return 430
-        case .network: return 330
-        case .disk: return 360
-        case .battery, .power: return 360
-        case .fan, .connectedDevices: return 240
-        }
     }
 
     /// Renders the section for an id, honoring its "show in panel" toggle. Each
@@ -462,17 +553,9 @@ struct MenuPanelView: View {
         }
     }
 
-    /// Starts cleaning mode and closes the panel so the lock overlay is the only
-    /// thing on screen. The footer button and the right-click menu both call this.
     private func startCleaning() {
-        // Close the panel first so, if activate() has to show the Accessibility
-        // alert, it isn't stranded on top of the still-open panel.
         appDelegate()?.closePopover()
         CleaningModeManager.activationRequest()?()
-    }
-
-    private var header: some View {
-        MenuPanelHeader()
     }
 
     private var footer: some View {
@@ -523,53 +606,7 @@ struct MenuPanelView: View {
     }
 }
 
-private struct MenuPanelHeader: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject private var l10n = L10n.shared
-
-    var body: some View {
-        ZStack {
-            BrandMark(width: 48, tint: markTint)
-                .frame(height: 28)
-                .accessibilityHidden(true)
-
-            if AppInfo.isBeta {
-                HStack {
-                    Text(l10n.s.betaBadgeLabel.uppercased())
-                        .font(.system(size: 9, weight: .bold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.18))
-                        .foregroundStyle(.orange)
-                        .clipShape(Capsule())
-
-                    Spacer()
-
-                    Button {
-                        appDelegate()?.openFeedbackWindow()
-                    } label: {
-                        Image(systemName: "bubble.left.and.text.bubble.right")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .padding(4)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(FeatureStrings.feedback(l10n.language).openButton)
-                }
-            }
-        }
-        .frame(height: 28)
-        .padding(.vertical, 4)
-        .frame(maxWidth: .infinity)
-    }
-
-    private var markTint: Color {
-        AnchorPalette.text(for: colorScheme)
-    }
-}
-
-private enum UtilityPanelItem: String, PanelOrderItem, Identifiable {
+enum UtilityPanelItem: String, PanelOrderItem, Identifiable {
     // Case order IS the default panel order (PanelLayout.itemOrder falls back
     // to allCases). Screenshot leads in 3.1.13; existing orders that predate it
     // are migrated once without disturbing the rest of the user's layout.

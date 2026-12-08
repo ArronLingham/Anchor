@@ -38,7 +38,8 @@ struct MenuBarMetricsPreview: View {
     @AppStorage(DefaultsKey.temperatureUnit, store: UtilityPreferences.standard) private var temperatureUnit = TemperatureUnit.celsius.rawValue
     @AppStorage(DefaultsKey.networkSpeedUnit, store: UtilityPreferences.standard) private var networkSpeedUnit = NetworkSpeedUnit.bytes
     @AppStorage(DefaultsKey.menuBarMetricSpacing, store: UtilityPreferences.standard) private var metricSpacing = "standard"
-    @AppStorage(DefaultsKey.menuBarHideIconWithMetrics, store: UtilityPreferences.standard) private var hideIconWithMetrics = false
+    @AppStorage("menubarIcon", store: .standard) private var showsAnchor = true
+    @AppStorage(DefaultsKey.notchHidesMenuBarIcon, store: UtilityPreferences.standard) private var islandHidesAnchor = false
     @AppStorage(DefaultsKey.menuBarSeparateMetrics, store: UtilityPreferences.standard) private var separateMetrics = false
     @ObservedObject private var l10n = L10n.shared
 
@@ -67,10 +68,8 @@ struct MenuBarMetricsPreview: View {
                 .map { MenuBarRenderer.lines(for: monitor.snapshot, metrics: $0.metrics) }
                 .filter { !$0.isEmpty }
             : []
-        // The steady state of the hide option: a pending update, a running
-        // Keep Awake or a muted microphone brings the real icon back, and the
-        // preview does not pretend to know about any of them.
-        let iconHidden = hideIconWithMetrics && (!lines.isEmpty || !items.isEmpty)
+        let iconHidden = MenuBarSpacingSupport.hidesAnchorSymbol(explicitlyVisible: showsAnchor,
+            islandTakesOver: islandHidesAnchor && NotchSupport.isEnabled(), hasSignal: false)
 
         HStack(spacing: 12) {
             Spacer()
@@ -87,8 +86,8 @@ struct MenuBarMetricsPreview: View {
                 HStack(spacing: 5) {
                     if !iconHidden {
                         glyph
-                            .frame(width: BlackHoleGlyph.pointSize.width,
-                                   height: BlackHoleGlyph.pointSize.height)
+                            .frame(width: AnchorMenuBarGlyph.pointSize.width,
+                                   height: AnchorMenuBarGlyph.pointSize.height)
                     }
                     if !lines.isEmpty {
                         linesView(lines)
@@ -344,13 +343,6 @@ struct MenuBarMetricsPreview: View {
     }
 
     private var glyph: some View {
-        Group {
-            if let image = BlackHoleGlyph.image(active: true) {
-                Image(nsImage: image).renderingMode(.template)
-            } else {
-                Image(systemName: "circle.fill")
-            }
-        }
-        .foregroundStyle(.white)
+        MenuBarGlyph().foregroundStyle(.white)
     }
 }

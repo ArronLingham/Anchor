@@ -4,10 +4,10 @@
 import AppKit
 import Combine
 
-/// Owns the menu bar presence: the black hole glyph, the optional countdown
+/// Owns the Anchor symbol, status badges, pinned metrics, and the optional countdown
 /// title and the tooltip. Click handling is delegated back to the AppDelegate.
 final class StatusItemController {
-    var onLeftClick: (() -> Void)?
+    var onLeftClick: ((NSStatusBarButton) -> Void)?
     /// Receives the button that was clicked, so a menu can open from it
     /// while the main item is out of the bar.
     var onRightClick: ((NSStatusBarButton?) -> Void)?
@@ -42,10 +42,6 @@ final class StatusItemController {
     /// How many readings in a row each metric has failed to render, so an
     /// item is kept through a hiccup but not forever.
     private var metricEmptyRenders: [String: Int] = [:]
-    /// How many metric items are actually showing a reading. An item kept
-    /// through a hiccup shows nothing, so it must not be what makes the main
-    /// item step aside: that would leave the menu bar with nothing to click.
-    private var renderedMetricItemCount = 0
     /// True while a refresh is running. Anything the menu bar announces back
     /// to us in the middle of one is a consequence of that same work, so it
     /// is answered once afterwards rather than on top of it.
@@ -57,8 +53,6 @@ final class StatusItemController {
     /// so bind() only touches it once the feature is actually available,
     /// rather than for every launch regardless of whether anyone uses it.
     private var clipboardBindingsInstalled = false
-    private let embedded: Bool
-    private static let mainAutosaveName = "AnchorUtilitiesMetricsItem"
     private static let metricAutosavePrefix = "AnchorUtilitiesMetric"
     private static let clipboardPreviewAutosaveName = "AnchorUtilitiesClipboardPreview"
     private static let emptyStatusImage = NSImage()
@@ -98,8 +92,7 @@ final class StatusItemController {
         }
     }
 
-    init(embedded: Bool = false) {
-        self.embedded = embedded
+    init() {
         installStatusItem()
         bind()
     }
@@ -129,18 +122,27 @@ final class StatusItemController {
         statusItem.behavior = []
         statusItem.isVisible = true
         if let button = statusItem.button {
-            button.image = BlackHoleGlyph.image(active: false)
+            button.image = AnchorMenuBarGlyph.image(active: false)
             button.font = MenuBarRenderer.statusFont(stacked: false)
             button.alignment = .left
             button.cell?.lineBreakMode = .byClipping
             button.cell?.usesSingleLineMode = false
+            button.setAccessibilityLabel("Anchor Control Centre")
             button.target = self
-            button.action = #selector(clicked)
+            button.action = #selector(clicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         refresh()
         syncMonitorMode()
         updateIconAppearance()
+    }
+
+    private static func removePreservingPlacement(_ item: NSStatusItem) {
+        let key = StatusItemPlacementSupport.preferredPositionKey(for: item.autosaveName)
+        let defaults = UserDefaults.standard
+        let placement = defaults.object(forKey: key)
+        NSStatusBar.system.removeStatusItem(item)
+        if let placement { defaults.set(placement, forKey: key) }
     }
 
     /// Tears the status item down and builds a fresh one, dropping the hidden state
@@ -151,8 +153,10 @@ final class StatusItemController {
         // The item goes away first: AppKit writes its placement and remembered
         // visibility back under its own name as it is removed, which would put
         // back whatever was cleared a moment earlier.
-        if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
-        StatusItemPlacementSupport.clearRememberedVisibility(in: UtilityPreferences.standard)
+        if let statusItem { Self.removePreservingPlacement(statusItem) }
+        let name = StatusItemPlacementSupport.mainAutosaveName(in: UtilityPreferences.standard)
+        UserDefaults.standard.removeObject(forKey: "NSStatusItem Visible \(name)")
+        UserDefaults.standard.removeObject(forKey: "NSStatusItem VisibleCC \(name)")
         installStatusItem()
     }
 
@@ -268,13 +272,13 @@ final class StatusItemController {
         // so a future "recreate the status item" path can't leak a firing timer or
         // a block observer that outlives this instance.
         titleTimer?.invalidate()
-        if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
+        if let statusItem { Self.removePreservingPlacement(statusItem) }
         if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
         for item in metricStatusItems.values {
-            NSStatusBar.system.removeStatusItem(item)
+            Self.removePreservingPlacement(item)
         }
         if let clipboardPreviewStatusItem {
-            NSStatusBar.system.removeStatusItem(clipboardPreviewStatusItem)
+            Self.removePreservingPlacement(clipboardPreviewStatusItem)
         }
     }
 
@@ -351,41 +355,14 @@ final class StatusItemController {
     /// keep the blue attention glyph; an active session uses the chosen icon.
     /// With the mute indicator option on, a red slashed mic joins the glyph
     /// while the microphone is muted, whatever the underlying state. The
-    /// glyph can also hide entirely while metrics render in the title (user
-    /// option); the decision reads the button's actual title, so it must run
-    /// AFTER refresh() writes it — refresh() calls this at its end.
+    /// glyph may hide by explicit choice while a pinned title remains visible.
     private func updateIconAppearance() {
         guard let button = statusItem?.button else { return }
         let defaults = UtilityPreferences.standard
-        let updateAvailable: Bool
-        if case .available = UpdateService.shared.state {
-            updateAvailable = true
-        } else {
-            updateAvailable = false
-        }
+        let updateAvailable = hasUpdateSignal
         let micBadgeActive = renderedMicBadgeActive
-        let optionEnabled = defaults.bool(forKey: DefaultsKey.menuBarHideIconWithMetrics)
-        let separateMetrics = defaults.bool(forKey: DefaultsKey.menuBarSeparateMetrics)
-        let signal = updateAvailable || micBadgeActive
-        let islandHides = MenuBarSpacingSupport.islandHidesStatusIcon(
-            in: defaults, hiddenInFullscreen: islandHiddenInFullscreen) && !signal
-        let hidden = (embedded && !signal && !keepAwakeSignal) || islandHides || MenuBarSpacingSupport.shouldHideStatusIcon(
-            optionEnabled: optionEnabled,
-            separateMetrics: separateMetrics,
-            metricsEnabled: MenuBarMetric.anyEnabled(in: defaults),
-            renderedTitleLength: button.attributedTitle.length,
-            mustShowForSignal: signal || keepAwakeSignal)
-        // In the separate-items mode the metrics are their own clickable
-        // items, so hiding means the whole main item steps aside instead of
-        // just its image (which is all that item has). With Dynamic Island
-        // standing in, the item goes whenever it has no text of its own.
-        let mainItemHidden = (embedded && button.attributedTitle.length == 0 && !signal && !keepAwakeSignal) || (islandHides && button.attributedTitle.length == 0)
-            || MenuBarSpacingSupport.shouldHideMainStatusItem(
-                optionEnabled: optionEnabled,
-                separateMetrics: separateMetrics,
-                metricItemsShown: renderedMetricItemCount,
-                renderedTitleLength: button.attributedTitle.length,
-                mustShowForSignal: signal || keepAwakeSignal)
+        let hidden = hidesAnchorSymbol(in: defaults, updateAvailable: updateAvailable)
+        let mainItemHidden = hidden && button.attributedTitle.length == 0
         mainItemHiddenByChoice = mainItemHidden
         let keepAwakeActive = KeepAwakeManager.shared.isActive
 
@@ -394,7 +371,7 @@ final class StatusItemController {
         // image is only touched when some ingredient actually changed.
         let stateKey = [String(hidden), String(mainItemHidden), String(updateAvailable),
                         String(keepAwakeActive), KeepAwakeIconTint.current.rawValue,
-                        KeepAwakeActiveIcon.current.rawValue, BlackHoleGlyph.chosenSymbolName,
+                        KeepAwakeActiveIcon.current.rawValue,
                         String(micBadgeActive)].joined(separator: "|")
         guard stateKey != lastIconStateKey else { return }
         lastIconStateKey = stateKey
@@ -409,22 +386,34 @@ final class StatusItemController {
         }
         let stateImage: NSImage?
         if updateAvailable {
-            stateImage = BlackHoleGlyph.attentionImage()
+            stateImage = AnchorMenuBarGlyph.attentionImage()
         } else {
-            stateImage = BlackHoleGlyph.image(active: keepAwakeActive)
+            stateImage = AnchorMenuBarGlyph.image(active: keepAwakeActive)
         }
         if micBadgeActive {
-            button.image = BlackHoleGlyph.micMutedImage(over: stateImage) ?? stateImage
+            button.image = AnchorMenuBarGlyph.micMutedImage(over: stateImage) ?? stateImage
         } else {
             button.image = stateImage
         }
     }
 
-    @objc private func clicked() {
+    private var hasUpdateSignal: Bool {
+        if case .available = UpdateService.shared.state { return true }
+        return false
+    }
+
+    private func hidesAnchorSymbol(in defaults: UserDefaults, updateAvailable: Bool) -> Bool {
+        MenuBarSpacingSupport.hidesAnchorSymbol(
+            explicitlyVisible: UserDefaults.standard.object(forKey: "menubarIcon") as? Bool ?? true,
+            islandTakesOver: MenuBarSpacingSupport.islandHidesStatusIcon(in: defaults, hiddenInFullscreen: islandHiddenInFullscreen),
+            hasSignal: updateAvailable || renderedMicBadgeActive || keepAwakeSignal)
+    }
+
+    @objc private func clicked(_ sender: NSStatusBarButton) {
         if NSApp.currentEvent?.type == .rightMouseUp {
-            onRightClick?(statusItem.button)
+            onRightClick?(sender)
         } else {
-            onLeftClick?()
+            onLeftClick?(sender)
         }
     }
 
@@ -489,7 +478,6 @@ final class StatusItemController {
             refreshMetricStatusItems(metrics: metrics, snapshot: snapshot, strings: strings)
         } else {
             removeMetricStatusItems(except: Set<String>())
-            renderedMetricItemCount = 0
         }
         if !separateMetrics, !metrics.isEmpty {
             let metricsTitle = MenuBarRenderer.attributed(for: snapshot,
@@ -518,27 +506,8 @@ final class StatusItemController {
                 button.imagePosition = .imageOnly
             }
         } else {
-            // The leading space separates the glyph from the text; with the
-            // glyph hidden by the metrics-only option or by Dynamic Island it
-            // would be pure dead padding on the item's left edge. Same
-            // decision inputs as updateIconAppearance, with a sentinel length:
-            // the title is known non-empty on this branch.
-            let updateAvailable: Bool
-            if case .available = UpdateService.shared.state {
-                updateAvailable = true
-            } else {
-                updateAvailable = false
-            }
-            let signal = updateAvailable || renderedMicBadgeActive
-            let glyphHidden = (MenuBarSpacingSupport.islandHidesStatusIcon(
-                in: defaults, hiddenInFullscreen: islandHiddenInFullscreen) && !signal)
-                || MenuBarSpacingSupport.shouldHideStatusIcon(
-                    optionEnabled: defaults.bool(forKey: DefaultsKey.menuBarHideIconWithMetrics),
-                    separateMetrics: separateMetrics,
-                    metricsEnabled: !metrics.isEmpty,
-                    renderedTitleLength: 1,
-                    mustShowForSignal: signal || keepAwakeSignal)
-            let full = NSMutableAttributedString(string: glyphHidden ? "" : " ")
+            let updateAvailable = hasUpdateSignal
+            let full = NSMutableAttributedString(string: hidesAnchorSymbol(in: defaults, updateAvailable: updateAvailable) ? "" : " ")
             full.append(title)
             let stacked = full.string.contains("\n")
             let font = MenuBarRenderer.statusFont(stacked: stacked)
@@ -594,8 +563,6 @@ final class StatusItemController {
         let groups = Self.metricStatusGroups(for: metrics, strings: strings)
         let wanted = Set(groups.map(\.id))
         removeMetricStatusItems(except: wanted)
-        var rendered = 0
-        defer { renderedMetricItemCount = rendered }
 
         for group in groups {
             let title = MenuBarRenderer.attributed(for: snapshot,
@@ -611,7 +578,6 @@ final class StatusItemController {
                 removeMetricStatusItem(for: group.id)
                 continue
             }
-            if title.length > 0 { rendered += 1 }
 
             metricStatusItemFocus[group.id] = group.focusMetric
             let item = metricStatusItems[group.id] ?? installMetricStatusItem(for: group)
@@ -734,7 +700,7 @@ final class StatusItemController {
             return
         }
         guard let metric = focusMetric(from: sender) else {
-            onLeftClick?()
+            onLeftClick?(sender)
             return
         }
         onMetricClick?(metric, sender)
@@ -758,7 +724,7 @@ final class StatusItemController {
         metricStatusItemFocus.removeValue(forKey: id)
         metricEmptyRenders.removeValue(forKey: id)
         guard let item = metricStatusItems.removeValue(forKey: id) else { return }
-        NSStatusBar.system.removeStatusItem(item)
+        Self.removePreservingPlacement(item)
     }
 
     // MARK: - Clipboard preview item
@@ -878,84 +844,62 @@ final class StatusItemController {
     private func removeClipboardPreviewStatusItem() {
         guard let item = clipboardPreviewStatusItem else { return }
         clipboardPreviewStatusItem = nil
-        NSStatusBar.system.removeStatusItem(item)
+        Self.removePreservingPlacement(item)
     }
 }
 
-/// The official mark, bundled as a template image so the idle state adapts to
-/// light and dark menu bars. Active states can use real colors for attention.
-/// A system symbol named in the menu bar settings can take the mark's place.
-enum BlackHoleGlyph {
-    /// Logical size of the glyph in the menu bar, in points. Wide because the
-    /// mark is ~1.97:1 and sized from its height. Tools/MakeIcon.swift writes
-    /// the bundled PNGs at this size; `--selftest` checks the two still agree.
-    static let pointSize = NSSize(width: 26, height: 20)
+/// The fixed monochrome anchor and the optional status symbols beside it.
+enum AnchorMenuBarGlyph {
+    static let pointSize = NSSize(width: 18, height: 18)
+    private static let symbolHeight: CGFloat = 12
 
-    /// Requested ink height for the active states' system symbols. A compact
-    /// symbol has to stand taller than the wide mark to read as the same size,
-    /// matching the menu bar's other compact icons at ~15 pt. Antialiasing
-    /// costs about a point of what is asked for here.
-    private static let symbolHeight: CGFloat = 16
-
-    /// Both scale representations go into one NSImage — loading the 1x file
-    /// alone would render blurry on Retina menu bars.
-    private static let base: NSImage? = {
-        let image = NSImage(size: pointSize)
-        for resource in ["MenuBarIcon", "MenuBarIcon@2x"] {
-            guard let url = Bundle.main.url(forResource: resource, withExtension: "png"),
-                  let data = try? Data(contentsOf: url),
-                  let rep = NSBitmapImageRep(data: data)
-            else { continue }
-            rep.size = pointSize
-            image.addRepresentation(rep)
-        }
-        guard !image.representations.isEmpty else {
-            return NSImage(systemSymbolName: "mountain.2.fill", accessibilityDescription: "Anchor")
+    private static let base: NSImage = {
+        let image = NSImage(size: pointSize, flipped: true) { _ in
+            NSColor.black.setStroke()
+            let ring = NSBezierPath(ovalIn: NSRect(x: 7.2, y: 1.4, width: 3.6, height: 3.6))
+            ring.lineWidth = 1.55
+            ring.stroke()
+            let anchor = NSBezierPath()
+            anchor.lineWidth = 1.65
+            anchor.lineCapStyle = .round
+            anchor.lineJoinStyle = .round
+            anchor.move(to: NSPoint(x: 9, y: 5))
+            anchor.line(to: NSPoint(x: 9, y: 16))
+            anchor.move(to: NSPoint(x: 5.6, y: 7.3))
+            anchor.line(to: NSPoint(x: 12.4, y: 7.3))
+            anchor.move(to: NSPoint(x: 2.8, y: 10.5))
+            anchor.curve(to: NSPoint(x: 9, y: 16), controlPoint1: NSPoint(x: 3.1, y: 14.6),
+                         controlPoint2: NSPoint(x: 6.3, y: 16))
+            anchor.curve(to: NSPoint(x: 15.2, y: 10.5), controlPoint1: NSPoint(x: 11.7, y: 16),
+                         controlPoint2: NSPoint(x: 14.9, y: 14.6))
+            anchor.move(to: NSPoint(x: 1.6, y: 12.1))
+            anchor.line(to: NSPoint(x: 2.8, y: 10.2))
+            anchor.line(to: NSPoint(x: 4.9, y: 11.3))
+            anchor.move(to: NSPoint(x: 13.1, y: 11.3))
+            anchor.line(to: NSPoint(x: 15.2, y: 10.2))
+            anchor.line(to: NSPoint(x: 16.4, y: 12.1))
+            anchor.stroke()
+            return true
         }
         image.isTemplate = true
+        image.accessibilityDescription = "Anchor"
         return image
     }()
 
-    /// The symbol named in the menu bar settings, empty for the mark.
-    static var chosenSymbolName: String {
-        Defaults.sanitizedMenuBarIconSymbol(
-            UtilityPreferences.standard.string(forKey: DefaultsKey.menuBarIconSymbol))
-    }
-
-    /// What every state starts from: the chosen symbol, or the bundled mark
-    /// when none is chosen or this Mac has no symbol by that name.
-    static func mark(symbolName: String = BlackHoleGlyph.chosenSymbolName) -> NSImage? {
-        customMark(named: symbolName) ?? base
-    }
-
-    /// A system symbol on the canvas the active symbols use, or nil when
-    /// this Mac has no symbol by that name: a typo, or a name from a newer
-    /// macOS that came with a settings backup.
-    static func customMark(named name: String) -> NSImage? {
-        guard !name.isEmpty else { return nil }
-        return fixedSizeSymbol(named: name)
-    }
+    static func mark() -> NSImage { base }
 
     static func image(active: Bool) -> NSImage? {
-        let tint = KeepAwakeIconTint.current
-        guard active else { return mark() ?? fallback(active: false) }
-        return activeImage(style: .current, tint: tint)
+        guard active else { return mark() }
+        return activeImage(style: .current, tint: .current)
     }
 
     static func activeImage(style: KeepAwakeActiveIcon,
                             tint: KeepAwakeIconTint = .orange) -> NSImage? {
-        let source: NSImage?
-        if let symbolName = style.systemSymbolName {
-            source = fixedSizeSymbol(named: symbolName, drop: style.menuBarDrop)
-        } else {
-            source = mark()
+        if let symbolName = style.systemSymbolName,
+           let badge = fixedSizeSymbol(named: symbolName, drop: style.menuBarDrop) {
+            return adjoining(badge, to: mark(), color: color(for: tint))
         }
-        guard let source else { return fallback(active: tint != .none) }
-        guard let color = color(for: tint) else {
-            source.isTemplate = true
-            return source
-        }
-        return tintedImage(source, color: color) ?? fallback(active: true)
+        return color(for: tint).flatMap { tintedImage(mark(), color: $0) } ?? mark()
     }
 
     /// System symbols have different natural widths. Center them inside the
@@ -1028,43 +972,38 @@ enum BlackHoleGlyph {
     /// A blue, full-strength glyph used to flag an available update. Non-template
     /// (a real color), drawn by masking blue into the glyph's shape.
     static func attentionImage() -> NSImage? {
-        guard let glyph = mark() else { return fallback(active: true) }
-        return tintedImage(glyph, color: .systemBlue) ?? fallback(active: true)
+        tintedImage(mark(), color: NSColor(srgbRed: 48 / 255, green: 92 / 255, blue: 222 / 255, alpha: 1))
     }
 
-    /// The given state image with a red slashed microphone beside it, shown
-    /// while the mute indicator option is on and the mic is muted. The badge
-    /// is a real color, so the composite can't stay a template image; the
-    /// drawing handler runs against the destination appearance, which keeps a
-    /// template underlying glyph legible on both light and dark menu bars.
     static func micMutedImage(over underlying: NSImage?) -> NSImage? {
-        guard let underlying else { return nil }
-        guard let badge = NSImage(systemSymbolName: "mic.slash.fill",
-                                  accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold)) else { return nil }
-        let gap: CGFloat = 2
-        let badgeSize = badge.size
-        let height = max(underlying.size.height, badgeSize.height)
-        let size = NSSize(width: underlying.size.width + gap + badgeSize.width, height: height)
-        let composed = NSImage(size: size, flipped: false) { _ in
-            let glyphRect = NSRect(x: 0, y: (height - underlying.size.height) / 2,
-                                   width: underlying.size.width, height: underlying.size.height)
-            underlying.draw(in: glyphRect, from: .zero, operation: .sourceOver, fraction: 1)
-            if underlying.isTemplate {
-                // Template pixels carry no usable color of their own.
+        guard let underlying, let badge = fixedSizeSymbol(named: "mic.slash.fill") else { return nil }
+        return adjoining(badge, to: underlying, color: .systemRed)
+    }
+
+    private static func adjoining(_ badge: NSImage, to mark: NSImage, color: NSColor?) -> NSImage {
+        let height = max(mark.size.height, badge.size.height)
+        let gap: CGFloat = 1
+        let size = NSSize(width: mark.size.width + gap + badge.size.width, height: height)
+        let image = NSImage(size: size, flipped: false) { _ in
+            let symbolRect = NSRect(x: 0, y: (height - mark.size.height) / 2,
+                                    width: mark.size.width, height: mark.size.height)
+            mark.draw(in: symbolRect, from: .zero, operation: .sourceOver, fraction: 1)
+            if mark.isTemplate, color != nil {
                 NSColor.labelColor.setFill()
-                glyphRect.fill(using: .sourceAtop)
+                symbolRect.fill(using: .sourceAtop)
             }
-            let badgeRect = NSRect(x: underlying.size.width + gap,
-                                   y: (height - badgeSize.height) / 2,
-                                   width: badgeSize.width, height: badgeSize.height)
+            let badgeRect = NSRect(x: mark.size.width + gap, y: (height - badge.size.height) / 2,
+                                   width: badge.size.width, height: badge.size.height)
             badge.draw(in: badgeRect, from: .zero, operation: .sourceOver, fraction: 1)
-            NSColor.systemRed.setFill()
-            badgeRect.fill(using: .sourceAtop)
+            if let color {
+                color.setFill()
+                badgeRect.fill(using: .sourceAtop)
+            }
             return true
         }
-        composed.isTemplate = false
-        return composed
+        image.isTemplate = mark.isTemplate && color == nil
+        image.accessibilityDescription = "Anchor"
+        return image
     }
 
     private static func tintedImage(_ source: NSImage, color: NSColor) -> NSImage? {
@@ -1089,22 +1028,4 @@ enum BlackHoleGlyph {
         }
     }
 
-    /// Keeps a recognizable presence if the bundled asset is ever missing
-    /// (e.g. running the bare binary from build/).
-    private static func fallback(active: Bool) -> NSImage? {
-        if let symbol = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: AppInfo.name)?
-            .withSymbolConfiguration(.init(pointSize: 13, weight: active ? .bold : .regular)) {
-            symbol.isTemplate = true
-            return symbol
-        }
-        // Guaranteed last resort: draw a filled circle so the button always has a
-        // visible, clickable image and can never become a zero-width, invisible item.
-        let drawn = NSImage(size: NSSize(width: 14, height: 14), flipped: false) { rect in
-            NSColor.black.setFill()
-            NSBezierPath(ovalIn: rect.insetBy(dx: 2, dy: 2)).fill()
-            return true
-        }
-        drawn.isTemplate = true
-        return drawn
-    }
 }

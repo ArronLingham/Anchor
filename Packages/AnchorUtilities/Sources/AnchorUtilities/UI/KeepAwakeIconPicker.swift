@@ -5,7 +5,6 @@ import SwiftUI
 
 struct KeepAwakeIconPicker: View {
     @ObservedObject private var l10n = L10n.shared
-    @AppStorage(DefaultsKey.menuBarIconSymbol, store: UtilityPreferences.standard) private var menuBarSymbol = ""
     @Binding var iconValue: String
     @Binding var tintValue: String
     var compact = false
@@ -66,7 +65,7 @@ struct KeepAwakeIconPicker: View {
             iconValue = icon.rawValue
         } label: {
             Group {
-                if let image = BlackHoleGlyph.activeImage(style: icon, tint: selectedTint) {
+                if let image = AnchorMenuBarGlyph.activeImage(style: icon, tint: selectedTint) {
                     Image(nsImage: image)
                         .renderingMode(selectedTint == .none ? .template : .original)
                         .resizable()
@@ -101,10 +100,7 @@ struct KeepAwakeIconPicker: View {
     /// The Vorssaint choice draws whatever the menu bar shows, which can be a
     /// symbol chosen in the menu bar settings.
     private func title(_ icon: KeepAwakeActiveIcon) -> String {
-        guard icon == .vorssaint,
-              BlackHoleGlyph.customMark(named: Defaults.sanitizedMenuBarIconSymbol(menuBarSymbol)) != nil
-        else { return icon.title(l10n.s) }
-        return FeatureStrings.generalSettings(l10n.language).menuBarIconTitle
+        icon == .vorssaint ? "Anchor" : icon.title(l10n.s)
     }
 
     private func tintButton(_ tint: KeepAwakeIconTint) -> some View {

@@ -395,8 +395,6 @@ enum DefaultsKey {
     static let menuBarUsageBarCriticalColor = "menuBarUsageBarCriticalColor" // #RRGGBB
     static let menuBarUsageBarMediumThreshold = "menuBarUsageBarMediumThreshold" // percent
     static let menuBarUsageBarHighThreshold = "menuBarUsageBarHighThreshold" // percent
-    static let menuBarHideIconWithMetrics = "menuBarHideIconWithMetrics" // glyph hides while metrics render in the main item
-    static let menuBarIconSymbol = "menuBarIconSymbol" // system symbol name drawn instead of the glyph; empty keeps the glyph
     static let menuBarMetricOrder = "menuBarMetricOrder" // comma-separated MenuBarMetric raw values
     static let menuBarCombineTemperatures = "menuBarCombineTemperatures" // usage/charge + temperature in one block when possible
     static let menuBarSeparateMetrics = "menuBarSeparateMetrics" // one status item per active metric
@@ -1610,8 +1608,6 @@ enum Defaults {
         DefaultsKey.menuBarUsageBarCriticalColor: "#FF453A",
         DefaultsKey.menuBarUsageBarMediumThreshold: 70,
         DefaultsKey.menuBarUsageBarHighThreshold: 90,
-        DefaultsKey.menuBarHideIconWithMetrics: false,
-        DefaultsKey.menuBarIconSymbol: "",
         DefaultsKey.windowLayoutHiddenActions: "",
         DefaultsKey.windowLayoutWindowGap: 0,
         DefaultsKey.windowLayoutScreenGap: 0,
@@ -2410,37 +2406,6 @@ enum Defaults {
         }
         return icon
     }
-
-    /// A typed symbol name without the spaces around it; empty keeps the
-    /// Vorssaint glyph. Whether this Mac has the symbol is left to the menu
-    /// bar drawing, since a backup can carry a name from a newer macOS.
-    static func sanitizedMenuBarIconSymbol(_ rawValue: String?) -> String {
-        rawValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    }
-
-    /// What the menu bar icon field saves as it is typed: a name this Mac has
-    /// a symbol for, nothing for the Vorssaint icon, and otherwise the name
-    /// the field opened with, so a typo never leaves a valid half behind.
-    static func menuBarIconSymbolToSave(typed: String?, opening: String,
-                                        exists: (String) -> Bool) -> String {
-        let name = sanitizedMenuBarIconSymbol(typed)
-        return name.isEmpty || exists(name) ? name : opening
-    }
-
-    /// The symbols the menu bar icon gallery offers after the Vorssaint icon:
-    /// solid shapes that still read at menu bar size, all present on macOS 14
-    /// (some under older names, which later versions still accept). Keep
-    /// Awake's symbols stay out, so an active session still stands out.
-    static let menuBarIconGallery = [
-        "bolt.fill", "star.fill", "heart.fill", "flame.fill", "sparkles", "leaf.fill",
-        "drop.fill", "snowflake", "sun.max.fill", "moon.stars.fill", "cloud.fill", "mountain.2.fill",
-        "circle.fill", "square.fill", "triangle.fill", "diamond.fill", "hexagon.fill", "seal.fill",
-        "circle.lefthalf.filled", "circle.hexagongrid.fill", "infinity",
-        "command", "cpu.fill", "memorychip.fill", "gauge.with.dots.needle.67percent",
-        "fanblades.fill", "gearshape.fill", "terminal.fill", "waveform",
-        "wand.and.stars", "key.fill", "crown.fill", "gamecontroller.fill", "headphones",
-        "music.note", "paperplane.fill", "pawprint.fill", "cat.fill", "hare.fill", "tortoise.fill",
-    ]
 
     static func sanitizedMonitorInterval(_ seconds: Int) -> Int {
         allowedMonitorIntervals.contains(seconds) ? seconds : 2

@@ -232,6 +232,10 @@ enum MenuBarSpacingSupport {
     /// Whether a running Keep Awake session needs the glyph that metrics
     /// hide: the tinted or swapped glyph is the session's only mark there.
     /// Untinted, the app's own mark looks the same idle and active.
+    static func hidesAnchorSymbol(explicitlyVisible: Bool, islandTakesOver: Bool, hasSignal: Bool) -> Bool {
+        (!explicitlyVisible || islandTakesOver) && !hasSignal
+    }
+
     static func keepAwakeSignals(active: Bool, tint: KeepAwakeIconTint, style: KeepAwakeActiveIcon) -> Bool {
         active && (tint != .none || style != .vorssaint)
     }

@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSWindowDelegate, UNUserNotificationCenterDel
     private var retainedWindows = Set<ObjectIdentifier>()
     private var statusController: StatusItemController?
     private var micSubscription: AnyCancellable?
+    private var statusAnchor: (screen: NSScreen, x: CGFloat, top: CGFloat)?
 
     func syncStatusItems() {
         if AppFeature.micMute.isAvailable, micSubscription == nil {
@@ -21,31 +22,42 @@ final class AppDelegate: NSObject, NSWindowDelegate, UNUserNotificationCenterDel
             UtilityWorkspace.shared.onMicrophoneMuteChange?(MicMuteService.shared.isMuted)
         } else if !AppFeature.micMute.isAvailable, micSubscription != nil,
                   !MicMuteService.shared.isMuted { micSubscription = nil }
-        let defaults = UtilityPreferences.standard
-        let clipboard = AppFeature.clipboardHistory.isAvailable
-            && defaults.bool(forKey: DefaultsKey.clipboardHistoryEnabled)
-            && defaults.bool(forKey: DefaultsKey.clipboardHistoryMenuBarPreview)
-        let countdown = AppFeature.keepAwake.isAvailable && KeepAwakeManager.shared.isActive
-            && defaults.bool(forKey: DefaultsKey.showCountdown)
-        let mic = AppFeature.micMute.isAvailable && MicMuteService.shared.isMuted
-        let wanted = MenuBarMetric.anyEnabled(in: defaults) || clipboard || countdown || mic
-        if wanted, statusController == nil {
-            let controller = StatusItemController(embedded: true)
-            controller.onLeftClick = { [weak self] in self?.showPanel() }
-            controller.onRightClick = { [weak self] _ in self?.showPanel() }
-            controller.onMetricClick = { [weak self] metric, _ in self?.showPanel(metric: metric.detailKind) }
-            controller.onClipboardPreviewClick = { ClipboardHistoryService.showIfAvailable() }
-            statusController = controller
-        } else if !wanted, statusController != nil {
-            statusController = nil
-            SystemMonitor.shared.setMenuBarActive(false)
+        guard statusController == nil else { return }
+        let controller = StatusItemController()
+        controller.onLeftClick = { [weak self] button in self?.showPanel(from: button) }
+        controller.onRightClick = { [weak self] button in self?.showStatusMenu(from: button) }
+        controller.onMetricClick = { [weak self] metric, button in
+            self?.showPanel(metric: metric.detailKind, from: button)
         }
+        controller.onClipboardPreviewClick = { ClipboardHistoryService.showIfAvailable() }
+        statusController = controller
     }
 
-    func showPanel(metric: MetricDetailKind? = nil) {
-        PanelInteractionState.shared.anchorScreen = NSScreen.screens.first {
-            $0.frame.contains(NSEvent.mouseLocation)
-        } ?? NSScreen.main
+    func showPanel(metric: MetricDetailKind? = nil, from button: NSStatusBarButton? = nil) {
+        if button != nil, panelWindow?.isVisible == true, PanelInteractionState.shared.preventsPopoverDismissal {
+            return
+        }
+        let pointer = NSEvent.mouseLocation
+        let pointerScreen = NSScreen.screens.first { $0.frame.contains(pointer) }
+        let screen = (button == nil ? nil : pointerScreen ?? button?.window?.screen)
+            ?? pointerScreen ?? NSScreen.main
+        if let button, let screen {
+            if panelWindow?.isVisible == true, statusAnchor?.screen == screen,
+               MenuPanelFocus.shared.activeMetric == metric {
+                panelWindow?.close()
+                return
+            }
+            let frame = button.window?.frame
+            let trust = frame.map { StatusItemAnchorSupport.isTrustworthyStatusFrame($0, screenFrames: [screen.frame]) } ?? false
+            let clicked = screen.frame.contains(pointer) && pointer.y >= screen.frame.maxY - StatusItemAnchorSupport.menuBarBand
+            let midX = trust ? frame?.midX ?? screen.frame.midX : screen.frame.midX
+            let drift = StatusItemAnchorSupport.anchorDriftX(clickX: pointer.x, reportedMidX: midX,
+                                                            buttonWidth: button.bounds.width)
+            statusAnchor = (screen, clicked && (!trust || drift != nil) ? pointer.x : midX, screen.visibleFrame.maxY)
+        } else {
+            statusAnchor = nil
+        }
+        PanelInteractionState.shared.anchorScreen = screen
         if let metric { MenuPanelFocus.shared.focus(metric) }
         else { MenuPanelFocus.shared.showNormalPanel() }
         let window: UtilityPanelWindow
@@ -53,12 +65,13 @@ final class AppDelegate: NSObject, NSWindowDelegate, UNUserNotificationCenterDel
         else {
             let host = NSHostingController(rootView: MenuPanelView()
                 .defaultAppStorage(UtilityPreferences.standard))
-            host.sizingOptions = .preferredContentSize
+            host.sizingOptions = []
             window = UtilityPanelWindow(contentViewController: host)
             window.delegate = self
             panelWindow = window
-            constrain(window)
+            if statusAnchor == nil { constrain(window) }
         }
+        window.setAnchored(statusAnchor != nil)
         updatePanelLayout()
         retain(window)
         MenuPanelFocus.shared.setPopoverVisible(true)
@@ -66,6 +79,33 @@ final class AppDelegate: NSObject, NSWindowDelegate, UNUserNotificationCenterDel
         if window.isMiniaturized { window.deminiaturize(nil) }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+    }
+
+    private func showStatusMenu(from button: NSStatusBarButton?) {
+        let menu = NSHostingMenu(rootView: statusContextMenu(from: button))
+        if let button, let frame = button.window?.frame,
+           StatusItemAnchorSupport.isTrustworthyStatusFrame(frame),
+           abs(NSEvent.mouseLocation.x - frame.midX) <= frame.width / 2 + StatusItemAnchorSupport.clickDriftSlack {
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.minY), in: button)
+        } else {
+            menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        }
+    }
+
+    @ViewBuilder private func statusContextMenu(from button: NSStatusBarButton?) -> some View {
+        Button("Open Control Centre") { self.showPanel(from: button) }
+        if let dashboard = UtilityWorkspace.shared.onOpenDashboard {
+            Button("Dashboard", action: dashboard)
+        }
+        if AppFeature.commandBar.isAvailable {
+            Button("Command Bar") { UtilityWorkspace.shared.run("commandBar") }
+        }
+        Button("Features & Tools") { UtilityWorkspace.shared.showLibrary() }
+        UtilityWorkspace.shared.menuBarExtras?()
+        Divider()
+        Button("Settings…") { UtilityWorkspace.shared.showSettings() }
+        Button("Restart Anchor") { UtilityWorkspace.shared.restartToReleaseMemory() }
+        Button("Quit Anchor", role: .destructive) { NSApp.terminate(nil) }
     }
 
     func closePopover(animated: Bool = true, after delay: TimeInterval = 0,
@@ -86,7 +126,11 @@ final class AppDelegate: NSObject, NSWindowDelegate, UNUserNotificationCenterDel
     func isOverStatusItem(_ point: NSPoint) -> Bool { statusController?.containsStatusItem(at: point) == true }
 
     func relaunchApp() { FeatureRuntime.shared.relaunchApp() }
-    func reshowStatusItem() { UtilityWorkspace.shared.onShowAnchorMenuIcon?() }
+    func reshowStatusItem() {
+        UtilityWorkspace.shared.onShowAnchorMenuIcon?()
+        syncStatusItems()
+        statusController?.recreateStatusItem()
+    }
     func showOnboarding(mode: OnboardingMode = .full) { UtilityWorkspace.shared.showLibrary() }
     func showUpdateHighlights(isReview: Bool = false) { UtilityWorkspace.shared.showLibrary() }
     func showUpdatePreview() { UtilityWorkspace.shared.showLibrary() }
@@ -130,12 +174,27 @@ final class AppDelegate: NSObject, NSWindowDelegate, UNUserNotificationCenterDel
 
     private func updatePanelLayout() {
         guard !updatingPanelLayout, let panel = panelWindow,
-              let screen = panel.screen ?? PanelInteractionState.shared.anchorScreen else { return }
+              let screen = statusAnchor?.screen ?? panel.screen ?? PanelInteractionState.shared.anchorScreen
+        else { return }
         updatingPanelLayout = true
         defer { updatingPanelLayout = false }
         PanelInteractionState.shared.anchorScreen = screen
-        MenuPanelFocus.shared.setMaximumContentHeight(panel.maximumContentHeight(on: screen))
+        panel.sizeToFit(on: screen)
         panel.constrainToScreen(screen)
+        if let anchor = statusAnchor {
+            let frame = StatusItemAnchorSupport.pinnedPanelFrame(size: panel.frame.size, anchorMidX: anchor.x,
+                                                                 anchorTop: anchor.top, visibleFrame: screen.visibleFrame)
+            if frame != panel.frame { panel.setFrame(frame, display: true) }
+        }
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        guard statusAnchor != nil, (notification.object as? NSWindow) === panelWindow else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let panel = self.panelWindow, self.statusAnchor != nil, !panel.isKeyWindow,
+                  !PanelInteractionState.shared.preventsPopoverDismissal else { return }
+            panel.close()
+        }
     }
 
     func windowDidResize(_ notification: Notification) {
@@ -149,6 +208,7 @@ final class AppDelegate: NSObject, NSWindowDelegate, UNUserNotificationCenterDel
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
         if window === panelWindow {
+            statusAnchor = nil
             MenuPanelFocus.shared.setPopoverVisible(false)
             SystemMonitor.shared.setMenuPanelNeeds(.none)
         }

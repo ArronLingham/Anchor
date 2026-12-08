@@ -1,14 +1,16 @@
 import AppKit
 
-/// The Quick Panel is a floating control surface. Anchor's notch lives above
+/// The Control Centre is a floating control surface. Anchor's notch lives above
 /// ordinary windows, including the transparent space around its visible pill.
 /// Keep this panel above that surface so its title bar always receives clicks.
 final class UtilityPanelWindow: NSPanel {
+    private static let preferredSize = CGSize(width: 332, height: 420)
+
     init(contentViewController controller: NSViewController) {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 332, height: 430),
+        super.init(contentRect: NSRect(origin: .zero, size: Self.preferredSize),
                    styleMask: [.titled, .closable, .miniaturizable],
                    backing: .buffered, defer: false)
-        title = "Anchor · Quick Panel"
+        title = "Anchor · Control Centre"
         isReleasedWhenClosed = false
         isRestorable = false
         isFloatingPanel = true
@@ -17,9 +19,17 @@ final class UtilityPanelWindow: NSPanel {
         level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 4)
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         contentViewController = controller
-        controller.view.layoutSubtreeIfNeeded()
-        let size = controller.view.fittingSize
-        if size.width > 1, size.height > 1 { setContentSize(size) }
+    }
+
+    func setAnchored(_ anchored: Bool) {
+        titleVisibility = anchored ? .hidden : .visible
+        titlebarAppearsTransparent = anchored
+        if anchored { styleMask.insert(.fullSizeContentView) }
+        else { styleMask.remove(.fullSizeContentView) }
+        for control: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
+            standardWindowButton(control)?.isHidden = anchored
+        }
+        isMovable = !anchored
     }
 
     /// Use the panel's current display, including its title bar and a margin.
@@ -29,8 +39,14 @@ final class UtilityPanelWindow: NSPanel {
         screen.visibleFrame.insetBy(dx: 16, dy: 16)
     }
 
-    func maximumContentHeight(on screen: NSScreen) -> CGFloat {
-        contentRect(forFrameRect: Self.visibleFrame(on: screen)).height
+    /// One viewport per display avoids a measurement loop between AppKit and
+    /// the changing SwiftUI detail. Long sections scroll within this viewport.
+    func sizeToFit(on screen: NSScreen) {
+        let available = contentRect(forFrameRect: Self.visibleFrame(on: screen)).size
+        let target = CGSize(width: min(Self.preferredSize.width, available.width),
+                            height: min(Self.preferredSize.height, available.height))
+        let current = contentRect(forFrameRect: frame).size
+        if current != target { setContentSize(target) }
     }
 
     func constrainToScreen(_ screen: NSScreen) {
@@ -48,7 +64,8 @@ final class UtilityPanelWindow: NSPanel {
 
     override func cancelOperation(_ sender: Any?) {
         // Text composition and child dialogs handle Escape before the window.
-        guard attachedSheet == nil, NSApp.modalWindow == nil else { return }
+        guard attachedSheet == nil, NSApp.modalWindow == nil,
+              !PanelInteractionState.shared.preventsPopoverDismissal else { return }
         performClose(sender)
     }
 
@@ -56,7 +73,8 @@ final class UtilityPanelWindow: NSPanel {
         if event.type == .keyDown,
            event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            event.charactersIgnoringModifiers?.lowercased() == "w",
-           attachedSheet == nil, NSApp.modalWindow == nil {
+           attachedSheet == nil, NSApp.modalWindow == nil,
+           !PanelInteractionState.shared.preventsPopoverDismissal {
             performClose(nil)
             return true
         }

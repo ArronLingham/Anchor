@@ -306,6 +306,20 @@ Other `tests/run_*_tests.sh` scripts cover individual host workflows. These chec
 
 After adding settings, run `bash scripts/regen-settings-indexes.sh`, inspect its changes, and rerun the three settings checks above. Keep changing observations close to their view consumers, defer expensive service startup, and preserve existing data when consolidating tools.
 
+### Menu bar audit
+
+The original status item opened a SwiftUI menu. A second item for integrated metrics opened a floating Quick Panel, and the older CPU, memory, and network readouts used a separate sampler. Anchor now uses one status controller for the anchor, badges, and pins, with the same Control Centre available from its other entry points.
+
+| Entry point | Behavior |
+| --- | --- |
+| Anchor left-click | Open or close the display-anchored Control Centre. The overview offers Dashboard and Command Bar, followed by the available labeled destinations. |
+| Anchor or metric right-click | Open the native context menu for Workspace Modes, monitor actions, features, Settings, restart, and quit. |
+| Pinned metric left-click | Open the corresponding CPU, GPU, memory, network, disk, power, battery, fan, or connected-device detail. |
+| Control Centre Settings | Configure its visible destinations and their order. Configure pins, their appearance, and optional closed-panel monitoring in Monitor settings. |
+| Menu Bar settings | Set whether the Anchor entry point is visible and arrange other apps’ menu bar items. |
+
+The anchor is a template image drawn at menu bar size. Keep Awake, microphone mute, and update feedback use semantic status cues while retaining the anchor. Older enabled CPU, memory, and network pins migrate where no explicit integrated choice exists. Reordering and visibility use the existing settings keys and the same labeled destinations in the preview. The overview does not request system sampling. A system detail requests only the readings it shows.
+
 ### Closed-notch notification audit
 
 Anchor has two notch owners. The host normally renders `ContentView`. When the integrated Notch owns the feature, `UtilityIntegration` hides the host windows and `NotchService` presents the integrated view. Each uses the geometry of its own display. The existing settings decide which features each owner presents.

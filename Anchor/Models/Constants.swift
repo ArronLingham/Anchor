@@ -1475,9 +1475,6 @@ extension Defaults.Keys {
 
     /// Live readouts in the menu bar. Each holds the shared stats sampler open
     /// while visible, so all three off means nothing is sampled.
-    static let menuBarShowCPU = Key<Bool>("menuBarShowCPU", default: false)
-    static let menuBarShowMemory = Key<Bool>("menuBarShowMemory", default: false)
-    static let menuBarShowNetwork = Key<Bool>("menuBarShowNetwork", default: false)
 
     // MARK: Disk image installer
 

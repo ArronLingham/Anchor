@@ -17,7 +17,6 @@ struct MonitorSettings: View {
     @AppStorage(DefaultsKey.menuBarSeparateMetrics, store: UtilityPreferences.standard) private var separateMetrics = false
     @AppStorage(DefaultsKey.menuBarMetricSpacing, store: UtilityPreferences.standard) private var metricSpacing = "standard"
     @AppStorage(DefaultsKey.menuBarMetricAppearance, store: UtilityPreferences.standard) private var metricAppearance = "values"
-    @AppStorage(DefaultsKey.menuBarHideIconWithMetrics, store: UtilityPreferences.standard) private var hideIconWithMetrics = false
     @AppStorage(DefaultsKey.monitorBackgroundSampling, store: UtilityPreferences.standard) private var backgroundSampling = false
     @AppStorage(DefaultsKey.monitorInterval, store: UtilityPreferences.standard) private var interval = 2
     @AppStorage(DefaultsKey.monitorGraphScale, store: UtilityPreferences.standard) private var graphScale = true
@@ -143,10 +142,6 @@ struct MonitorSettings: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
-            }
-            SettingsRow(symbol: "eye.slash", title: l10n.s.menuBarHideIconToggle,
-                        caption: l10n.s.menuBarHideIconCaption) {
-                Toggle(l10n.s.menuBarHideIconToggle, isOn: $hideIconWithMetrics).labelsHidden()
             }
             SettingsRow(symbol: "rectangle.split.3x1", title: l10n.s.monitorSeparateMenuBarMetrics,
                         caption: appearance.allowsCombinedTemperatures

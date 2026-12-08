@@ -32,6 +32,8 @@ public final class UtilityWorkspace: ObservableObject {
     @Published public private(set) var featureToEnable: String?
     public var onControlOwnershipChange: ((Set<String>) -> Void)?
     public var onOpenSettings: (() -> Void)?
+    public var onOpenDashboard: (() -> Void)?
+    public var menuBarExtras: (() -> AnyView)?
     public var onShowAnchorMenuIcon: (() -> Void)?
     public var onWindowActivityChange: ((Bool) -> Void)?
     public var onMicrophoneMuteChange: ((Bool) -> Void)?
@@ -395,6 +397,39 @@ public final class UtilityWorkspace: ObservableObject {
     public func setSettingsWindowVisible(_ visible: Bool) {
         SettingsWindowVisibility.shared.set(visible)
         SecureInputMonitor.shared.setSettingsWindowOpen(visible)
+    }
+
+    public static func prepareMenuBarPlacement() -> String {
+        let name = StatusItemPlacementSupport.mainAutosaveName(in: UtilityPreferences.standard)
+        let preferences = UserDefaults.standard
+        let key = "NSStatusItem Preferred Position \(name)"
+        if preferences.object(forKey: key) == nil,
+           let position = preferences.object(forKey: "NSStatusItem Preferred Position Item-0") {
+            preferences.set(position, forKey: key)
+        }
+        return name
+    }
+
+    /// Preserve enabled pins from Anchor's original standalone readout.
+    public func migrateMenuBarPins() {
+        let previous = UserDefaults.standard
+        let marker = "Anchor.menuBarPinsMigrated.v1"
+        guard !previous.bool(forKey: marker) else { return }
+        let defaults = UtilityPreferences.standard
+        let stored = defaults.persistentDomain(forName: UtilityPreferences.domainName) ?? [:]
+        for (oldKey, pinKey, feature) in [
+            ("menuBarShowCPU", DefaultsKey.menuBarCPU, AppFeature.monitorCPU),
+            ("menuBarShowMemory", DefaultsKey.menuBarMemory, AppFeature.monitorMemory),
+            ("menuBarShowNetwork", DefaultsKey.menuBarNetwork, AppFeature.monitorNetwork)
+        ] where previous.bool(forKey: oldKey) && stored[pinKey] == nil {
+            defaults.set(true, forKey: feature.availabilityKey)
+            defaults.set(true, forKey: pinKey)
+        }
+        previous.set(true, forKey: marker)
+    }
+
+    public func showMenuBarPanelSettings() {
+        showSettings(at: FeatureSettingsDestination(.general, sectionAnchor: .panelConfiguration))
     }
 
     public func showPanel() { start(); host.showPanel() }

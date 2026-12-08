@@ -29,8 +29,6 @@ import SkyLightWindow
 @main
 struct AnchorApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    @Default(.menubarIcon) var showMenuBarIcon
-    @Environment(\.openWindow) var openWindow
 
     let updaterController: SPUStandardUpdaterController
     /// Retained delegate instance that dynamically selects the Sparkle feed URL
@@ -39,13 +37,6 @@ struct AnchorApp: App {
 
     init() {
         UtilityWorkspace.prepareProcess()
-        #if DEBUG
-        if ProcessInfo.processInfo.environment["ANCHOR_UTILITY_REVIEW"] != nil {
-            var reviewArguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-            reviewArguments["menubarIcon"] = false
-            UserDefaults.standard.setVolatileDomain(reviewArguments, forName: UserDefaults.argumentDomain)
-        }
-        #endif
         // Skip Sparkle's launch-time update check during UI testing.
         // The AnchorUpdaterDelegate overrides the feed URL at runtime
         // based on the user's selected update channel.
@@ -59,36 +50,24 @@ struct AnchorApp: App {
         // Initialize the settings window controller with the updater controller
         SettingsWindowController.shared.configure(updaterController: updaterController)
 
-        // Before the scene builds, so AppKit reads the corrected position when
-        // it creates the MenuBarExtra's status item. A plain UserDefaults
-        // read/write — nothing that can block the main thread at launch.
+        let workspace = UtilityWorkspace.shared
+        workspace.onOpenDashboard = { DashboardWindowController.shared.show() }
+        workspace.menuBarExtras = { [updater = updaterController.updater] in
+            AnyView(Group {
+                Menu("Workspace Modes") { WorkspaceModesMenu() }
+                Menu("Monitors") {
+                    Button("Disconnect External Monitors") { ExternalMonitorController.shared.disconnectExternalMonitors() }
+                    Button("Reconnect Monitors") { ExternalMonitorController.shared.reconnectMonitors() }
+                }
+                CheckForUpdatesView(updater: updater)
+            })
+        }
+        workspace.migrateMenuBarPins()
         MenuBarShrinkManager.keepOwnIconOnVisibleSide()
     }
 
     var body: some Scene {
-        MenuBarExtra("dynamic.island", systemImage: "mountain.2.fill", isInserted: $showMenuBarIcon) {
-            Button("Dashboard") { DashboardWindowController.shared.show() }
-            Button("Features & Tools") { UtilityWorkspace.shared.showLibrary() }
-            Button("Command Bar") { UtilityWorkspace.shared.run("commandBar") }
-            Menu("Workspace Modes") { WorkspaceModesMenu() }
-            Menu("Monitors") {
-                Button("Disconnect External Monitors") { ExternalMonitorController.shared.disconnectExternalMonitors() }
-                Button("Reconnect Monitors") { ExternalMonitorController.shared.reconnectMonitors() }
-            }
-            Divider()
-            Button("Settings") {
-                SettingsWindowController.shared.showWindow()
-            }
-            CheckForUpdatesView(updater: updaterController.updater)
-            Divider()
-            Button("Restart Anchor") {
-                UtilityWorkspace.shared.restartToReleaseMemory()
-            }
-            Button("Quit", role: .destructive) {
-                NSApplication.shared.terminate(self)
-            }
-            .keyboardShortcut(KeyEquivalent("Q"), modifiers: .command)
-        }
+        Settings { EmptyView() }
         // This `.commands` modifier is load-bearing. The CommandGroup below
         // used to live in a free-standing `var commands: some Commands` on the
         // App struct — but `App` has no such requirement, so SwiftUI never read
@@ -965,7 +944,6 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
             SystemAlertManager.shared.start()
 
-            MenuBarReadoutManager.shared.start()
 
             DiskImageInstaller.shared.start()
 

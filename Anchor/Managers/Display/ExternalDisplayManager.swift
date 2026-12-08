@@ -108,8 +108,7 @@ enum DDCPacket {
     static func rawValue(fraction: Double, max: UInt16) -> UInt16 {
         // NaN has no ordering so it must be caught before the clamp, but the
         // infinities do — `isFinite ? x : 0` flattens +infinity to zero, which
-        // turns "as bright as possible" into "off". The same mistake was made
-        // in `MenuBarReadoutFormatter.percent` and caught by its tests there.
+        // turns "as bright as possible" into "off".
         guard !fraction.isNaN else { return 0 }
         let clamped = Swift.max(0, Swift.min(1, fraction))
         return UInt16((Double(max) * clamped).rounded())

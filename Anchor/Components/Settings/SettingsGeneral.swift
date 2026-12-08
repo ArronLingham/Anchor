@@ -392,10 +392,6 @@ struct GeneralSettings: View {
                     .settingsHighlight(id: highlightID("Dynamic Island"))
                 Text("One Anchor island for your music and tools. Turning it off hides it on every display.")
                     .font(.caption).foregroundStyle(.secondary)
-                Defaults.Toggle(key: .menubarIcon) {
-                    Text("Menubar icon")
-                }
-                .settingsHighlight(id: highlightID("Menubar icon"))
                 UtilityLaunchAtLoginControl()
                 .settingsHighlight(id: highlightID("Launch at login"))
                 Defaults.Toggle(key: .showOnAllDisplays) {

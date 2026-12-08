@@ -59,11 +59,16 @@ final class QuickPanelWindowTests: XCTestCase {
         window.setFrame(NSRect(x: available.maxX - 50, y: available.maxY - 50,
                                width: available.width + 200, height: available.height + 200),
                         display: false)
-        window.constrainToScreen(screen)
-        XCTAssertTrue(available.contains(window.frame))
-        XCTAssertLessThan(window.maximumContentHeight(on: screen), available.height)
-        XCTAssertEqual(window.maximumContentHeight(on: screen),
-                       window.contentRect(forFrameRect: window.frame).height, accuracy: 0.5)
+        for anchored in [false, true] {
+            window.setAnchored(anchored)
+            window.sizeToFit(on: screen)
+            window.constrainToScreen(screen)
+            XCTAssertTrue(available.contains(window.frame))
+            let availableSize = window.contentRect(forFrameRect: available).size
+            let contentSize = window.contentRect(forFrameRect: window.frame).size
+            XCTAssertEqual(contentSize.width, min(332, availableSize.width), accuracy: 0.5)
+            XCTAssertEqual(contentSize.height, min(420, availableSize.height), accuracy: 0.5)
+        }
     }
 
     @MainActor func testEscapeDoesNotDismissAParentWithAnAttachedSheet() {

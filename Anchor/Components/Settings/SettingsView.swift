@@ -387,9 +387,6 @@ struct AnchorSettingsPane: View {
             SettingsSearchEntry(tab: .general, title: "Show a pill on displays without a notch", keywords: ["external display", "external monitor", "pill", "second monitor", "second screen", "multi-display", "non-notch", "no notch", "permanent pill", "hover to open", "always show on external displays"], highlightID: SettingsTab.general.highlightID(for: "Show a pill on displays without a notch")),
             SettingsSearchEntry(tab: .shortcuts, title: "Pick a colour", keywords: ["colour picker", "color picker", "eyedropper", "pick colour"], highlightID: nil),
             SettingsSearchEntry(tab: .general, title: "Offer to install apps from disk images", keywords: ["dmg", "disk image", "install app", "drag to applications"], highlightID: SettingsTab.general.highlightID(for: "Offer to install apps from disk images")),
-            SettingsSearchEntry(tab: .menuBar, title: "Show CPU", keywords: ["menu bar cpu", "cpu readout", "cpu meter", "istat"], highlightID: SettingsTab.menuBar.highlightID(for: "Show CPU")),
-            SettingsSearchEntry(tab: .menuBar, title: "Show memory", keywords: ["menu bar ram", "memory readout", "ram meter"], highlightID: SettingsTab.menuBar.highlightID(for: "Show memory")),
-            SettingsSearchEntry(tab: .menuBar, title: "Show network throughput", keywords: ["menu bar network", "bandwidth", "network speed", "upload download"], highlightID: SettingsTab.menuBar.highlightID(for: "Show network throughput")),
             SettingsSearchEntry(tab: .general, title: "Warn when the battery is low", keywords: ["battery alert", "low battery", "battery warning"], highlightID: SettingsTab.general.highlightID(for: "Warn when the battery is low")),
             SettingsSearchEntry(tab: .general, title: "Warn when the disk is nearly full", keywords: ["disk alert", "disk full", "storage warning", "free space"], highlightID: SettingsTab.general.highlightID(for: "Warn when the disk is nearly full")),
             SettingsSearchEntry(tab: .general, title: "Warn when the CPU stays busy", keywords: ["cpu alert", "high cpu", "cpu warning", "runaway process"], highlightID: SettingsTab.general.highlightID(for: "Warn when the CPU stays busy")),
@@ -406,7 +403,6 @@ struct AnchorSettingsPane: View {
             SettingsSearchEntry(tab: .shortcuts, title: "Toggle external monitors", keywords: ["disconnect", "reconnect", "external display", "monitor"], highlightID: SettingsTab.shortcuts.highlightID(for: "Toggle external monitors")),
             SettingsSearchEntry(tab: .shortcuts, title: "Toggle built-in display blackout", keywords: ["internal screen", "blackout", "screen recovery", "monitor shortcut"], highlightID: SettingsTab.shortcuts.highlightID(for: "Toggle built-in display blackout")),
             SettingsSearchEntry(tab: .shortcuts, title: "Mute all microphones", keywords: ["mute mic", "microphone mute", "mute all"], highlightID: nil),
-            SettingsSearchEntry(tab: .general, title: "Menubar icon", keywords: ["menu bar", "status bar", "icon"], highlightID: SettingsTab.general.highlightID(for: "Menubar icon")),
             SettingsSearchEntry(tab: .general, title: "Launch at login", keywords: ["autostart", "startup"], highlightID: SettingsTab.general.highlightID(for: "Launch at login")),
             SettingsSearchEntry(tab: .general, title: "Show on all displays", keywords: ["multi-display", "external monitor"], highlightID: SettingsTab.general.highlightID(for: "Show on all displays")),
             SettingsSearchEntry(tab: .general, title: "Show on a specific display", keywords: ["preferred screen", "display picker"], highlightID: SettingsTab.general.highlightID(for: "Show on a specific display")),
@@ -764,6 +760,9 @@ struct AnchorSettingsPane: View {
             SettingsSearchEntry(tab: .media, title: "Monitor media playback", keywords: ["monitor", "media", "playback"], highlightID: SettingsTab.media.highlightID(for: "Monitor media playback")),
             SettingsSearchEntry(tab: .general, title: "Show Shelf in notch", keywords: ["shelf", "notch", "general"], highlightID: SettingsTab.general.highlightID(for: "Show Shelf in notch")),
             SettingsSearchEntry(tab: .calendar, title: "Enable Calendar events", keywords: ["calendar", "events"], highlightID: SettingsTab.calendar.highlightID(for: "Enable Calendar events")),
+            SettingsSearchEntry(tab: .menuBar, title: "Menubar icon", keywords: ["menubar", "icon", "menu bar"], highlightID: SettingsTab.menuBar.highlightID(for: "Menubar icon")),
+            SettingsSearchEntry(tab: .menuBar, title: "Configure Control Centre", keywords: ["configure", "control", "centre", "menu bar"], highlightID: SettingsTab.menuBar.highlightID(for: "Configure Control Centre")),
+            SettingsSearchEntry(tab: .menuBar, title: "Configure pinned metrics", keywords: ["configure", "pinned", "metrics", "menu bar"], highlightID: SettingsTab.menuBar.highlightID(for: "Configure pinned metrics")),
         ]
 
     @ViewBuilder
