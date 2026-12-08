@@ -425,8 +425,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         -> NSWindow
     {
         // Use the current required size instead of always using openNotchSize
-        let baseSize = calculateRequiredNotchSize(for: viewModel)
-        let requiredSize = adjustedSizeForScreen(baseSize, screen: screen)
+        let requiredSize = calculateRequiredNotchSize(for: viewModel, on: screen)
         let roundedWidth = requiredSize.width.rounded()
         let roundedHeight = requiredSize.height.rounded()
         
@@ -452,6 +451,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         hostingView.sizingOptions = []
         window.contentView = hostingView
         window.takeOwnershipOfSize()
+        viewModel.notchWindowOwner = self
         
         if !utilityIslandActive && !windowsHiddenForLock { window.orderFrontRegardless() }
         // Pin above every space (fullscreen included) only for "Never hide"; the
@@ -515,25 +515,25 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateWindowSizeIfNeeded() {
         for (screen, window, model) in notchWindowTargets {
-            let target = adjustedSizeForScreen(calculateRequiredNotchSize(for: model), screen: screen)
+            let target = calculateRequiredNotchSize(for: model, on: screen)
             resizeWindow(window, on: screen, to: target, animated: shouldAnimateResize(for: target))
         }
     }
 
-    private var tabSwitchResizeTask: Task<Void, Never>?
+    private var notchTransitionResizeTask: Task<Void, Never>?
 
-    private func updateWindowSizeForTabSwitch() {
-        tabSwitchResizeTask?.cancel()
+    func updateWindowSizeForNotchTransition() {
+        notchTransitionResizeTask?.cancel()
         var needsDelayedShrink = false
         for (screen, window, model) in notchWindowTargets {
-            let required = adjustedSizeForScreen(calculateRequiredNotchSize(for: model), screen: screen)
+            let required = calculateRequiredNotchSize(for: model, on: screen)
             let current = window.frame.size
             let expanded = CGSize(width: max(required.width, current.width), height: max(required.height, current.height))
             resizeWindow(window, on: screen, to: expanded, animated: false)
             needsDelayedShrink = needsDelayedShrink || expanded != required
         }
         guard needsDelayedShrink else { return }
-        tabSwitchResizeTask = Task { @MainActor [weak self] in
+        notchTransitionResizeTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }
             // A display may have opened or received an alert during the tab transition.
@@ -541,10 +541,20 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func calculateRequiredNotchSize(for vm: AnchorViewModel) -> CGSize {
-        let screen = NSScreen.screens.first { $0.localizedName == vm.screen } ?? NSScreen.main
-        let hasPhysicalNotch = (screen?.anchorNotchContentInset ?? 0) > 0
-        if vm.notchState == .closed, !coordinator.firstLaunch, let screen, hasPhysicalNotch {
+    private func calculateRequiredNotchSize(for vm: AnchorViewModel, on screen: NSScreen) -> CGSize {
+        if vm.notchState == .open {
+            let baseSize = Defaults[.enableMinimalisticUI]
+                ? minimalisticOpenNotchSize(isDynamicIslandMode: shouldUseDynamicIslandMode(for: screen.localizedName))
+                : openNotchSize
+            let contentSize = tabSpecificNotchSize(for: coordinator.currentView, baseSize: baseSize, screen: screen)
+            return expandedWindowSize(for: contentSize, on: screen)
+        }
+        return adjustedClosedSizeForScreen(calculateClosedNotchSize(for: vm, on: screen), screen: screen)
+    }
+
+    private func calculateClosedNotchSize(for vm: AnchorViewModel, on screen: NSScreen) -> CGSize {
+        let hasPhysicalNotch = screen.anchorNotchContentInset > 0
+        if !coordinator.firstLaunch, hasPhysicalNotch {
             return PhysicalNotchActivityBand.windowSize(screenWidth: screen.frame.width,
                                                          cutoutWidth: screen.anchorCameraCutoutWidth ?? 0)
         }
@@ -633,8 +643,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return result
     }
 
-    /// Reserves extra window space for the hardware cutout or floating pill.
-    private func adjustedSizeForScreen(_ baseSize: CGSize, screen: NSScreen) -> CGSize {
+    private func adjustedClosedSizeForScreen(_ baseSize: CGSize, screen: NSScreen) -> CGSize {
         if screen.anchorNotchContentInset > 0 {
             return CGSize(width: baseSize.width, height: baseSize.height + screen.anchorNotchContentInset)
         }
@@ -647,10 +656,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         return adjusted
     }
 
-    func ensureWindowSize(_ size: CGSize, for model: AnchorViewModel, animated: Bool, force: Bool = false) {
+    private func expandedWindowSize(for contentSize: CGSize, on screen: NSScreen) -> CGSize {
+        expandedNotchWindowSize(
+            contentSize: contentSize,
+            physicalTopInset: screen.anchorNotchContentInset,
+            isDynamicIslandMode: shouldUseDynamicIslandMode(for: screen.localizedName),
+            isMinimalistic: Defaults[.enableMinimalisticUI]
+        )
+    }
+
+    func ensureExpandedNotchWindowSize(_ size: CGSize, for model: AnchorViewModel, animated: Bool, force: Bool = false) {
         guard size.width > 0, size.height > 0,
               let target = notchWindowTargets.first(where: { $0.model === model }) else { return }
-        let screenSize = adjustedSizeForScreen(size, screen: target.screen)
+        let screenSize = expandedWindowSize(for: size, on: target.screen)
         if force || target.window.frame.size != screenSize {
             resizeWindow(target.window, on: target.screen, to: screenSize, animated: animated)
         }
@@ -836,7 +854,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         // so coordinator.currentView still holds the OLD value at emission time.
         coordinator.$currentView.sink { [weak self] _ in
             DispatchQueue.main.async {
-                self?.updateWindowSizeForTabSwitch()
+                self?.updateWindowSizeForNotchTransition()
             }
         }.store(in: &cancellables)
 

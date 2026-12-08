@@ -93,9 +93,30 @@ final class NSWindow {
     init(screen: NSScreen) { self.screen = screen }
 }
 
+@MainActor
 final class AnchorViewModel {
+    enum State { case closed, open }
+
+    weak var notchWindowOwner: NotchResizeFixture?
     var targetSize: CGSize
+    var notchSize = CGSize.zero
+    var onOpen: (() -> Void)?
+    var notchState: State = .closed {
+        didSet {
+            if notchState == .open { onOpen?() }
+        }
+    }
+
     init(_ targetSize: CGSize) { self.targetSize = targetSize }
+
+    func calculateDynamicNotchSize() -> CGSize { targetSize }
+    func focusClipboardTabIfNeeded() {}
+}
+
+@MainActor
+final class MusicManager {
+    static let shared = MusicManager()
+    func forceUpdate() {}
 }
 
 @MainActor
@@ -104,7 +125,7 @@ final class NotchResizeFixture {
     var window: NSWindow?
     var windows: [NSScreen: NSWindow] = [:]
     var viewModels: [NSScreen: AnchorViewModel] = [:]
-    var tabSwitchResizeTask: Task<Void, Never>?
+    var notchTransitionResizeTask: Task<Void, Never>?
     let vm = AnchorViewModel(CGSize(width: 320, height: 42))
     var pendingTabTransition: CheckedContinuation<Void, Never>?
 
@@ -112,8 +133,8 @@ final class NotchResizeFixture {
         await withCheckedContinuation { pendingTabTransition = $0 }
     }
 
-    func calculateRequiredNotchSize(for model: AnchorViewModel) -> CGSize { model.targetSize }
-    func adjustedSizeForScreen(_ size: CGSize, screen: NSScreen) -> CGSize { size }
+    func calculateRequiredNotchSize(for model: AnchorViewModel, on screen: NSScreen) -> CGSize { model.targetSize }
+    func expandedWindowSize(for size: CGSize, on screen: NSScreen) -> CGSize { size }
     func shouldAnimateResize(for size: CGSize) -> Bool { false }
     func resizeWindow(_ window: NSWindow, on screen: NSScreen, to size: CGSize, animated: Bool) {
         window.frame.size = size
@@ -204,15 +225,21 @@ enum NotchHoverLifecycleTests {
 
         let narrowerTab = CGSize(width: 500, height: 190)
         builtInModel.targetSize = narrowerTab
-        fixture.updateWindowSizeForTabSwitch()
+        fixture.updateWindowSizeForNotchTransition()
         precondition(builtInWindow.frame.size == openPanel)
-        precondition(fixture.tabSwitchResizeTask != nil)
+        precondition(fixture.notchTransitionResizeTask != nil)
         while fixture.pendingTabTransition == nil { await Task.yield() }
+        externalModel.notchWindowOwner = fixture
         externalModel.targetSize = openPanel
-        fixture.ensureWindowSize(openPanel, for: externalModel, animated: false)
+        externalModel.onOpen = {
+            precondition(externalWindow.frame.size == openPanel,
+                         "The owning panel must resize before Home is displayed")
+        }
+        externalModel.open()
+        precondition(externalModel.notchState == .open && externalModel.notchSize == openPanel)
         precondition(builtInWindow.frame.size == openPanel && externalWindow.frame.size == openPanel)
         fixture.pendingTabTransition?.resume()
-        await fixture.tabSwitchResizeTask?.value
+        await fixture.notchTransitionResizeTask?.value
         precondition(builtInWindow.frame.size == narrowerTab && externalWindow.frame.size == openPanel)
         print("Notification resize and delayed tab shrink use each display's current notch state")
     }

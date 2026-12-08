@@ -279,10 +279,7 @@ struct ContentView: View {
     }
 
     private var bodyHoverAreaPadding: CGFloat {
-        if vm.notchState == .open && Defaults[.extendHoverArea] {
-            return 0
-        }
-        return vm.effectiveClosedNotchHeight == 0 ? zeroHeightHoverPadding : 0
+        vm.notchState == .closed && vm.effectiveClosedNotchHeight == 0 ? zeroHeightHoverPadding : 0
     }
 
     private var notchBottomPadding: CGFloat {
@@ -621,7 +618,7 @@ struct ContentView: View {
                 alignment: .top
             )
             .padding(.horizontal, notchHorizontalPadding)
-            .padding([.horizontal, .bottom], vm.notchState == .open ? 12 : 0)
+            .padding([.horizontal, .bottom], vm.notchState == .open ? openNotchEdgePadding : 0)
             .overlay(alignment: .top) {
                 if !isNonNotchScreen && vm.notchState == .open && !coordinator.firstLaunch {
                     AnchorHeader(cameraGap: physicalNotchWidth + 12)
@@ -909,12 +906,20 @@ struct ContentView: View {
     @ViewBuilder
     private var rootBodyView: some View {
         let shadowHeight = isDynamicIslandMode ? dynamicIslandTopOffset + dynamicIslandShadowInset * 2 : currentShadowPadding
-        let openPadding: CGFloat = vm.notchState == .open ? 12 : 0
-        let maxHeight = dynamicNotchSize.height + physicalNotchContentInset + openPadding + shadowHeight
+        let contentSize = dynamicNotchSize
+        let bounds = vm.notchState == .open ? expandedNotchWindowSize(
+            contentSize: contentSize,
+            physicalTopInset: physicalNotchContentInset,
+            isDynamicIslandMode: isDynamicIslandMode,
+            isMinimalistic: enableMinimalisticUI
+        ) : CGSize(
+            width: contentSize.width + (isDynamicIslandMode ? dynamicIslandShadowInset * 2 : 0),
+            height: contentSize.height + physicalNotchContentInset + shadowHeight
+        )
         configuredMainLayout
         .frame(
-            maxWidth: (dynamicNotchSize.width + (vm.notchState == .open ? 24 : 0) + (isDynamicIslandMode ? dynamicIslandShadowInset * 2 : 0)).rounded(),
-            maxHeight: maxHeight.rounded(),
+            maxWidth: bounds.width.rounded(),
+            maxHeight: bounds.height.rounded(),
             alignment: .top
         )
         // Without this the 24pt maxWidth change above lands in a single frame
@@ -952,7 +957,7 @@ struct ContentView: View {
 
     @ViewBuilder
       func NotchLayout() -> some View {
-          VStack(alignment: .leading, spacing: vm.notchState == .open ? 8 : 0) {
+          VStack(alignment: .leading, spacing: vm.notchState == .open ? openNotchRowSpacing : 0) {
               VStack(alignment: .leading) {
                   if coordinator.firstLaunch {
                       Spacer()

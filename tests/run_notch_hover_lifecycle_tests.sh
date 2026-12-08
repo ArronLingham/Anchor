@@ -33,13 +33,20 @@ transitions = transitions.replace("DispatchQueue.main.asyncAfter(deadline: .now(
 start = delegate.index("    private var notchWindowTargets:")
 end = delegate.index("    private func calculateRequiredNotchSize", start)
 resize = delegate[start:end].replace("    private func updateWindowSize", "    func updateWindowSize")
-resize = resize.replace("    private var tabSwitchResizeTask: Task<Void, Never>?\n", "")
+resize = resize.replace("    private var notchTransitionResizeTask: Task<Void, Never>?\n", "")
 resize = resize.replace("try? await Task.sleep(for: .milliseconds(350))", "await self?.waitForTabTransition()")
-start = delegate.index("    func ensureWindowSize")
+start = delegate.index("    func ensureExpandedNotchWindowSize")
 end = delegate.index("    private func resizeWindow(", start)
 (output / "NotchResizeMethods.swift").write_text(
     "import Foundation\n\nextension NotchResizeFixture {\n" + resize + delegate[start:end] + "}\n"
 )
+
+model = Path("Anchor/Models/AnchorViewModel.swift").read_text()
+start = model.index("    func open()")
+end = model.index("    private func calculateDynamicNotchSize()", start)
+(output / "NotchOpenMethod.swift").write_text(
+    "import Foundation\n\nextension AnchorViewModel {\n" + model[start:end] + "}\n"
+)
 PY
-xcrun swiftc -swift-version 5 "$output"/{NotchHoverManager,IslandLockMethods,NotchResizeMethods}.swift Anchor/Managers/Input/NotchHoverGeometry.swift tests/NotchHoverLifecycleTests.swift -o "$output/check"
+xcrun swiftc -swift-version 5 "$output"/{NotchHoverManager,IslandLockMethods,NotchResizeMethods,NotchOpenMethod}.swift Anchor/Managers/Input/NotchHoverGeometry.swift tests/NotchHoverLifecycleTests.swift -o "$output/check"
 "$output/check"

@@ -111,6 +111,9 @@ class AnchorViewModel: NSObject, ObservableObject {
 
     @Published var notchSize: CGSize = getClosedNotchSize()
     @Published var closedNotchSize: CGSize = getClosedNotchSize()
+    // SwiftUI installs its own NSApplication delegate adapter. The notch
+    // uses the owner of its panel directly to resize before displaying a tab.
+    weak var notchWindowOwner: AppDelegate?
     
     @MainActor
     deinit {
@@ -153,9 +156,9 @@ class AnchorViewModel: NSObject, ObservableObject {
                 withAnimation(.smooth) {
                     self.notchSize = updatedTarget
                 }
-                if let delegate = AppDelegate.shared {
-                    delegate.ensureWindowSize(
-                        addShadowPadding(to: updatedTarget, isMinimalistic: Defaults[.enableMinimalisticUI]),
+                if let delegate = self.notchWindowOwner {
+                    delegate.ensureExpandedNotchWindowSize(
+                        updatedTarget,
                         for: self,
                         animated: true,
                         force: false
@@ -183,9 +186,9 @@ class AnchorViewModel: NSObject, ObservableObject {
                 withAnimation(.easeInOut(duration: 0.3)) {
                     self.notchSize = updatedTarget
                 }
-                if let delegate = AppDelegate.shared {
-                    delegate.ensureWindowSize(
-                        addShadowPadding(to: updatedTarget, isMinimalistic: Defaults[.enableMinimalisticUI]),
+                if let delegate = self.notchWindowOwner {
+                    delegate.ensureExpandedNotchWindowSize(
+                        updatedTarget,
                         for: self,
                         animated: false,
                         force: false
@@ -205,9 +208,9 @@ class AnchorViewModel: NSObject, ObservableObject {
                 withAnimation(.easeInOut(duration: 0.25)) {
                     self.notchSize = updatedTarget
                 }
-                if let delegate = AppDelegate.shared {
-                    delegate.ensureWindowSize(
-                        addShadowPadding(to: updatedTarget, isMinimalistic: Defaults[.enableMinimalisticUI]),
+                if let delegate = self.notchWindowOwner {
+                    delegate.ensureExpandedNotchWindowSize(
+                        updatedTarget,
                         for: self,
                         animated: true,
                         force: false
@@ -229,9 +232,9 @@ class AnchorViewModel: NSObject, ObservableObject {
                 withAnimation(.smooth) {
                     self.notchSize = updatedTarget
                 }
-                if let delegate = AppDelegate.shared {
-                    delegate.ensureWindowSize(
-                        addShadowPadding(to: updatedTarget, isMinimalistic: false),
+                if let delegate = self.notchWindowOwner {
+                    delegate.ensureExpandedNotchWindowSize(
+                        updatedTarget,
                         for: self,
                         animated: true,
                         force: false
@@ -251,14 +254,8 @@ class AnchorViewModel: NSObject, ObservableObject {
                 withAnimation(.smooth) {
                     self.notchSize = updatedTarget
                 }
-                if let delegate = AppDelegate.shared {
-                    delegate.ensureWindowSize(
-                        addShadowPadding(to: updatedTarget, isMinimalistic: Defaults[.enableMinimalisticUI]),
-                        for: self,
-                        animated: true,
-                        force: false
-                    )
-                }
+                // The window owner handles the tab transition and delays any
+                // shrink until the outgoing view has finished animating.
             }
             .store(in: &cancellables)
     }
@@ -271,9 +268,9 @@ class AnchorViewModel: NSObject, ObservableObject {
         withAnimation(.smooth) {
             notchSize = updatedTarget
         }
-        if let delegate = AppDelegate.shared {
-            delegate.ensureWindowSize(
-                addShadowPadding(to: updatedTarget, isMinimalistic: Defaults[.enableMinimalisticUI]),
+        if let delegate = notchWindowOwner {
+            delegate.ensureExpandedNotchWindowSize(
+                updatedTarget,
                 for: self,
                 animated: true,
                 force: false
@@ -340,22 +337,7 @@ class AnchorViewModel: NSObject, ObservableObject {
     func open() {
         let targetSize = calculateDynamicNotchSize()
 
-        let applyWindowResize: () -> Void = {
-            guard let delegate = AppDelegate.shared else { return }
-            delegate.ensureWindowSize(
-                addShadowPadding(to: targetSize, isMinimalistic: Defaults[.enableMinimalisticUI]),
-                for: self,
-                animated: false,
-                force: true
-            )
-        }
-
-        if Thread.isMainThread {
-            applyWindowResize()
-        } else {
-            DispatchQueue.main.async(execute: applyWindowResize)
-        }
-
+        notchWindowOwner?.ensureExpandedNotchWindowSize(targetSize, for: self, animated: false, force: true)
         notchSize = targetSize
         notchState = .open
 
@@ -379,6 +361,7 @@ class AnchorViewModel: NSObject, ObservableObject {
     func close(force: Bool = false) {
         if !force, Defaults[.notchPinnedOpen], notchState == .open { return }
 
+        let wasOpen = notchState == .open
         let targetSize = getClosedNotchSize(screen: screen)
         notchSize = targetSize
         closedNotchSize = targetSize
@@ -388,6 +371,9 @@ class AnchorViewModel: NSObject, ObservableObject {
 
         if !coordinator.openLastTabByDefault {
             coordinator.currentView = .home
+        }
+        if wasOpen {
+            notchWindowOwner?.updateWindowSizeForNotchTransition()
         }
     }
 

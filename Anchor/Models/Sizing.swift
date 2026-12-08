@@ -172,6 +172,11 @@ func tabSpecificNotchSize(for view: NotchViews, baseSize: CGSize, screen: NSScre
         // Home tab is compact; default width does not need to be as wide as to-do or terminal
         width = min(baseSize.width, 580)
         height = 200
+        if let screen, screen.anchorNotchContentInset == 0 {
+            // Here the header shares the tab's vertical space instead of
+            // sitting beside a hardware cutout.
+            height += max(24, getClosedNotchSize(screen: screen.localizedName).height) + openNotchRowSpacing
+        }
 
     case .todo:
         // To-do list needs double height and spacious width
@@ -238,6 +243,8 @@ let minimalisticTimerCountdownContentHeight: CGFloat = 82
 let minimalisticTimerCountdownBlockHeight: CGFloat = minimalisticTimerCountdownTopPadding + minimalisticTimerCountdownContentHeight
 let notchShadowPaddingStandard: CGFloat = 18
 let notchShadowPaddingMinimalistic: CGFloat = 12
+let openNotchEdgePadding: CGFloat = 12
+let openNotchRowSpacing: CGFloat = 8
 
 @MainActor
 func minimalisticOpenNotchSize(isDynamicIslandMode: Bool) -> CGSize {
@@ -316,6 +323,23 @@ func notchShadowPaddingValue(isMinimalistic: Bool) -> CGFloat {
 
 func addShadowPadding(to size: CGSize, isMinimalistic: Bool) -> CGSize {
     CGSize(width: size.width, height: size.height + notchShadowPaddingValue(isMinimalistic: isMinimalistic))
+}
+
+/// The AppKit window and SwiftUI root must agree on the full expanded envelope.
+/// The tab size describes the content before the surface and shadow insets.
+func expandedNotchWindowSize(
+    contentSize: CGSize,
+    physicalTopInset: CGFloat,
+    isDynamicIslandMode: Bool,
+    isMinimalistic: Bool
+) -> CGSize {
+    let pillSideInset = isDynamicIslandMode ? dynamicIslandShadowInset : 0
+    let pillTopInset = isDynamicIslandMode ? dynamicIslandTopOffset : 0
+    return CGSize(
+        width: contentSize.width + 2 * (openNotchEdgePadding + pillSideInset),
+        height: contentSize.height + physicalTopInset + openNotchEdgePadding
+            + notchShadowPaddingValue(isMinimalistic: isMinimalistic) + pillSideInset + pillTopInset
+    )
 }
 
 /// Determines whether a specific screen should render the Dynamic Island pill
