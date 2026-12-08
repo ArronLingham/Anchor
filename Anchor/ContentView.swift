@@ -187,6 +187,10 @@ struct ContentView: View {
 
     @State private var hoverTask: Task<Void, Never>?
     @State private var isHoveringInsideNotch: Bool = false
+    @State private var isHoveringHiddenEdge = false
+    @State private var pointerOverNotch = false
+    @State private var dismissAfterAnimation = false
+    @State private var trackedNotchMenu: NSMenu?
     @State private var isHovering: Bool = false
     @State private var lastHapticTime: Date = Date()
     @State private var hoverClickMonitor: Any?
@@ -381,7 +385,10 @@ struct ContentView: View {
 
     /// Whether the pointer is in the extended hover band above *this* screen's pill.
     private var isHoveringExtendedAreaOnThisScreen: Bool {
-        NotchHoverManager.shared.isHoveringExtendedArea(on: currentScreenName)
+        guard NotchHoverManager.shared.isHoveringExtendedArea(on: currentScreenName),
+              let screen = notchScreen else { return false }
+        return NotchHoverGeometry.extendedRect(screenFrame: screen.frame, closedNotchSize: vm.closedNotchSize)
+            .contains(NSEvent.mouseLocation)
     }
 
     /// Whether the current screen lacks a physical notch.
@@ -726,57 +733,26 @@ struct ContentView: View {
             .accessibilityIdentifier("AnchorNotch")
     }
 
-    /// The animation the notch's open/close uses, whichever branch of
-    /// `configuredMainLayout` is live.
-    ///
-    /// Hoisted out of those branches because `rootBodyView`'s outer frame has to
-    /// animate with the same curve. That frame changes `maxWidth` by 24pt keyed
-    /// on `vm.notchState`, but it wraps `configuredMainLayout`, so the
-    /// `.animation(_:value:)` inside never reached it — the container snapped to
-    /// its closed width in one frame while the notch was still animating shut.
-    private var activeNotchStateAnimation: Animation {
-        let profile = Defaults[.notchAnimationProfile]
-        guard useModernCloseAnimation else {
-            // The legacy path has always been one symmetric spring. Instant
-            // still has to win here, or the picker looks broken with the
-            // modern close animation switched off.
-            return profile == .instant ? profile.animation : .spring.speed(1.2)
-        }
-        return vm.notchState == .open ? profile.openAnimation : profile.closeAnimation
+    private var notchSizeAnimation: Animation? {
+        vm.isAnimatingNotch ? vm.notchStateAnimation(for: vm.notchState) : .smooth(duration: 0.35)
     }
 
     private var configuredMainLayout: some View {
         mainLayoutBase
+            .animation(.bouncy.speed(1.2), value: isHovering)
+            .animation(.smooth, value: gestureProgress)
+            .animation(notchSizeAnimation, value: dynamicNotchSize)
             .conditionalModifier(!useModernCloseAnimation) { view in
-                let hoverAnimation = Animation.bouncy.speed(1.2)
-                return view
-                    .animation(hoverAnimation, value: isHovering)
-                    .animation(activeNotchStateAnimation, value: vm.notchState)
-                    .animation(.smooth, value: gestureProgress)
-                    .animation(.smooth(duration: 0.35), value: dynamicNotchSize)
-                    .transition(.blurReplace.animation(.interactiveSpring(dampingFraction: 1.2)))
-            }
-            .conditionalModifier(useModernCloseAnimation) { view in
-                let hoverAnimation = Animation.bouncy.speed(1.2)
-                return view
-                    .animation(hoverAnimation, value: isHovering)
-                    .animation(activeNotchStateAnimation, value: vm.notchState)
-                    .animation(.smooth, value: gestureProgress)
-                    .animation(.smooth(duration: 0.35), value: dynamicNotchSize)
+                view.transition(.blurReplace.animation(.interactiveSpring(dampingFraction: 1.2)))
             }
             .conditionalModifier(interactionsEnabled) { view in
                 view
-                    // A rect, not the notch outline: the outline's curved
-                    // corners cut hittable area out of the very box we just
-                    // grew. Only when extending — otherwise hover stays tight
-                    // to the visible shape.
                     .contentShape(resolvedClipShape)
-                    .onHover(perform: updateSurfaceHover)
                     // The set, not a global flag: this view exists once per
                     // screen, so it must only react to the band above ITS OWN
                     // display. A shared Bool opened every notch at once.
                     .onReceive(NotchHoverManager.shared.$hoveredScreenNames) { hovered in
-                        handleHover(isHoveringInsideNotch || hovered.contains(currentScreenName))
+                        updateHover(extended: hovered.contains(currentScreenName))
                     }
                     .onTapGesture {
                         if handleClosedMusicWaveformTapIfNeeded() {
@@ -825,6 +801,11 @@ struct ContentView: View {
                 }
             })
             .onChange(of: vm.notchState) { _, newState in
+                if newState == .closed {
+                    hoverTask?.cancel()
+                    dismissAfterAnimation = false
+                    trackedNotchMenu = nil
+                }
                 // Reset hover state when notch state changes
                 if newState == .closed && isHovering {
                     // Closing already animates the whole surface. A second
@@ -853,33 +834,29 @@ struct ContentView: View {
                 }
                 #endif
             }
-            .onChange(of: vm.isBatteryPopoverActive) { _, newPopoverState in
-                runAfter(0.1) {
-                    if !newPopoverState && !isHovering && vm.notchState == .open && !shouldPreventAutoClose() {
-                        vm.close()
-                    }
+            .onChange(of: vm.isAnimatingNotch) { _, animating in
+                if !animating && dismissAfterAnimation {
+                    dismissAfterAnimation = false
+                    scheduleHoverExit()
                 }
             }
-            .onChange(of: vm.isStatsPopoverActive) { _, newPopoverState in
-                runAfter(0.1) {
-                    if !newPopoverState && !isHovering && vm.notchState == .open && !shouldPreventAutoClose() {
-                        vm.close()
-                    }
-                }
+            .onChange(of: shouldPreventAutoClose()) { _, prevented in
+                if !prevented { dismissIfPointerIsOutside() }
             }
             .onChange(of: vm.shouldRecheckHover) { _, _ in
-                // Recheck hover state when popovers are closed
-                runAfter(0.1) {
-                    if vm.notchState == .open && !shouldPreventAutoClose() && !isHovering {
-                        vm.close()
-                    }
-                }
+                dismissIfPointerIsOutside()
             }
             .onReceive(NotificationCenter.default.publisher(for: .sharingDidFinish)) { _ in
-                runAfter(0.1) {
-                    if vm.notchState == .open && !isHovering && !shouldPreventAutoClose() {
-                        vm.close()
-                    }
+                dismissIfPointerIsOutside()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { notification in
+                if vm.notchState == .open && pointerStillInNotch {
+                    trackedNotchMenu = notification.object as? NSMenu
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { notification in
+                if let menu = notification.object as? NSMenu, trackedNotchMenu === menu {
+                    trackedNotchMenu = nil
                 }
             }
             .onChange(of: coordinator.currentView) { _, newValue in
@@ -924,8 +901,13 @@ struct ContentView: View {
         )
         // Without this the 24pt maxWidth change above lands in a single frame
         // while the notch is still animating shut.
-        .animation(activeNotchStateAnimation, value: vm.notchState)
-        .animation(.smooth(duration: 0.35), value: dynamicNotchSize)
+        .animation(notchSizeAnimation, value: dynamicNotchSize)
+        .transaction { transaction in
+            if reduceMotion {
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environmentObject(privacyManager)
         .environment(\.notchContentTopInset, physicalNotchContentInset)
@@ -940,6 +922,7 @@ struct ContentView: View {
                 // Deterministic teardown for borderless panels (`.onDisappear` is
                 // unreliable); the window-cleanup path calls this before closing.
                 vm.onViewTeardown = { performViewTeardown() }
+                vm.onAutomaticDismissal = { dismissIfPointerIsOutside() }
             }
             .onChange(of: shouldUseHiddenEdgeHoverPolling, initial: true) { _, _ in
                 syncHiddenEdgeHoverPolling()
@@ -1250,7 +1233,8 @@ struct ContentView: View {
               .allowsHitTesting(vm.notchState == .open)
               .blur(radius: abs(gestureProgress) > 0.3 ? min(abs(gestureProgress), 8) : 0)
               .opacity(abs(gestureProgress) > 0.3 ? min(abs(gestureProgress * 2), 0.8) : 1)
-              .animation(.smooth(duration: 0.3), value: coordinator.currentView)
+              .animation(vm.isAnimatingNotch ? notchSizeAnimation : .smooth(duration: 0.3),
+                         value: coordinator.currentView)
           }
       }
 
@@ -1839,9 +1823,7 @@ struct ContentView: View {
         // target each time, which is the "notch shrinks if I click too fast"
         // report. Re-opening an open notch has no meaning anyway.
         guard vm.notchState == .closed else { return }
-        withAnimation(.bouncy.speed(1.2)) {
-            vm.open()
-        }
+        vm.open()
     }
 
     private func shouldShowClosedMusicWaveformPlayPauseOverlay(for secondary: MusicSecondaryLiveActivity?) -> Bool {
@@ -1896,10 +1878,12 @@ struct ContentView: View {
     /// Cancels every long-lived task / event monitor this view owns. Called from
     /// `.onDisappear` and from `vm.onViewTeardown` on window close. Idempotent.
     private func performViewTeardown() {
+        vm.onAutomaticDismissal = nil
+        trackedNotchMenu = nil
+        stopHiddenEdgeHoverPolling()
         hoverTask?.cancel()
         stopHoverClickMonitor()
         removeStickyTerminalClickMonitor()
-        stopHiddenEdgeHoverPolling()
         isHoveringClosedMusicWaveformControl = false
     }
 
@@ -1925,8 +1909,9 @@ struct ContentView: View {
                 guard self.shouldUseHiddenEdgeHoverPolling else { break }
 
                 let hovering = self.hiddenHoverActivationContainsMouse()
-                if hovering != self.isHovering {
-                    self.handleHover(hovering)
+                if hovering != self.isHoveringHiddenEdge {
+                    self.isHoveringHiddenEdge = hovering
+                    self.updateHover()
                 }
 
                 try? await Task.sleep(for: .milliseconds(50))
@@ -1941,6 +1926,10 @@ struct ContentView: View {
     private func stopHiddenEdgeHoverPolling() {
         hiddenEdgeHoverPollingTask?.cancel()
         hiddenEdgeHoverPollingTask = nil
+        if isHoveringHiddenEdge {
+            isHoveringHiddenEdge = false
+            updateHover()
+        }
     }
 
     private func startHoverClickMonitor() {
@@ -2038,7 +2027,15 @@ struct ContentView: View {
         let inside = hovering && interactionsEnabled
         guard isHoveringInsideNotch != inside else { return }
         isHoveringInsideNotch = inside
-        handleHover(inside || isHoveringExtendedAreaOnThisScreen)
+        updateHover()
+    }
+
+    private func updateHover(extended: Bool? = nil) {
+        let inside = interactionsEnabled && (isHoveringInsideNotch || isHoveringHiddenEdge
+            || (extended ?? isHoveringExtendedAreaOnThisScreen))
+        guard pointerOverNotch != inside else { return }
+        pointerOverNotch = inside
+        handleHover(inside)
     }
     
     /// Handle hover state changes with debouncing
@@ -2046,6 +2043,7 @@ struct ContentView: View {
         hoverTask?.cancel()
 
         if hovering {
+            dismissAfterAnimation = false
             startHoverClickMonitor()
             removeStickyTerminalClickMonitor()
         } else {
@@ -2069,6 +2067,7 @@ struct ContentView: View {
             let shouldFocusTimerTab = enableTimerFeature && timerDisplayMode == .tab && timerManager.isTimerActive && !enableMinimalisticUI
 
             guard vm.notchState == .closed,
+                !vm.isAnimatingNotch,
                 (Defaults[.openNotchOnHover] || shouldFocusTimerTab) else { return }
 
             hoverTask = Task {
@@ -2104,35 +2103,46 @@ struct ContentView: View {
                 }
             }
         } else {
-            hoverTask = Task {
-                try? await Task.sleep(for: .milliseconds(100))
-                guard !Task.isCancelled else { return }
+            scheduleHoverExit()
+        }
+    }
 
-                await MainActor.run {
-                    withAnimation(.bouncy.speed(1.2)) {
-                        self.isHovering = false
-                    }
+    private var pointerStillInNotch: Bool {
+        (vm.notchWindowOwner?.notchRetainsPointer(for: vm) ?? isHoveringInsideNotch)
+            || isHoveringHiddenEdge || isHoveringExtendedAreaOnThisScreen
+    }
 
-                    if self.vm.notchState == .open && !self.shouldPreventAutoClose() {
-                        self.vm.close()
-                    } else if self.vm.notchState == .open
-                                && Defaults[.terminalStickyMode]
-                                && self.coordinator.currentView == .terminal {
-                        // Re-sync monitor state through one code path to avoid
-                        // monitor lifecycle races between hover and state updates.
-                        self.syncStickyTerminalOutsideClickMonitor()
-                    }
-                }
+    private func dismissIfPointerIsOutside() {
+        guard vm.notchState == .open, !pointerStillInNotch, !shouldPreventAutoClose() else { return }
+        scheduleHoverExit()
+    }
+
+    private func scheduleHoverExit() {
+        hoverTask?.cancel()
+        let transitionID = vm.notchTransitionID
+        hoverTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, self.vm.notchTransitionID == transitionID,
+                  self.interactionsEnabled, !self.pointerStillInNotch else { return }
+
+            withAnimation(.bouncy.speed(1.2)) {
+                self.isHovering = false
+            }
+            guard self.vm.notchState == .open else { return }
+            if self.vm.isAnimatingNotch {
+                self.dismissAfterAnimation = true
+            } else if !self.shouldPreventAutoClose() {
+                self.vm.close()
+            } else {
+                self.syncStickyTerminalOutsideClickMonitor()
             }
         }
     }
 
     private func isPointInsideNotchWindow(_ point: CGPoint) -> Bool {
-        guard let delegate = AppDelegate.shared else { return false }
-        let windows = Array(delegate.windows.values) + (delegate.window.map { [$0] } ?? [])
-        return windows.compactMap { $0 as? AnchorWindow }.contains { $0.containsInteractivePoint(point) }
+        vm.notchWindowOwner?.containsNotchInteractivePoint(point) == true
     }
-    
+
     // Helper function to check if any popovers are active
     private func hasAnyActivePopovers() -> Bool {
      return vm.isBatteryPopoverActive || 
@@ -2146,7 +2156,9 @@ struct ContentView: View {
     }
 
     private func shouldPreventAutoClose() -> Bool {
-        coordinator.firstLaunch || hasAnyActivePopovers() || vm.isAutoCloseSuppressed || SharingStateManager.shared.preventNotchClose || (terminalFeatureEnabled && terminalStickyMode && coordinator.currentView == .terminal)
+        coordinator.firstLaunch || hasAnyActivePopovers() || vm.isAutoCloseSuppressed
+            || vm.isScrollGestureActive || trackedNotchMenu != nil || SharingStateManager.shared.preventNotchClose
+            || (terminalFeatureEnabled && terminalStickyMode && coordinator.currentView == .terminal)
     }
     
     // Helper to prevent rapid haptic feedback

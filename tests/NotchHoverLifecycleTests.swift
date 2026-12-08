@@ -93,15 +93,20 @@ final class NSWindow {
     init(screen: NSScreen) { self.screen = screen }
 }
 
+enum NotchState { case closed, open }
+
 @MainActor
 final class AnchorViewModel {
-    enum State { case closed, open }
-
     weak var notchWindowOwner: NotchResizeFixture?
     var targetSize: CGSize
+    var screen: String?
     var notchSize = CGSize.zero
+    var closedNotchSize = CGSize.zero
+    var isAnimatingNotch = false
+    var notchTransitionID = UUID()
+    var reduceMotion = false
     var onOpen: (() -> Void)?
-    var notchState: State = .closed {
+    var notchState: NotchState = .closed {
         didSet {
             if notchState == .open { onOpen?() }
         }
@@ -111,6 +116,41 @@ final class AnchorViewModel {
 
     func calculateDynamicNotchSize() -> CGSize { targetSize }
     func focusClipboardTabIfNeeded() {}
+    func resetScrollGestureSuppression() {}
+    func resetAutoCloseSuppression() {}
+    func notchStateAnimation(for state: NotchState) -> Bool? { reduceMotion ? nil : true }
+}
+
+func getClosedNotchSize(screen: String?) -> CGSize { CGSize(width: 320, height: 42) }
+
+func withAnimation(_ animation: Bool?, _ updates: () -> Void) { updates() }
+
+struct Transaction {
+    enum Criteria { case removed }
+    let animation: Bool?
+    var disablesAnimations = false
+    var completion: (() -> Void)?
+
+    mutating func addAnimationCompletion(criteria: Criteria, _ completion: @escaping () -> Void) {
+        self.completion = completion
+    }
+}
+
+@MainActor
+enum AnimationFixture {
+    static var completions: [() -> Void] = []
+}
+
+@MainActor
+func withTransaction(_ transaction: Transaction, _ updates: () -> Void) {
+    updates()
+    if let completion = transaction.completion {
+        if transaction.disablesAnimations {
+            completion()
+        } else {
+            AnimationFixture.completions.append(completion)
+        }
+    }
 }
 
 @MainActor
@@ -227,6 +267,9 @@ enum NotchHoverLifecycleTests {
         builtInModel.targetSize = narrowerTab
         fixture.updateWindowSizeForNotchTransition()
         precondition(builtInWindow.frame.size == openPanel)
+        fixture.updateWindowSizeIfNeeded()
+        precondition(builtInWindow.frame.size == openPanel,
+                     "An activity update cut off the outgoing tab's animation")
         precondition(fixture.notchTransitionResizeTask != nil)
         while fixture.pendingTabTransition == nil { await Task.yield() }
         externalModel.notchWindowOwner = fixture
@@ -241,7 +284,35 @@ enum NotchHoverLifecycleTests {
         fixture.pendingTabTransition?.resume()
         await fixture.notchTransitionResizeTask?.value
         precondition(builtInWindow.frame.size == narrowerTab && externalWindow.frame.size == openPanel)
-        print("Notification resize and delayed tab shrink use each display's current notch state")
+        precondition(externalModel.isAnimatingNotch, "The open frame belongs to an in-flight animation")
+        externalModel.transitionNotch(to: .closed) { externalModel.targetSize = closedAlert }
+        precondition(externalWindow.frame.size == openPanel, "Closing must give outgoing controls space until animation completes")
+        externalModel.targetSize = openPanel
+        externalModel.open()
+        AnimationFixture.completions.removeFirst()()
+        AnimationFixture.completions.removeFirst()()
+        await Task.yield()
+        precondition(externalModel.isAnimatingNotch && externalWindow.frame.size == openPanel,
+                     "Completions from a retired open or close must leave the current animation alone")
+        AnimationFixture.completions.removeFirst()()
+        while externalModel.isAnimatingNotch { await Task.yield() }
+        externalModel.transitionNotch(to: .closed) { externalModel.targetSize = closedAlert }
+        AnimationFixture.completions.removeFirst()()
+        while externalModel.isAnimatingNotch { await Task.yield() }
+        precondition(externalWindow.frame.size == closedAlert, "Only the current completion may shrink the closed window")
+        externalModel.targetSize = openPanel
+        externalModel.open()
+        externalModel.closeForLockScreen()
+        AnimationFixture.completions.removeFirst()()
+        await Task.yield()
+        precondition(externalModel.notchState == .closed && externalModel.notchSize == closedAlert,
+                     "Lock must invalidate pending animation work")
+        externalModel.reduceMotion = true
+        externalModel.open()
+        while externalModel.isAnimatingNotch { await Task.yield() }
+        precondition(AnimationFixture.completions.isEmpty && externalWindow.frame.size == openPanel,
+                     "Reduce Motion must settle without waiting for an animation")
+        print("Activity updates, tab transitions and rapid open/close keep the current animation on each display")
     }
 
     private static func settle() async {

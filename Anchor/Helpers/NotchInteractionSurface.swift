@@ -3,10 +3,15 @@ import SwiftUI
 
 /// Measures the same clipped surface that is painted by ContentView. An
 /// NSWindow's clear padding is otherwise still a mouse target in WindowServer.
-struct NotchInteractionSurfaceReader: NSViewRepresentable {
-    let shape: AnyShape
+struct NotchInteractionSurfaceReader<Outline: Shape>: NSViewRepresentable, Animatable {
+    var shape: Outline
     let enabled: Bool
     let onHover: (Bool) -> Void
+
+    var animatableData: Outline.AnimatableData {
+        get { shape.animatableData }
+        set { shape.animatableData = newValue }
+    }
 
     func makeNSView(context: Context) -> NotchInteractionSurface {
         let view = NotchInteractionSurface()
@@ -15,7 +20,7 @@ struct NotchInteractionSurfaceReader: NSViewRepresentable {
     }
 
     func updateNSView(_ view: NotchInteractionSurface, context: Context) {
-        view.apply(shape: shape, enabled: enabled, onHover: onHover)
+        view.apply(shape: AnyShape(shape), enabled: enabled, onHover: onHover)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NotchInteractionSurface,
@@ -26,14 +31,12 @@ struct NotchInteractionSurfaceReader: NSViewRepresentable {
 
 final class NotchInteractionSurface: NSView {
     private var shape = AnyShape(Rectangle())
-    private var enabled = false
+    private(set) var enabled = false
     private var path = CGMutablePath() as CGPath
     private var measuredBounds = CGRect.null
-    private var onHover: (Bool) -> Void = { _ in }
+    private(set) var onHover: (Bool) -> Void = { _ in }
     private weak var owner: AnchorWindow?
-    private var proposedPresence = false
-    private var reportedPresence = false
-    private var presenceUpdatePending = false
+    private var pointerTrackingArea: NSTrackingArea?
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -43,7 +46,7 @@ final class NotchInteractionSurface: NSView {
         self.enabled = enabled
         self.onHover = onHover
         rebuildPath()
-        owner?.refreshMouseInteractivity()
+        owner?.updateInteractionSurface(self)
     }
 
     var clickRegion: NotchClickRegion? {
@@ -80,26 +83,24 @@ final class NotchInteractionSurface: NSView {
         owner?.refreshMouseInteractivity()
     }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let pointerTrackingArea { removeTrackingArea(pointerTrackingArea) }
+        let area = NSTrackingArea(rect: .zero,
+                                  options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited, .enabledDuringMouseDrag],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        pointerTrackingArea = area
+    }
+
+    // AppKit can report a tracking-area boundary without a mouse-moved event.
+    // Read the current outline so the rectangular tracking area never defines hover.
+    override func mouseEntered(with event: NSEvent) { owner?.refreshMouseInteractivity() }
+    override func mouseExited(with event: NSEvent) { owner?.refreshMouseInteractivity() }
+
     private func rebuildPath() {
         measuredBounds = bounds
         path = shape.path(in: bounds).cgPath
-    }
-
-    func updatePointerPresence(_ inside: Bool) {
-        guard proposedPresence != inside else { return }
-        proposedPresence = inside
-        guard !presenceUpdatePending else { return }
-        presenceUpdatePending = true
-        // Geometry can change during a SwiftUI update. Coalesce into one
-        // main-loop delivery instead of publishing state while laying out.
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.presenceUpdatePending = false
-            guard self.owner?.hasInteractionSurface(self) == true,
-                  self.reportedPresence != self.proposedPresence else { return }
-            self.reportedPresence = self.proposedPresence
-            self.onHover(self.proposedPresence)
-        }
     }
 }
 
@@ -117,17 +118,20 @@ final class NotchPointerRouter {
         guard localMonitor == nil else { return }
         let movement: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged,
                                               .otherMouseDragged, .leftMouseUp, .rightMouseUp, .otherMouseUp]
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: movement.union([.leftMouseDown, .rightMouseDown, .otherMouseDown])) { [weak self] event in
+        let down: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        let events = movement.union(down)
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
             MainActor.assumeIsolated {
                 switch event.type {
                 case .leftMouseDown, .rightMouseDown, .otherMouseDown:
                     (event.window as? AnchorWindow)?.beginMouseSequence(button: event.buttonNumber)
-                default: self?.refresh()
+                default: break
                 }
+                self?.refresh()
             }
             return event
         }
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: movement) { [weak self] _ in
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: events) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
     }

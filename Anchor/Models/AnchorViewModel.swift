@@ -31,6 +31,8 @@ class AnchorViewModel: NSObject, ObservableObject {
 
     @Published var contentType: ContentType = .normal
     @Published private(set) var notchState: NotchState = .closed
+    @Published private(set) var isAnimatingNotch = false
+    private(set) var notchTransitionID = UUID()
 
     @Published var dragDetectorTargeting: Bool = false
     @Published var dropZoneTargeting: Bool = false
@@ -42,6 +44,7 @@ class AnchorViewModel: NSObject, ObservableObject {
     /// invokes it before closing the panel since `.onDisappear` is unreliable for
     /// borderless panels, preventing leaked hover-polling Tasks from accumulating.
     var onViewTeardown: (() -> Void)?
+    var onAutomaticDismissal: (() -> Void)?
     
     @Published var hideOnClosed: Bool = false
     @Published var isHoveringCalendar: Bool = false
@@ -335,11 +338,13 @@ class AnchorViewModel: NSObject, ObservableObject {
     }
 
     func open() {
+        guard notchState == .closed else { return }
         let targetSize = calculateDynamicNotchSize()
 
-        notchWindowOwner?.ensureExpandedNotchWindowSize(targetSize, for: self, animated: false, force: true)
-        notchSize = targetSize
-        notchState = .open
+        transitionNotch(to: .open) {
+            notchWindowOwner?.ensureExpandedNotchWindowSize(targetSize, for: self, animated: false, force: true)
+            notchSize = targetSize
+        }
 
         // Force music information update when notch is opened
         MusicManager.shared.forceUpdate()
@@ -363,21 +368,55 @@ class AnchorViewModel: NSObject, ObservableObject {
 
         let wasOpen = notchState == .open
         let targetSize = getClosedNotchSize(screen: screen)
-        notchSize = targetSize
-        closedNotchSize = targetSize
-        notchState = .closed
-        resetScrollGestureSuppression()
-        resetAutoCloseSuppression()
-
-        if !coordinator.openLastTabByDefault {
-            coordinator.currentView = .home
+        let reset = {
+            self.notchSize = targetSize
+            self.closedNotchSize = targetSize
+            self.resetScrollGestureSuppression()
+            self.resetAutoCloseSuppression()
+            if !self.coordinator.openLastTabByDefault {
+                self.coordinator.currentView = .home
+            }
         }
         if wasOpen {
-            notchWindowOwner?.updateWindowSizeForNotchTransition()
+            transitionNotch(to: .closed, updates: reset)
+        } else {
+            reset()
+        }
+    }
+
+    func notchStateAnimation(for state: NotchState) -> Animation? {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return nil }
+        let profile = Defaults[.notchAnimationProfile]
+        if !Defaults[.useModernCloseAnimation] {
+            return profile == .instant ? profile.animation : .spring.speed(1.2)
+        }
+        return state == .open ? profile.openAnimation : profile.closeAnimation
+    }
+
+    private func transitionNotch(to state: NotchState, updates: () -> Void) {
+        let id = UUID()
+        notchTransitionID = id
+        isAnimatingNotch = true
+        var transaction = Transaction(animation: notchStateAnimation(for: state))
+        transaction.disablesAnimations = transaction.animation == nil || Defaults[.notchAnimationProfile] == .instant
+        transaction.addAnimationCompletion(criteria: .removed) { [weak self] in
+            // Leave SwiftUI's layout pass before changing the AppKit frame.
+            Task { @MainActor in
+                guard let self, self.notchTransitionID == id else { return }
+                self.isAnimatingNotch = false
+                self.notchWindowOwner?.layoutNotchWindow(for: self)
+            }
+        }
+        withTransaction(transaction) {
+            updates()
+            notchState = state
+            notchWindowOwner?.layoutNotchWindow(for: self)
         }
     }
 
     func closeForLockScreen() {
+        notchTransitionID = UUID()
+        isAnimatingNotch = false
         let targetSize = getClosedNotchSize(screen: screen)
         withAnimation(.none) {
             notchSize = targetSize

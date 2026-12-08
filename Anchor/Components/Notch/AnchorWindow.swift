@@ -26,6 +26,10 @@ import Cocoa
 class AnchorWindow: NSPanel {
     private weak var interactionSurface: NotchInteractionSurface?
     private var mouseCapture = NotchMouseCapture()
+    private var onHover: ((Bool) -> Void)?
+    private var proposedPresence = false
+    private var reportedPresence = false
+    private var presenceUpdatePending = false
     private var managesOwnSize = false
 
     override init(
@@ -77,11 +81,13 @@ class AnchorWindow: NSPanel {
 
     func setInteractionSurface(_ surface: NotchInteractionSurface) {
         interactionSurface = surface
-        refreshMouseInteractivity()
+        updateInteractionSurface(surface)
     }
 
-    func hasInteractionSurface(_ surface: NotchInteractionSurface) -> Bool {
-        interactionSurface === surface
+    func updateInteractionSurface(_ surface: NotchInteractionSurface) {
+        guard interactionSurface === surface else { return }
+        onHover = surface.onHover
+        refreshMouseInteractivity()
     }
 
     #if DEBUG
@@ -95,22 +101,44 @@ class AnchorWindow: NSPanel {
     }
 
     func containsInteractivePoint(_ point: CGPoint) -> Bool {
-        isVisible && alphaValue > 0.01 && interactionSurface?.clickRegion?.contains(point) == true
+        isVisible && alphaValue > 0.01 && frame.contains(point)
+            && interactionSurface?.clickRegion?.contains(point) == true
+    }
+
+    func retainsPointer(at point: CGPoint = NSEvent.mouseLocation,
+                        pressedButtons: Int = NSEvent.pressedMouseButtons) -> Bool {
+        isVisible && alphaValue > 0.01
+            && (containsInteractivePoint(point) || mouseCapture.buttons & pressedButtons != 0)
     }
 
     func refreshMouseInteractivity(at point: CGPoint = NSEvent.mouseLocation,
                                   pressedButtons: Int = NSEvent.pressedMouseButtons) {
         let region = interactionSurface?.clickRegion
-        let presented = isVisible && alphaValue > 0.01 && region != nil
-        let inside = presented && region?.contains(point) == true
+        let presented = isVisible && alphaValue > 0.01 && interactionSurface?.enabled != false
+        let inside = presented && frame.contains(point) && region?.contains(point) == true
         let ignored = mouseCapture.shouldIgnore(inside: inside, pressedButtons: pressedButtons,
                                                 presented: presented)
         if ignoresMouseEvents != ignored { ignoresMouseEvents = ignored }
-        interactionSurface?.updatePointerPresence(inside)
+        updatePointerPresence(!ignored)
     }
 
-    func beginMouseSequence(button: Int) {
-        guard containsInteractivePoint(NSEvent.mouseLocation), !ignoresMouseEvents else { return }
+    private func updatePointerPresence(_ inside: Bool) {
+        proposedPresence = inside
+        guard !presenceUpdatePending, reportedPresence != inside else { return }
+        presenceUpdatePending = true
+        // SwiftUI can replace or reposition its renderer during one layout.
+        // The window keeps hover ownership across that change.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.presenceUpdatePending = false
+            guard self.reportedPresence != self.proposedPresence else { return }
+            self.reportedPresence = self.proposedPresence
+            self.onHover?(self.reportedPresence)
+        }
+    }
+
+    func beginMouseSequence(button: Int, at point: CGPoint = NSEvent.mouseLocation) {
+        guard containsInteractivePoint(point), !ignoresMouseEvents else { return }
         mouseCapture.begin(button: button)
     }
 

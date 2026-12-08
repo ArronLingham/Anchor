@@ -12,7 +12,7 @@ final class ScreenCaptureVisibilityManager {
 @main
 struct NotchClickRoutingTests {
     @MainActor
-    static func main() {
+    static func main() async {
         var checks = 0
         func check(_ condition: @autoclosure () -> Bool, _ message: String) {
             precondition(condition(), message)
@@ -64,7 +64,7 @@ struct NotchClickRoutingTests {
         let surface = NotchInteractionSurface(frame: CGRect(x: 190, y: 186, width: 200, height: 32))
         container.addSubview(surface)
         surface.apply(shape: AnyShape(Capsule()), enabled: true, onHover: { _ in })
-        window.orderFrontRegardless()
+        window.orderFront(nil)
         container.layoutSubtreeIfNeeded()
         func screen(_ point: CGPoint) -> CGPoint { window.convertPoint(toScreen: point) }
         let center = screen(CGPoint(x: 290, y: 202))
@@ -86,6 +86,29 @@ struct NotchClickRoutingTests {
         check(!window.ignoresMouseEvents, "Moving into the surface must enable its window")
         window.refreshMouseInteractivity(at: browser, pressedButtons: 0)
         check(window.ignoresMouseEvents, "Moving into empty host space must release the window")
+        await settleHover()
+        var hoverReports: [Bool] = []
+        surface.apply(shape: AnyShape(Capsule()), enabled: true, onHover: { hoverReports.append($0) })
+        window.refreshMouseInteractivity(at: center, pressedButtons: 0)
+        await settleHover()
+        check(hoverReports == [true], "The native window must report entry, got \(hoverReports)")
+        window.beginMouseSequence(button: 0, at: center)
+        window.refreshMouseInteractivity(at: browser, pressedButtons: 1)
+        await settleHover()
+        check(hoverReports == [true], "A held slider drag must not tell the notch to close")
+        window.refreshMouseInteractivity(at: browser, pressedButtons: 0)
+        await settleHover()
+        check(hoverReports == [true, false], "Mouse-up outside must report a real exit")
+        window.refreshMouseInteractivity(at: center, pressedButtons: 0)
+        await settleHover()
+        let outgoingRenderer = NotchInteractionSurface(frame: surface.frame)
+        container.addSubview(outgoingRenderer)
+        outgoingRenderer.removeFromSuperview()
+        surface.removeFromSuperview()
+        container.addSubview(surface)
+        window.refreshMouseInteractivity(at: center, pressedButtons: 0)
+        await settleHover()
+        check(hoverReports == [true, false, true], "A renderer swap inside one layout must preserve hover")
         surface.apply(shape: AnyShape(Capsule()), enabled: false, onHover: { _ in })
         window.refreshMouseInteractivity(at: center, pressedButtons: 0)
         check(window.ignoresMouseEvents, "Disabled/locked controls must pass clicks")
@@ -133,5 +156,11 @@ struct NotchClickRoutingTests {
         playback.contentIdentifier = nil
         precondition(notice.update(playback) == .show)
         print("Notch track notice: playback transition and duplicate update checks passed")
+    }
+
+    private static func settleHover() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
     }
 }

@@ -255,17 +255,23 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     private func hideWindowsForLock() {
         guard !windowsHiddenForLock else { return }
         windowsHiddenForLock = true
+        notchTransitionResizeTask?.cancel()
+        notchTransitionResizeTask = nil
+        closeNotchWorkItem?.cancel()
+        closeNotchWorkItem = nil
         NotchHoverManager.shared.setIslandVisible(false)
         syncNotchSpaceMembership()
 
         if shouldUseMultiWindow {
-            for window in windows.values {
+            for (screen, window) in windows {
                 window.alphaValue = 0
                 window.orderOut(nil)
+                viewModels[screen]?.closeForLockScreen()
             }
         } else if let window = window {
             window.alphaValue = 0
             window.orderOut(nil)
+            vm.closeForLockScreen()
         }
     }
 
@@ -274,6 +280,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         windowsHiddenForLock = false
         guard !utilityIslandActive else { return }
         NotchHoverManager.shared.setIslandVisible(true)
+        updateWindowSizeIfNeeded()
 
         for panel in Array(windows.values) + (window.map { [$0] } ?? []) {
             panel.alphaValue = 1
@@ -515,29 +522,55 @@ class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateWindowSizeIfNeeded() {
         for (screen, window, model) in notchWindowTargets {
-            let target = calculateRequiredNotchSize(for: model, on: screen)
-            resizeWindow(window, on: screen, to: target, animated: shouldAnimateResize(for: target))
+            layoutNotchWindow(window, model: model, on: screen)
         }
+    }
+
+    func layoutNotchWindow(for model: AnchorViewModel) {
+        guard let target = notchWindowTargets.first(where: { $0.model === model }) else { return }
+        layoutNotchWindow(target.window, model: model, on: target.screen)
+    }
+
+    func notchRetainsPointer(for model: AnchorViewModel) -> Bool {
+        let window = notchWindowTargets.first(where: { $0.model === model })?.window as? AnchorWindow
+        return window?.retainsPointer() == true
+    }
+
+    func containsNotchInteractivePoint(_ point: CGPoint) -> Bool {
+        notchWindowTargets.contains { ($0.window as? AnchorWindow)?.containsInteractivePoint(point) == true }
+    }
+
+    private func layoutNotchWindow(_ window: NSWindow, model: AnchorViewModel, on screen: NSScreen) {
+        let required = calculateRequiredNotchSize(for: model, on: screen)
+        let holdFrame = model.isAnimatingNotch || notchTransitionResizeTask != nil
+        let target = holdFrame ? animationEnvelope(window.frame.size, required) : required
+        resizeWindow(window, on: screen, to: target, animated: shouldAnimateResize(for: target))
+    }
+
+    private func animationEnvelope(_ current: CGSize, _ required: CGSize) -> CGSize {
+        CGSize(width: max(current.width, required.width), height: max(current.height, required.height))
     }
 
     private var notchTransitionResizeTask: Task<Void, Never>?
 
     func updateWindowSizeForNotchTransition() {
         notchTransitionResizeTask?.cancel()
+        notchTransitionResizeTask = nil
         var needsDelayedShrink = false
         for (screen, window, model) in notchWindowTargets {
             let required = calculateRequiredNotchSize(for: model, on: screen)
             let current = window.frame.size
-            let expanded = CGSize(width: max(required.width, current.width), height: max(required.height, current.height))
+            let expanded = animationEnvelope(current, required)
             resizeWindow(window, on: screen, to: expanded, animated: false)
             needsDelayedShrink = needsDelayedShrink || expanded != required
         }
         guard needsDelayedShrink else { return }
         notchTransitionResizeTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled else { return }
             // A display may have opened or received an alert during the tab transition.
-            self?.updateWindowSizeIfNeeded()
+            self.notchTransitionResizeTask = nil
+            self.updateWindowSizeIfNeeded()
         }
     }
 
@@ -668,7 +701,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     func ensureExpandedNotchWindowSize(_ size: CGSize, for model: AnchorViewModel, animated: Bool, force: Bool = false) {
         guard size.width > 0, size.height > 0,
               let target = notchWindowTargets.first(where: { $0.model === model }) else { return }
-        let screenSize = expandedWindowSize(for: size, on: target.screen)
+        let required = expandedWindowSize(for: size, on: target.screen)
+        let holdFrame = model.isAnimatingNotch || notchTransitionResizeTask != nil
+        let screenSize = holdFrame ? animationEnvelope(target.window.frame.size, required) : required
         if force || target.window.frame.size != screenSize {
             resizeWindow(target.window, on: target.screen, to: screenSize, animated: animated)
         }
@@ -1222,8 +1257,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             case .closed:
                 viewModel.open()
 
+                let transitionID = viewModel.notchTransitionID
                 let workItem = DispatchWorkItem { [weak viewModel] in
-                    viewModel?.close()
+                    guard let viewModel, viewModel.notchTransitionID == transitionID else { return }
+                    viewModel.onAutomaticDismissal?()
                 }
                 self.closeNotchWorkItem = workItem
 
