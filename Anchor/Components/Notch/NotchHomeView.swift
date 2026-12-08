@@ -300,8 +300,19 @@ struct MusicControlsView: View {
     private let skipMagnitude: CGFloat = 6
 
     var body: some View {
-        VStack(alignment: .leading) {
-            songInfoAndSlider
+        VStack(alignment: .leading, spacing: 4) {
+            // Marquees need the proposed width. Give their reader only the
+            // metadata row so it cannot under-report the height of the controls.
+            GeometryReader { geometry in
+                songInfo(width: geometry.size.width)
+            }
+            .frame(height: ceil(NSFont.preferredFont(forTextStyle: .headline).pointSize * 2.6))
+            .allowsHitTesting(false)
+            .zIndex(1) // The waveform can extend above the progress track.
+
+            musicSlider
+            NotchMusicProgressFooter(line: musicManager.currentLyrics, hasSession: musicManager.hasActiveSession)
+
             if shouldShowControlHUDRow {
                 controlHUDRow
             } else {
@@ -309,21 +320,9 @@ struct MusicControlsView: View {
             }
         }
         .buttonStyle(PlainButtonStyle())
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var songInfoAndSlider: some View {
-        GeometryReader { geo in
-            VStack(alignment: .leading, spacing: 4) {
-                songInfo(width: geo.size.width)
-                    .zIndex(1) // Ensure it draws above the waveform scrubber
-                musicSlider
-                    .zIndex(0)
-                NotchMusicProgressFooter(line: musicManager.currentLyrics, hasSession: musicManager.hasActiveSession)
-            }
-        }
         .padding(.top, 10)
         .padding(.leading, 5)
+        .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -347,7 +346,6 @@ struct MusicControlsView: View {
                 frameWidth: width
             )
             .fontWeight(.medium)
-
         }
     }
 
