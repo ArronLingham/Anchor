@@ -121,7 +121,7 @@ final class AppUninstaller: ObservableObject {
     /// Reads an app bundle and starts scanning for its leftovers.
     @discardableResult
     func select(appURL: URL) -> Bool {
-        guard !isRemoving else { return false }
+        guard AppFeature.uninstaller.isAvailable, !isRemoving else { return false }
         guard let selection = UninstallerSupport.selection(for: appURL) else { return false }
         let bundleID = selection.bundleID
         let selectedURL = selection.url
