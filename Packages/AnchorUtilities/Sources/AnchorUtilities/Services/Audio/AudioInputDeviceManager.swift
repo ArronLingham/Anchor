@@ -38,7 +38,6 @@ final class AudioInputDeviceManager: ObservableObject {
     private var volumeRefreshGeneration = 0
     private let volumeWriteLock = NSLock()
     private var volumeWriteLifetime = UUID()
-    private var applyingPreferred = false
     private var refreshPending = false
     private var lastListenerRefreshAt: CFAbsoluteTime = 0
     /// Same arbitration as the mixer: the device sweep reads the audio HAL off
@@ -50,12 +49,9 @@ final class AudioInputDeviceManager: ObservableObject {
     /// for as long as the audio daemon holds the device, and that is exactly
     /// the moment the listeners fire.
     private let halQueue = DispatchQueue(label: "com.vorssaint.utils.audioinput.hal", qos: .userInitiated)
-    /// The system input before the singular preferred-microphone behavior
-    /// changed it, and the device that behavior applied. Priority selections
-    /// clear this pair and become the new system choice instead of a temporary
-    /// override that stop() would undo.
-    private var inputDeviceBeforeOverride: String?
-    private var appliedInputDeviceUID: String?
+    private let refreshLifetime = PreferredInputRefreshLifetime()
+    private var preferredInputIsActive = false
+    private var savedPreferredInputUID: String?
     /// True while Audio device priority is steering the input: the singular
     /// preferred-input enforcement steps aside so the two do not fight.
     private(set) var inputPriorityIsActive = false
@@ -66,16 +62,33 @@ final class AudioInputDeviceManager: ObservableObject {
     /// follows the mixer's hub availability.
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
-        inputPriorityIsActive = AppFeature.audioPriority.isAvailable
-            && UtilityPreferences.standard.bool(forKey: DefaultsKey.audioPriorityInputEnabled)
-        if AppFeature.mixer.isAvailable || AppFeature.audioPriority.isAvailable {
+        let mixerAvailable = AppFeature.mixer.isAvailable
+        let priorityAvailable = AppFeature.audioPriority.isAvailable
+        let priorityActive = Self.isInputPriorityRequested()
+        let savedUID = Self.savedPreferredUID()
+        let mixerRetired = preferredInputIsActive && !mixerAvailable
+        if preferredInputIsActive != mixerAvailable || inputPriorityIsActive != priorityActive
+            || savedPreferredInputUID != savedUID {
+            retireRefresh()
+        }
+        preferredInputIsActive = mixerAvailable
+        inputPriorityIsActive = priorityActive
+        savedPreferredInputUID = savedUID
+        if mixerRetired {
+            if priorityActive {
+                _ = refreshLifetime.takeOverride()
+            } else {
+                restoreOriginalInputDevice()
+            }
+        }
+        if mixerAvailable || priorityAvailable {
             start()
         } else {
             stop()
         }
     }
 
-    func start() {
+    private func start() {
         guard !listenerInstalled else {
             refreshAndApply()
             return
@@ -87,20 +100,18 @@ final class AudioInputDeviceManager: ObservableObject {
     }
 
     func stop() {
+        retireRefresh()
+        preferredInputIsActive = false
         removeVolumeListeners()
         // Priority selections are meant to survive a quit and the next
         // launch. Only the singular preferred-microphone override is restored.
         if !inputPriorityIsActive {
             restoreOriginalInputDevice()
         } else {
-            inputDeviceBeforeOverride = nil
-            appliedInputDeviceUID = nil
+            _ = refreshLifetime.takeOverride()
         }
         guard listenerInstalled else { return }
         listenerInstalled = false
-        // A sweep already reading the HAL must not publish into a manager that
-        // has stopped watching.
-        refresh.discardInFlight()
         for selector in globalListeners {
             var address = AudioObjectPropertyAddress(mSelector: selector,
                                                      mScope: kAudioObjectPropertyScopeGlobal,
@@ -121,7 +132,7 @@ final class AudioInputDeviceManager: ObservableObject {
     func setInputPriorityActive(_ active: Bool) {
         guard inputPriorityIsActive != active else { return }
         inputPriorityIsActive = active
-        refresh.discardInFlight()
+        retireRefresh()
         if listenerInstalled { refreshAndApply() }
     }
 
@@ -140,11 +151,12 @@ final class AudioInputDeviceManager: ObservableObject {
         } else {
             UtilityPreferences.standard.removeObject(forKey: DefaultsKey.preferredInputDevice)
         }
+        savedPreferredInputUID = sanitized
         preferredInputDeviceUID = sanitized
         lastError = nil
         // The choice supersedes a sweep still reading the HAL: that one saw the
         // previous preference and would publish it back for an instant.
-        refresh.discardInFlight()
+        retireRefresh()
         refreshAndApply()
     }
 
@@ -160,15 +172,14 @@ final class AudioInputDeviceManager: ObservableObject {
         guard listenerInstalled,
               uid != currentInputDeviceUID,
               let device = inputDevices.first(where: { $0.uid == uid }) else { return }
-        refresh.discardInFlight()
+        retireRefresh()
         halQueue.async { [weak self] in
             guard shouldApply() else { return }
             let status = Self.setDefaultInputDevice(device.audioObjectID)
+            if status == noErr { _ = self?.refreshLifetime.takeOverride() }
             DispatchQueue.main.async {
                 guard let self, self.listenerInstalled else { return }
                 if status == noErr {
-                    self.inputDeviceBeforeOverride = nil
-                    self.appliedInputDeviceUID = nil
                     if self.lastError != nil { self.lastError = nil }
                 } else {
                     let message = "OSStatus \(status)"
@@ -278,8 +289,7 @@ final class AudioInputDeviceManager: ObservableObject {
     /// The main-thread state one sweep needs, copied in.
     private struct RefreshRequest {
         let savedUID: String?
-        let inputDeviceBeforeOverride: String?
-        let mayApplyPreferred: Bool
+        let ticket: UUID
         let priorityIsActive: Bool
         let preferredInputIsActive: Bool
         let volumeGeneration: Int
@@ -301,7 +311,21 @@ final class AudioInputDeviceManager: ObservableObject {
     private struct AppliedInput {
         let device: MixerInputDevice
         let status: OSStatus
-        let deviceBeforeOverride: String?
+    }
+
+    private func retireRefresh() {
+        refreshLifetime.retire()
+        refresh.discardInFlight()
+    }
+
+    private static func savedPreferredUID() -> String? {
+        Defaults.sanitizedPreferredInputDeviceUID(
+            UtilityPreferences.standard.string(forKey: DefaultsKey.preferredInputDevice))
+    }
+
+    private static func isInputPriorityRequested() -> Bool {
+        AppFeature.audioPriority.isAvailable
+            && UtilityPreferences.standard.bool(forKey: DefaultsKey.audioPriorityInputEnabled)
     }
 
     /// Kicks off one sweep. Reading the devices and pointing the system input
@@ -314,27 +338,34 @@ final class AudioInputDeviceManager: ObservableObject {
         // and runs with the values the current sweep is about to publish.
         guard let generation = refresh.begin() else { return }
         let request = RefreshRequest(
-            savedUID: Defaults.sanitizedPreferredInputDeviceUID(
-                UtilityPreferences.standard.string(forKey: DefaultsKey.preferredInputDevice)),
-            inputDeviceBeforeOverride: inputDeviceBeforeOverride,
-            mayApplyPreferred: !applyingPreferred && !inputPriorityIsActive,
+            savedUID: savedPreferredInputUID,
+            ticket: refreshLifetime.capture(),
             priorityIsActive: inputPriorityIsActive,
-            preferredInputIsActive: AppFeature.mixer.isAvailable,
+            preferredInputIsActive: preferredInputIsActive,
             volumeGeneration: volumeRefreshGeneration)
 
         halQueue.async { [weak self] in
-            let snapshot = Self.readSnapshot(request)
+            guard let self, self.refreshLifetime.accepts(request.ticket) else { return }
+            let snapshot = self.readSnapshot(request)
             DispatchQueue.main.async {
-                self?.apply(snapshot, generation: generation)
+                guard self.refreshLifetime.accepts(request.ticket) else { return }
+                if let snapshot,
+                   AppFeature.mixer.isAvailable == request.preferredInputIsActive,
+                   Self.isInputPriorityRequested() == request.priorityIsActive,
+                   Self.savedPreferredUID() == request.savedUID {
+                    self.apply(snapshot, generation: generation)
+                } else if self.refresh.finish(generation) {
+                    self.syncWithPreferences()
+                }
             }
         }
     }
 
     /// Runs on `halQueue`. Every CoreAudio call of a sweep happens here.
-    private static func readSnapshot(_ request: RefreshRequest) -> RefreshSnapshot {
+    private func readSnapshot(_ request: RefreshRequest) -> RefreshSnapshot? {
         let savedUID = request.savedUID
-        let currentUID = defaultInputDeviceUID()
-        let devices = inputDevices(defaultUID: currentUID)
+        let currentUID = Self.defaultInputDeviceUID()
+        let devices = Self.inputDevices(defaultUID: currentUID)
         let availableUIDs = Set(devices.map(\.uid))
         let resolution = MixerRoutingSupport.resolveInputDevice(
             preferredUID: savedUID,
@@ -344,12 +375,11 @@ final class AudioInputDeviceManager: ObservableObject {
             preferredInputIsActive: request.preferredInputIsActive)
 
         guard resolution.shouldApplyPreferred,
-              request.mayApplyPreferred,
               let savedUID,
               let device = devices.first(where: { $0.uid == savedUID }) else {
             let volume = resolution.effectiveUID
                 .flatMap { uid in devices.first(where: { $0.uid == uid }) }
-                .flatMap { inputVolume(for: $0.audioObjectID) }
+                .flatMap { Self.inputVolume(for: $0.audioObjectID) }
             return RefreshSnapshot(savedUID: savedUID,
                                    currentUID: currentUID,
                                    devices: devices,
@@ -359,36 +389,28 @@ final class AudioInputDeviceManager: ObservableObject {
                                    applied: nil)
         }
 
-        // Remembered once, at the first override: what the system had before
-        // the app started steering it.
-        let before = request.inputDeviceBeforeOverride ?? currentUID
-        let status = setDefaultInputDevice(device.audioObjectID)
+        guard let status = refreshLifetime.write(
+            request.ticket, from: currentUID, to: savedUID,
+            whileRequested: {
+                AppFeature.mixer.isAvailable && Self.savedPreferredUID() == savedUID
+                    && !Self.isInputPriorityRequested()
+            },
+            apply: { Self.setDefaultInputDevice(device.audioObjectID) }
+        ) else { return nil }
         return RefreshSnapshot(savedUID: savedUID,
                                currentUID: currentUID,
                                devices: devices,
                                resolution: resolution,
-                               inputVolume: inputVolume(for: device.audioObjectID).map(Double.init),
+                               inputVolume: Self.inputVolume(for: device.audioObjectID).map(Double.init),
                                volumeGeneration: request.volumeGeneration,
                                applied: AppliedInput(device: device,
-                                                     status: status,
-                                                     deviceBeforeOverride: before))
+                                                     status: status))
     }
 
     /// Main thread. Publishes one sweep in the same order the synchronous
     /// version used.
     private func apply(_ snapshot: RefreshSnapshot, generation: Int) {
-        guard refresh.finish(generation) else {
-            // The sweep is stale (the manager stopped, or the preference
-            // changed, while it was reading), but a system input change it
-            // already made on the HAL still has to be restorable on quit.
-            if let applied = snapshot.applied, applied.status == noErr {
-                if inputDeviceBeforeOverride == nil {
-                    inputDeviceBeforeOverride = applied.deviceBeforeOverride
-                }
-                appliedInputDeviceUID = applied.device.uid
-            }
-            return
-        }
+        guard refresh.finish(generation) else { return }
         let refreshAgain = refresh.takeRepeatRequest()
         guard listenerInstalled else { return }
         defer { if refreshAgain { refreshAndApply() } }
@@ -434,12 +456,6 @@ final class AudioInputDeviceManager: ObservableObject {
     /// Main thread. Records the outcome of a system input change the sweep
     /// already made on the HAL.
     private func applyPreferredInputDevice(_ applied: AppliedInput) {
-        applyingPreferred = true
-        defer { applyingPreferred = false }
-
-        if inputDeviceBeforeOverride == nil {
-            inputDeviceBeforeOverride = applied.deviceBeforeOverride
-        }
         let device = applied.device
         guard applied.status == noErr else {
             let message = "OSStatus \(applied.status)"
@@ -452,7 +468,6 @@ final class AudioInputDeviceManager: ObservableObject {
         if lastError != nil {
             lastError = nil
         }
-        appliedInputDeviceUID = device.uid
         if currentInputDeviceUID != device.uid {
             currentInputDeviceUID = device.uid
         }
@@ -480,14 +495,11 @@ final class AudioInputDeviceManager: ObservableObject {
     /// writes the HAL: `stop()` runs while the app is quitting, so the system
     /// setting has to go back before the process does.
     private func restoreOriginalInputDevice() {
-        guard let originalUID = inputDeviceBeforeOverride,
-              let appliedUID = appliedInputDeviceUID else { return }
-        inputDeviceBeforeOverride = nil
-        appliedInputDeviceUID = nil
+        guard let appliedOverride = refreshLifetime.takeOverride() else { return }
         let devices = Self.inputDevices(defaultUID: nil)
         guard let restoredUID = MixerRoutingSupport.restorableInputDeviceUID(
-            originalUID: originalUID,
-            appliedUID: appliedUID,
+            originalUID: appliedOverride.originalUID,
+            appliedUID: appliedOverride.appliedUID,
             currentUID: Self.defaultInputDeviceUID(),
             availableUIDs: Set(devices.map(\.uid))),
             let device = devices.first(where: { $0.uid == restoredUID }) else { return }

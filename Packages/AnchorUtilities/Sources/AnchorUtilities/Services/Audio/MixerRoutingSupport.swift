@@ -160,6 +160,44 @@ struct MixerRefreshCoordinator {
     }
 }
 
+/// Serializes retirement with an admitted system input change and records the
+/// successful write before a retiring owner can restore the original device.
+final class PreferredInputRefreshLifetime {
+    struct Override: Equatable {
+        let originalUID: String
+        let appliedUID: String
+    }
+
+    private let lock = NSLock()
+    private var session = UUID()
+    private var appliedOverride: Override?
+
+    func capture() -> UUID { lock.withLock { session } }
+
+    func accepts(_ ticket: UUID) -> Bool { lock.withLock { session == ticket } }
+
+    func retire() { lock.withLock { session = UUID() } }
+
+    func takeOverride() -> Override? {
+        lock.withLock {
+            defer { appliedOverride = nil }
+            return appliedOverride
+        }
+    }
+
+    func write(_ ticket: UUID, from currentUID: String?, to preferredUID: String,
+               whileRequested: () -> Bool, apply: () -> OSStatus) -> OSStatus? {
+        lock.withLock {
+            guard session == ticket, whileRequested() else { return nil }
+            let status = apply()
+            if status == noErr, let originalUID = appliedOverride?.originalUID ?? currentUID {
+                appliedOverride = Override(originalUID: originalUID, appliedUID: preferredUID)
+            }
+            return status
+        }
+    }
+}
+
 enum MixerRoutingSupport {
     static func observationNeeds(isAvailable: (AppFeature) -> Bool)
         -> (devices: Bool, processes: Bool) {

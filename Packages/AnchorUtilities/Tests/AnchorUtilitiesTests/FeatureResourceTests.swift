@@ -1,4 +1,5 @@
 import AppKit
+import CoreAudio
 import Foundation
 import CoreGraphics
 import ImageIO
@@ -6,6 +7,34 @@ import XCTest
 @testable import AnchorUtilities
 
 final class FeatureResourceTests: XCTestCase {
+    func testPreferredInputRefreshRejectsWorkFromRetiredMixerSession() {
+        let lifetime = PreferredInputRefreshLifetime()
+        var writes: [String] = []
+        func write(_ ticket: UUID, from original: String, to preferred: String, wanted: Bool) -> OSStatus? {
+            lifetime.write(ticket, from: original, to: preferred, whileRequested: { wanted }) {
+                writes.append(preferred)
+                return noErr
+            }
+        }
+
+        let waitingForHAL = lifetime.capture()
+        XCTAssertTrue(lifetime.accepts(waitingForHAL))
+        XCTAssertNil(write(waitingForHAL, from: "built-in", to: "USB", wanted: false))
+        lifetime.retire()
+        let replacement = lifetime.capture()
+        XCTAssertFalse(lifetime.accepts(waitingForHAL))
+        XCTAssertNil(write(waitingForHAL, from: "built-in", to: "USB", wanted: true))
+        XCTAssertTrue(writes.isEmpty)
+
+        XCTAssertEqual(write(replacement, from: "built-in", to: "USB", wanted: true), noErr)
+        XCTAssertEqual(write(replacement, from: "USB", to: "headset", wanted: true), noErr)
+        lifetime.retire()
+        XCTAssertFalse(lifetime.accepts(replacement))
+        XCTAssertEqual(lifetime.takeOverride(), .init(originalUID: "built-in", appliedUID: "headset"))
+        XCTAssertNil(lifetime.takeOverride())
+        XCTAssertEqual(writes, ["USB", "headset"])
+    }
+
     func testProtectedUtilityOperationsBlockQuitAndImportButKeepFeatureOwnersIndependent() {
         let operations: [(ProtectedUtilityOperation, AppFeature?)] = [
             (.appUpdate, .appUpdates), (.appRemoval, .uninstaller),
