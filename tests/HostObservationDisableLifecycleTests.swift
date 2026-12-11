@@ -59,15 +59,8 @@ final class BatteryActivityManager {
     func initializeBatteryInfo() -> (currentCapacity: Float, isCharging: Bool) { (70, false) }
 }
 
-@MainActor
-final class BatteryFixture {
-    var observerID: Int?
-    var observerGeneration = UUID()
-    var saveWorkItem: DispatchWorkItem?
-    var samples: [(level: Float, charging: Bool)] = []
-    var saved = 0
-    func save() { saved += 1 }
-    func record(level: Float, charging: Bool) { samples.append((level, charging)) }
+enum AppSupportDirectory {
+    static let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 }
 
 @MainActor
@@ -94,7 +87,7 @@ final class FullscreenFixture {
 @main
 enum HostObservationDisableLifecycleTests {
     @MainActor
-    static func main() async {
+    static func main() async throws {
         let caps = CapsLockManager.shared
         let coordinator = AnchorViewCoordinator.shared
         precondition(FixtureEvent.globals.isEmpty)
@@ -113,20 +106,7 @@ enum HostObservationDisableLifecycleTests {
         await Task.yield()
         precondition(!caps.isCapsLockActive && coordinator.sneakPeek.show && coordinator.sneakPeek.type == .volume)
 
-        let battery = BatteryFixture()
-        Defaults[.enableBatteryHistory] = true
-        battery.start()
-        let oldBattery = battery.observerGeneration
-        battery.saveWorkItem = DispatchWorkItem {}
-        Defaults[.enableBatteryHistory] = false
-        battery.handle(.batteryLevelChanged(80), generation: oldBattery)
-        battery.stop()
-        precondition(battery.samples.map(\.level) == [70] && battery.saved == 1)
-        Defaults[.enableBatteryHistory] = true
-        battery.start()
-        battery.handle(.batteryLevelChanged(80), generation: oldBattery)
-        battery.handle(.batteryLevelChanged(85), generation: battery.observerGeneration)
-        precondition(battery.samples.map(\.level) == [70, 70, 85])
+        try await checkBatteryHistory()
 
         let fullscreen = FullscreenFixture()
         let oldFullscreen = fullscreen.generation
@@ -163,7 +143,71 @@ enum HostObservationDisableLifecycleTests {
         playing.bundleIdentifier = "player.four"
         try? await Task.sleep(for: .milliseconds(20))
         precondition(fullscreen.queued.count == beforePlayback + 2)
-        print("Caps Lock monitoring, battery sample and fullscreen scan disablement checks passed")
+        print("Caps Lock and fullscreen disablement, plus Battery History disablement and exit durability checks passed")
+    }
+
+    @MainActor
+    private static func checkBatteryHistory() async throws {
+        let files = FileManager.default
+        let root = AppSupportDirectory.root
+        let url = root.appendingPathComponent("battery-history.json")
+        let releaseCold = try BatteryHistoryManager.reserveTermination()
+        precondition(!files.fileExists(atPath: root.path))
+        releaseCold()
+
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let priorSample = BatterySample(at: Date().addingTimeInterval(-120), level: 60, charging: false)
+        let priorData = try JSONEncoder().encode([priorSample])
+        try priorData.write(to: url)
+
+        let battery = BatteryHistoryManager.shared
+        let activity = BatteryActivityManager.shared
+        await waitUntil { battery.samples == [priorSample] }
+        let releaseClean = try BatteryHistoryManager.reserveTermination()
+        let cleanData = try Data(contentsOf: url)
+        precondition(cleanData == priorData)
+        releaseClean()
+
+        Defaults[.enableBatteryHistory] = true
+        await waitUntil { activity.observations.count == 1 }
+        let oldObserver = activity.observations[0]
+        Defaults[.enableBatteryHistory] = false
+        oldObserver(.batteryLevelChanged(80))
+        await waitUntil { activity.removed == [1] }
+        precondition(battery.samples.map(\.level) == [60, 70])
+        Defaults[.enableBatteryHistory] = true
+        await waitUntil { activity.observations.count == 2 }
+        oldObserver(.batteryLevelChanged(80))
+        activity.observations[1](.batteryLevelChanged(85))
+        await waitUntil { battery.samples.last?.level == 85 }
+        precondition(battery.samples.map(\.level) == [60, 70, 85])
+
+        let release = try BatteryHistoryManager.reserveTermination()
+        let saved = try JSONDecoder().decode([BatterySample].self, from: Data(contentsOf: url))
+        precondition(saved == battery.samples)
+        activity.observations[1](.batteryLevelChanged(90))
+        try await Task.sleep(for: .milliseconds(20))
+        precondition(battery.samples.last?.level == 85)
+        release()
+
+        activity.observations[1](.batteryLevelChanged(95))
+        await waitUntil { battery.samples.last?.level == 95 }
+        try files.removeItem(at: url)
+        try files.createDirectory(at: url, withIntermediateDirectories: false)
+        do {
+            _ = try BatteryHistoryManager.reserveTermination()
+            preconditionFailure("An unwritable Battery History snapshot must block exit")
+        } catch {
+            precondition(battery.samples.last?.level == 95)
+        }
+        activity.observations[1](.batteryLevelChanged(96))
+        await waitUntil { battery.samples.last?.level == 96 }
+        try files.removeItem(at: url)
+        let releaseRetry = try BatteryHistoryManager.reserveTermination()
+        let retried = try JSONDecoder().decode([BatterySample].self, from: Data(contentsOf: url))
+        precondition(retried == battery.samples)
+        releaseRetry()
     }
 
     @MainActor

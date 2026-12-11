@@ -97,7 +97,16 @@ final class UtilityIntegration: ObservableObject {
                 releaseDailyCommit()
                 return .blocked("Wait for Apple Notes to finish saving before closing Anchor.")
             }
+            let releaseBatteryHistory: () -> Void
+            do {
+                releaseBatteryHistory = try BatteryHistoryManager.reserveTermination()
+            } catch {
+                AppleNotesSyncManager.cancelTermination(notes)
+                releaseDailyCommit()
+                return .blocked("Battery history could not be saved. Retry before closing Anchor.")
+            }
             return .ready {
+                releaseBatteryHistory()
                 AppleNotesSyncManager.cancelTermination(notes)
                 releaseDailyCommit()
             }

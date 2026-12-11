@@ -37,7 +37,13 @@ struct BatterySample: Codable, Equatable {
 /// in, that is zero samples per hour.
 @MainActor
 final class BatteryHistoryManager: ObservableObject {
-    static let shared = BatteryHistoryManager()
+    private static weak var existing: BatteryHistoryManager?
+    private static var terminationReserved = false
+    static let shared: BatteryHistoryManager = {
+        let manager = BatteryHistoryManager()
+        existing = manager
+        return manager
+    }()
 
     /// Oldest first. Capped by age, not by count — see `retention`.
     @Published private(set) var samples: [BatterySample] = []
@@ -52,7 +58,8 @@ final class BatteryHistoryManager: ObservableObject {
     private var observerGeneration = UUID()
     private var cancellables = Set<AnyCancellable>()
     private var saveWorkItem: DispatchWorkItem?
-    private let saveQueue = DispatchQueue(label: "com.arronlingham.Anchor.batteryHistory", qos: .utility)
+    private var revision = 0
+    private let store = Store()
 
     private var storeURL: URL {
         AppSupportDirectory.root.appendingPathComponent("battery-history.json")
@@ -79,7 +86,7 @@ final class BatteryHistoryManager: ObservableObject {
     }
 
     private func start() {
-        guard Defaults[.enableBatteryHistory], observerID == nil else { return }
+        guard Defaults[.enableBatteryHistory], observerID == nil, !Self.terminationReserved else { return }
         let manager = BatteryActivityManager.shared
         let generation = observerGeneration
         observerID = manager.addObserver { [weak self] event in
@@ -120,7 +127,7 @@ final class BatteryHistoryManager: ObservableObject {
     }
 
     private func record(level: Float, charging: Bool) {
-        guard level > 0 else { return }
+        guard level > 0, !Self.terminationReserved else { return }
         let now = Date()
 
         // The OS can signal several times for one real change. Collapse a
@@ -135,6 +142,7 @@ final class BatteryHistoryManager: ObservableObject {
 
         samples.append(BatterySample(at: now, level: level, charging: charging))
         prune(now: now)
+        revision += 1
         scheduleSave()
     }
 
@@ -162,9 +170,44 @@ final class BatteryHistoryManager: ObservableObject {
     private func save() {
         let snapshot = samples
         let url = storeURL
-        saveQueue.async {
-            guard let data = try? JSONEncoder().encode(snapshot) else { return }
-            try? data.write(to: url, options: [.atomic])
+        let revision = revision
+        store.queue.async { [store] in
+            try? store.write(snapshot, revision: revision, to: url)
+        }
+    }
+
+    private func flush() throws {
+        guard revision > 0 else { return }
+        let snapshot = samples
+        let revision = revision
+        let url = storeURL
+        // Finish older queued writes before saving the latest accepted samples.
+        try store.queue.sync {
+            try store.write(snapshot, revision: revision, to: url)
+        }
+        saveWorkItem?.cancel()
+        saveWorkItem = nil
+    }
+
+    static func reserveTermination() throws -> () -> Void {
+        try existing?.flush()
+        terminationReserved = true
+        return {
+            terminationReserved = false
+            existing?.syncToSettings()
+        }
+    }
+
+    private final class Store: @unchecked Sendable {
+        let queue = DispatchQueue(label: "com.arronlingham.Anchor.batteryHistory", qos: .utility)
+        // Accessed only on queue. Advance only after an atomic write succeeds.
+        private var persistedRevision = 0
+
+        func write(_ samples: [BatterySample], revision: Int, to url: URL) throws {
+            guard revision > persistedRevision else { return }
+            let data = try JSONEncoder().encode(samples)
+            try data.write(to: url, options: [.atomic])
+            persistedRevision = revision
         }
     }
 
