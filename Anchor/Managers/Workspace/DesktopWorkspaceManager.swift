@@ -37,7 +37,7 @@ final class DesktopWorkspaceManager: ObservableObject {
                 status = "Choose a mode, or save your current layout."
                 scheduleEnvironmentCheck()
             } else {
-                applyTask?.cancel()
+                cancelModeApply()
                 automation = WorkspaceAutomationState()
                 manualHold = false
                 status = "Workspace Modes are disabled. Changes already made remain in place."
@@ -77,6 +77,7 @@ final class DesktopWorkspaceManager: ObservableObject {
     private var environmentWork: DispatchWorkItem?
     private var environmentCheckID: UUID?
     private var applyTask: Task<Void, Never>?
+    private var shortcutProcess: Process?
     private var dockController: DesktopDockController?
     private var started = false
 
@@ -235,7 +236,7 @@ final class DesktopWorkspaceManager: ObservableObject {
         dockSession = UUID()
         modeSession = UUID()
         if forceShowAllDocks { forceShowAllDocks = false }
-        applyTask?.cancel()
+        cancelModeApply()
         cancelEnvironmentCheck()
         syncScreenObservation(hasVisibleDocks: false)
         syncModeObservation()
@@ -356,7 +357,11 @@ final class DesktopWorkspaceManager: ObservableObject {
         issues = []
         status = "Applying \(mode.name)…"
         applyTask = Task { @MainActor in
-            defer { applying = false; scheduleEnvironmentCheck() }
+            defer {
+                applyTask = nil
+                applying = false
+                scheduleEnvironmentCheck()
+            }
             guard !Task.isCancelled else { return }
             var problems: [String] = []
             let required = mode.apps + mode.windows.map(\.app)
@@ -418,7 +423,7 @@ final class DesktopWorkspaceManager: ObservableObject {
             let shortcut = mode.shortcutName.trimmingCharacters(in: .whitespacesAndNewlines)
             if !shortcut.isEmpty {
                 status = "Running Shortcut for \(mode.name)…"
-                if let error = await Self.runShortcut(shortcut) { problems.append(error) }
+                if let error = await runShortcut(shortcut) { problems.append(error) }
             }
             if !mode.quitApps.isEmpty { try? await Task.sleep(for: .milliseconds(400)) }
             guard !Task.isCancelled else { return }
@@ -436,11 +441,23 @@ final class DesktopWorkspaceManager: ObservableObject {
     }
 
     func cancelApply() {
-        applyTask?.cancel()
+        cancelModeApply()
         status = "Stopped applying. Changes already made remain in place."
     }
 
-    private static func runShortcut(_ name: String) async -> String? {
+    private func cancelModeApply() {
+        applyTask?.cancel()
+        // AppKit termination can finish before the cancelled task runs again.
+        stopShortcutProcess()
+    }
+
+    private func stopShortcutProcess() {
+        guard let process = shortcutProcess else { return }
+        shortcutProcess = nil
+        if process.isRunning { process.terminate() }
+    }
+
+    private func runShortcut(_ name: String) async -> String? {
         guard !Task.isCancelled else { return nil }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
@@ -449,15 +466,20 @@ final class DesktopWorkspaceManager: ObservableObject {
         process.standardError = FileHandle.nullDevice
         do { try process.run() }
         catch { return "Could not run Shortcut ‘\(name)’." }
+        shortcutProcess = process
+        defer { if shortcutProcess === process { shortcutProcess = nil } }
         // No shell interpolation. Bound the wait and keep Anchor responsive while it runs.
         for _ in 0..<240 {
+            if Task.isCancelled {
+                if shortcutProcess === process { stopShortcutProcess() }
+                return "Shortcut canceled."
+            }
             if !process.isRunning {
                 return process.terminationStatus == 0 ? nil : "Shortcut ‘\(name)’ did not complete successfully."
             }
-            if Task.isCancelled { process.terminate(); return "Shortcut canceled." }
             try? await Task.sleep(for: .milliseconds(500))
         }
-        if process.isRunning { process.terminate() }
+        if shortcutProcess === process { stopShortcutProcess() }
         return "Shortcut ‘\(name)’ exceeded two minutes. Check it in Shortcuts."
     }
 

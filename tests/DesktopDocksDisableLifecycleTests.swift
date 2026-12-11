@@ -41,7 +41,7 @@ final class DesktopDockController {
 @main
 enum DesktopDocksDisableLifecycleTests {
     @MainActor
-    static func main() {
+    static func main() async {
         let domain = "Anchor.test.desktop-docks.\(UUID())"
         let preferences = UserDefaults(suiteName: domain)!
         defer { preferences.removePersistentDomain(forName: domain) }
@@ -93,6 +93,16 @@ enum DesktopDocksDisableLifecycleTests {
         precondition(manager.dockController?.visible.count == 1)
         manager.stop()
         precondition(manager.dockController == nil && manager.screenObserver == nil && manager.runningAppObservers.isEmpty)
-        print("Desktop Docks and Workspace Modes ownership and retired callback checks passed")
+
+        let shortcut = Task { _ = await manager.runShortcut("30") }
+        manager.applyTask = shortcut
+        for _ in 0..<100 where manager.shortcutProcess == nil { try? await Task.sleep(for: .milliseconds(10)) }
+        guard let child = manager.shortcutProcess else { preconditionFailure("The disposable child did not start") }
+        manager.stop()
+        precondition(manager.shortcutProcess == nil, "App shutdown must retire the running Shortcut synchronously")
+        for _ in 0..<100 where child.isRunning { try? await Task.sleep(for: .milliseconds(10)) }
+        precondition(!child.isRunning, "The disposable child must exit before its normal completion")
+        await shortcut.value
+        print("Desktop Docks and Workspace Modes ownership, retired callbacks, and child teardown passed")
     }
 }

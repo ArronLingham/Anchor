@@ -10,8 +10,10 @@ import sys
 source = Path("Anchor/Managers/Workspace/DesktopWorkspaceManager.swift").read_text()
 lifecycle = source[:source.index("    func recentApps(")]
 schedule = source[source.index("    func toggleShowAllDocks()"):source.index("    private func evaluateEnvironment()")]
-isolated = (lifecycle + schedule).replace("    private var ", "    var ")
-for callback in ("scheduleModeObservation", "runEnvironmentCheck"):
+shortcut = source[source.index("    private func cancelModeApply()"):source.index("    func captureLayout(")]
+shortcut = shortcut.replace('"/usr/bin/shortcuts"', '"/bin/sleep"').replace('["run", name]', '[name]')
+isolated = (lifecycle + schedule + shortcut).replace("    private var ", "    var ")
+for callback in ("scheduleModeObservation", "runEnvironmentCheck", "runShortcut"):
     isolated = isolated.replace(f"    private func {callback}", f"    func {callback}")
 # Keep the power observer context private in the fixture as in production.
 isolated = isolated.replace("    var powerObservation:", "    private var powerObservation:")
