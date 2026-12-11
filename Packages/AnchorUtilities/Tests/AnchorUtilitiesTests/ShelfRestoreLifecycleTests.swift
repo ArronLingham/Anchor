@@ -2,6 +2,21 @@ import XCTest
 @testable import AnchorUtilities
 
 final class ShelfRestoreLifecycleTests: XCTestCase {
+    func testRetiredShortcutReplyCannotAddOrToggleShelf() {
+        var requests = ShelfShortcutSelectionRequests()
+        let oldSelection = requests.begin()
+        requests.invalidate()
+        let newSelection = requests.begin()
+
+        XCTAssertEqual(requests.resolve(oldSelection,
+                                        urls: [URL(fileURLWithPath: "/tmp/old-selection")],
+                                        stillAllowed: true), .discard)
+        XCTAssertEqual(requests.resolve(newSelection, urls: [], stillAllowed: true), .toggle)
+
+        let disabledSelection = requests.begin()
+        XCTAssertEqual(requests.resolve(disabledSelection, urls: [], stillAllowed: false), .discard)
+    }
+
     func testDisabledOwnersPreventRestoreAndRapidTogglesRetireOldTickets() throws {
         let suite = "AnchorTests.ShelfRestore.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

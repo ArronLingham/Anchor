@@ -74,6 +74,9 @@ struct ShelfSettings: View {
                     if shortcutEnabled {
                         VStack(alignment: .leading, spacing: 3) {
                             Toggle(l10n.s.shelfShortcutFinderSelection, isOn: $shortcutAddsFinderSelection)
+                                .onChange(of: shortcutAddsFinderSelection) { _, _ in
+                                    ShelfService.shared.syncFinderSelectionShortcut()
+                                }
                             Text(l10n.s.shelfShortcutFinderSelectionCaption)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)

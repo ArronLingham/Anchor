@@ -178,7 +178,12 @@ final class ShelfService: ObservableObject {
     private var hotKeyRef: EventHotKeyRef?
     private var hotKeyHandler: EventHandlerRef?
     private var registeredShortcut: GlobalShortcut?
+    private var hotKeyIdentifier: UInt32 = 0
+    private let shortcutGate = ClipboardPresentationGate()
+    private let finderSelectionGate = ClipboardPresentationGate()
     private var mouseMonitor: Any?
+    private var dragMonitorSession: UUID?
+    private let shakeGate = ClipboardPresentationGate()
     private var shakeSamples: [(t: TimeInterval, x: CGFloat)] = []
     private var lastSummon: TimeInterval = 0
     /// Screen frame of the app's menu bar icon, set by the AppDelegate. The
@@ -368,7 +373,6 @@ final class ShelfService: ObservableObject {
             syncHotkey()
             syncDragMonitor()
         } else {
-            shortcutSelectionRequests.invalidate()
             cancelPendingPromiseDeliveries()
             unregisterHotkey()
             stopDragMonitor()
@@ -415,8 +419,15 @@ final class ShelfService: ObservableObject {
     /// and at least one of them wants it.
     func syncDragMonitor() {
         let defaults = UtilityPreferences.standard
-        let wanted = defaults.bool(forKey: DefaultsKey.shelfEnabled)
-            && (defaults.bool(forKey: DefaultsKey.shelfShakeToOpen)
+        let shakeEnabled = defaults.bool(forKey: DefaultsKey.shelfShakeToOpen)
+        let shakeWanted = shakeFeatureOn
+        shakeGate.update(available: shakeWanted)
+        if !shakeWanted {
+            shakeSamples.removeAll()
+            lastSummon = 0
+        }
+        let wanted = Self.isEnabled && !terminationFlushStarted
+            && (shakeEnabled
                 || defaults.bool(forKey: DefaultsKey.shelfDropZoneEnabled)
                 || defaults.bool(forKey: DefaultsKey.shelfEdgeDragEnabled)
                 || NotchSupport.revealsShelfDrag())
@@ -427,20 +438,30 @@ final class ShelfService: ObservableObject {
     // MARK: - Triggers
 
     func syncHotkey() {
-        let wanted = UtilityPreferences.standard.bool(forKey: DefaultsKey.shelfEnabled)
-            && UtilityPreferences.standard.bool(forKey: DefaultsKey.shelfShortcutEnabled)
-        if wanted { registerHotkey() } else { unregisterHotkey() }
+        if Self.shortcutWanted && !terminationFlushStarted {
+            registerHotkey()
+            syncFinderSelectionShortcut()
+        } else {
+            unregisterHotkey()
+        }
+    }
+
+    private static var shortcutWanted: Bool {
+        isEnabled && UtilityPreferences.standard.bool(forKey: DefaultsKey.shelfShortcutEnabled)
+    }
+
+    private static var savedShortcut: GlobalShortcut {
+        GlobalShortcut.saved(for: DefaultsKey.shelfShortcut, fallback: .shelfDefault)
     }
 
     private func registerHotkey() {
-        let shortcut = GlobalShortcut.saved(for: DefaultsKey.shelfShortcut,
-                                            fallback: .shelfDefault)
+        let shortcut = Self.savedShortcut
         if hotKeyRef != nil, registeredShortcut == shortcut { return }
         unregisterHotkey()
         if hotKeyHandler == nil {
             var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
                                      eventKind: UInt32(kEventHotKeyPressed))
-            InstallEventHandler(GetEventDispatcherTarget(), { _, event, userData -> OSStatus in
+            let status = InstallEventHandler(GetEventDispatcherTarget(), { _, event, userData -> OSStatus in
                 guard let userData else { return OSStatus(eventNotHandledErr) }
                 var id = EventHotKeyID()
                 if let event {
@@ -451,14 +472,27 @@ final class ShelfService: ObservableObject {
                 // Not our hotkey: hand it back so the keep-awake handler on the
                 // same dispatch target still receives its shortcut. Returning noErr
                 // would swallow it.
-                guard id.signature == 0x5655_5348, id.id == 2
-                else { return OSStatus(eventNotHandledErr) }
+                guard id.signature == 0x5655_5348 else { return OSStatus(eventNotHandledErr) }
                 let service = Unmanaged<ShelfService>.fromOpaque(userData).takeUnretainedValue()
-                DispatchQueue.main.async { service.handleShortcut() }
+                guard service.hotKeyRef != nil, id.id == service.hotKeyIdentifier,
+                      let shortcut = service.registeredShortcut,
+                      let ticket = service.shortcutGate.capture(
+                          currentlyAvailable: ShelfService.shortcutWanted && shortcut == ShelfService.savedShortcut),
+                      let session = SessionActivity.shared.captureActiveSession()
+                else { return OSStatus(eventNotHandledErr) }
+                DispatchQueue.main.async { [weak service] in
+                    service?.handleShortcut(shortcut, ticket: ticket, session: session)
+                }
                 return noErr
             }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &hotKeyHandler)
+            guard status == noErr, hotKeyHandler != nil else {
+                unregisterHotkey()
+                hotkeyRegistrationFailed = true
+                return
+            }
         }
-        let id = EventHotKeyID(signature: 0x5655_5348, id: 2) // 'VUSH'
+        hotKeyIdentifier &+= 1
+        let id = EventHotKeyID(signature: 0x5655_5348, id: hotKeyIdentifier) // 'VUSH'
         var ref: EventHotKeyRef?
         let status = RegisterEventHotKey(shortcut.carbonKeyCode,
                                          shortcut.carbonModifiers,
@@ -466,11 +500,11 @@ final class ShelfService: ObservableObject {
         if status == noErr, let ref {
             hotKeyRef = ref
             registeredShortcut = shortcut
+            shortcutGate.update(available: true)
             hotkeyRegistrationFailed = false
             SystemShortcutTakeover.claim(DefaultsKey.shelfShortcut, shortcut: shortcut)
         } else {
-            hotKeyRef = nil
-            registeredShortcut = nil
+            unregisterHotkey()
             hotkeyRegistrationFailed = true
         }
     }
@@ -481,9 +515,16 @@ final class ShelfService: ObservableObject {
     func suspendShortcut() { unregisterHotkey() }
 
     private func unregisterHotkey() {
+        shortcutGate.update(available: false)
+        finderSelectionGate.update(available: false)
+        shortcutSelectionRequests.invalidate()
         if let hotKeyRef {
             UnregisterEventHotKey(hotKeyRef)
             SystemShortcutTakeover.release(DefaultsKey.shelfShortcut)
+        }
+        if let hotKeyHandler {
+            RemoveEventHandler(hotKeyHandler)
+            self.hotKeyHandler = nil
         }
         hotKeyRef = nil
         registeredShortcut = nil
@@ -494,8 +535,11 @@ final class ShelfService: ObservableObject {
         guard mouseMonitor == nil else { return }
         closeDragGesture()
         dragBeganInDock = false
+        let session = UUID()
+        dragMonitorSession = session
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
-            guard let self else { return }
+            guard let self, self.dragMonitorSession == session,
+                  Self.isEnabled, !self.terminationFlushStarted else { return }
             switch event.type {
             case .leftMouseDown:
                 self.beginDragGesture(with: event)
@@ -518,7 +562,7 @@ final class ShelfService: ObservableObject {
                 }
                 let defaults = UtilityPreferences.standard
                 if defaults.bool(forKey: DefaultsKey.shelfShakeToOpen) {
-                    self.handleDrag(event)
+                    self.handleDrag(event, monitorSession: session)
                 }
                 if defaults.bool(forKey: DefaultsKey.shelfDropZoneEnabled) {
                     self.handleDragForDock(event)
@@ -534,9 +578,17 @@ final class ShelfService: ObservableObject {
                 self.startDockedWatchdog()
             }
         }
+        if mouseMonitor == nil { dragMonitorSession = nil }
+    }
+
+    private var shakeFeatureOn: Bool {
+        Self.isEnabled && !terminationFlushStarted && !NotchSupport.routesShelf()
+            && UtilityPreferences.standard.bool(forKey: DefaultsKey.shelfShakeToOpen)
     }
 
     private func stopDragMonitor() {
+        dragMonitorSession = nil
+        shakeGate.update(available: false)
         NotchService.shared.fileDragChanged(false)
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
         mouseMonitor = nil
@@ -556,7 +608,7 @@ final class ShelfService: ObservableObject {
 
     /// Detects a back-and-forth shake of the pointer during a drag: enough
     /// horizontal direction reversals and travel in a short window.
-    private func handleDrag(_ event: NSEvent) {
+    private func handleDrag(_ event: NSEvent, monitorSession: UUID) {
         let t = event.timestamp
         shakeSamples.append((t, NSEvent.mouseLocation.x))
         shakeSamples.removeAll { t - $0.t > 0.5 }
@@ -577,11 +629,17 @@ final class ShelfService: ObservableObject {
         if reversals >= 3, travel > 220, t - lastSummon > 1.0 {
             // Only when content is actually being dragged — not when a window is
             // being moved (nothing droppable, so the shelf shouldn't appear).
-            guard isContentDragActive() else { return }
-            guard automaticOpenAllowed else { return }
+            guard isContentDragActive(), automaticOpenAllowed,
+                  let ticket = shakeGate.capture(currentlyAvailable: shakeFeatureOn),
+                  let session = SessionActivity.shared.captureActiveSession() else { return }
             lastSummon = t
             shakeSamples.removeAll()
-            DispatchQueue.main.async { [weak self] in self?.summon() }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.dragMonitorSession == monitorSession,
+                      self.shakeGate.accepts(ticket, currentlyAvailable: self.shakeFeatureOn),
+                      SessionActivity.shared.acceptsSession(session) else { return }
+                self.summon()
+            }
         }
     }
 
@@ -2366,6 +2424,8 @@ final class ShelfService: ObservableObject {
     func flushForTermination() {
         dispatchPrecondition(condition: .onQueue(.main))
         terminationFlushStarted = true
+        unregisterHotkey()
+        shakeGate.update(available: false)
         restoreSession?.retire()
         // A cold, disabled shelf has no pending edits or restore session.
         if !restoreCompleted, persistenceRevision == 0 { return }
@@ -2536,21 +2596,27 @@ final class ShelfService: ObservableObject {
     /// With the option on and Finder in front, the shortcut brings the
     /// selected files along, like dragging them onto the shelf. Without a
     /// selection it keeps toggling, so the shortcut still closes the shelf.
-    func handleShortcut() {
-        guard shortcutMayAddFinderSelection,
+    private func handleShortcut(_ shortcut: GlobalShortcut, ticket: UUID, session: UUID) {
+        guard acceptsShortcut(shortcut, ticket: ticket, session: session) else { return }
+        guard let finderTicket = finderSelectionGate.capture(currentlyAvailable: Self.finderSelectionWanted),
               NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder"
         else {
             shortcutSelectionRequests.invalidate()
             toggle()
             return
         }
-        let ticket = shortcutSelectionRequests.begin()
+        let request = shortcutSelectionRequests.begin()
+        let canReadSelection = { [weak self] in
+            guard let self else { return false }
+            return self.acceptsShortcut(shortcut, ticket: ticket, session: session)
+                && self.finderSelectionGate.accepts(finderTicket, currentlyAvailable: Self.finderSelectionWanted)
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let urls = FinderBridge.selectionURLs()
+            let urls = FinderBridge.selectionURLs(whileAllowed: canReadSelection)
             DispatchQueue.main.async {
                 guard let self else { return }
                 switch self.shortcutSelectionRequests.resolve(
-                    ticket, urls: urls, stillAllowed: self.shortcutMayAddFinderSelection,
+                    request, urls: urls, stillAllowed: canReadSelection(),
                     shelvedPaths: self.shelvedFilePaths) {
                 case .discard:
                     return
@@ -2580,12 +2646,20 @@ final class ShelfService: ObservableObject {
         })
     }
 
-    private var shortcutMayAddFinderSelection: Bool {
-        let defaults = UtilityPreferences.standard
-        return AppFeature.shelf.isAvailable
-            && defaults.bool(forKey: DefaultsKey.shelfEnabled)
-            && defaults.bool(forKey: DefaultsKey.shelfShortcutEnabled)
-            && defaults.bool(forKey: DefaultsKey.shelfShortcutAddsFinderSelection)
+    private func acceptsShortcut(_ shortcut: GlobalShortcut, ticket: UUID, session: UUID) -> Bool {
+        shortcutGate.accepts(ticket, currentlyAvailable: Self.shortcutWanted && shortcut == Self.savedShortcut)
+            && SessionActivity.shared.acceptsSession(session)
+    }
+
+    private static var finderSelectionWanted: Bool {
+        UtilityPreferences.standard.bool(forKey: DefaultsKey.shelfShortcutAddsFinderSelection)
+    }
+
+    func syncFinderSelectionShortcut() {
+        let wanted = hotKeyRef != nil && Self.shortcutWanted && Self.finderSelectionWanted
+            && !terminationFlushStarted
+        finderSelectionGate.update(available: wanted)
+        if !wanted { shortcutSelectionRequests.invalidate() }
     }
 
     func togglePin() {

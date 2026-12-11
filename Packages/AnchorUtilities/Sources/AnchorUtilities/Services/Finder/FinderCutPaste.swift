@@ -864,11 +864,14 @@ final class FinderCutPaste: ObservableObject {
 enum FinderBridge {
     private static let finderBundleID = "com.apple.finder"
 
-    static func selectionURLs(requestPermission: Bool = true) -> [URL] {
+    static func selectionURLs(requestPermission: Bool = true,
+                              whileAllowed: () -> Bool = { true }) -> [URL] {
+        guard whileAllowed() else { return [] }
         let allowed = requestPermission
             ? AppleScriptRunner.consentToAutomate(bundleID: finderBundleID)
             : Permissions.automationStatus(for: .finder) == .granted
-        guard allowed else { return [] }
+        // Consent can block while the system prompt is open.
+        guard allowed, whileAllowed() else { return [] }
         let script = """
         tell application "Finder"
             set out to ""
