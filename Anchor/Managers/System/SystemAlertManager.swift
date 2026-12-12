@@ -197,9 +197,22 @@ final class SystemAlertManager: ObservableObject {
             .sink { [weak self] change in self?.syncBatteryObservation(enabled: change.newValue) }
             .store(in: &cancellables)
 
-        for key in [Defaults.Keys.enableDiskAlert, Defaults.Keys.enableCPUAlert] {
-            Defaults.publisher(key)
-                .sink { [weak self] _ in Task { @MainActor in self?.syncTimer() } }
+        for (key, alert) in [(Defaults.Keys.enableDiskAlert, Alert.diskFull),
+                             (Defaults.Keys.enableCPUAlert, Alert.cpuHigh)] {
+            Defaults.publisher(key, options: [])
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] change in
+                    guard let self else { return }
+                    // Honor the Off edge even if the preference is already back on.
+                    if !change.newValue {
+                        self.retireAlert(alert)
+                        if alert == .cpuHigh {
+                            self.cpuHighSince = nil
+                            self.previousTicks = nil
+                        }
+                    }
+                    self.syncTimer()
+                }
                 .store(in: &cancellables)
         }
         SystemActivityGate.shared.$shouldSuspendBackgroundWork
@@ -219,10 +232,14 @@ final class SystemAlertManager: ObservableObject {
                 BatteryActivityManager.shared.removeObserver(byId: batteryObserverID)
                 self.batteryObserverID = nil
             }
-            active.remove(.batteryLow)
-            lastCleared.removeValue(forKey: .batteryLow)
-            if visibleAlert?.kind == .batteryLow { dismissVisibleAlert() }
+            retireAlert(.batteryLow)
         }
+    }
+
+    private func retireAlert(_ alert: Alert) {
+        active.remove(alert)
+        lastCleared.removeValue(forKey: alert)
+        if visibleAlert?.kind == alert { dismissVisibleAlert() }
     }
 
     /// Subscribes to `BatteryActivityManager`, which already owns an
