@@ -50,6 +50,7 @@ final class DockPreviewService: ObservableObject {
     private var panel: NSPanel?
     /// The app of the currently shown panel. `nil` means no session.
     private var currentSessionPID: pid_t?
+    private var hoverSessionGeneration = 0
     /// True once the cursor has reached the panel. Before this, the icon and
     /// corridor keep the session alive so the icon→panel hop survives; after it,
     /// only the panel keeps it alive, so returning to the Dock closes or switches
@@ -235,6 +236,7 @@ final class DockPreviewService: ObservableObject {
               let windowID = item.windowID
         else { return }
 
+        let generation = hoverSessionGeneration
         DockPreviewSupport.performCloseAction(
             quitAppOnClose: quitAppOnClose,
             requestQuit: { [weak self] in
@@ -244,12 +246,12 @@ final class DockPreviewService: ObservableObject {
             },
             closeWindow: {
                 WindowActivator.closeWindowIncludingHiddenState(item) { [weak self] didClose in
-                    guard didClose, let self else { return }
+                    guard didClose, let self, self.hoverSessionGeneration == generation else { return }
                     if self.selectedWindowID == windowID {
                         self.selectedWindowID = nil
                     }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
-                        self?.finishClosing(item, windowID: windowID, attempt: 0)
+                        self?.finishClosing(item, windowID: windowID, generation: generation, attempt: 0)
                     }
                 }
             }
@@ -398,6 +400,7 @@ final class DockPreviewService: ObservableObject {
     }
 
     private func stopTap() {
+        pointerEventGeneration &+= 1
         stopSpaceObservation()
         if let tap {
             CGEvent.tapEnable(tap: tap, enable: false)
@@ -794,6 +797,7 @@ final class DockPreviewService: ObservableObject {
     /// Clears all per-app panel state while leaving the panel window available
     /// so the same session can be re-pointed during a Dock switch.
     private func tearDownVisuals() {
+        hoverSessionGeneration &+= 1
         cancelPendingMinimizeConfirmations()
 
         windows = []
@@ -886,8 +890,9 @@ final class DockPreviewService: ObservableObject {
         }
     }
 
-    private func finishClosing(_ item: SwitcherItem, windowID: CGWindowID, attempt: Int) {
-        guard isVisible,
+    private func finishClosing(_ item: SwitcherItem, windowID: CGWindowID, generation: Int, attempt: Int) {
+        guard hoverSessionGeneration == generation,
+              isVisible,
               currentSessionPID == item.pid,
               windows.contains(where: { $0.windowID == windowID })
         else { return }
@@ -896,7 +901,7 @@ final class DockPreviewService: ObservableObject {
         guard !refreshed.contains(where: { $0.windowID == windowID }) else {
             guard attempt < 2 else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                self?.finishClosing(item, windowID: windowID, attempt: attempt + 1)
+                self?.finishClosing(item, windowID: windowID, generation: generation, attempt: attempt + 1)
             }
             return
         }
