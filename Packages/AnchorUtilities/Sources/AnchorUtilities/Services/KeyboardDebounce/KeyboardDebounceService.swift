@@ -28,9 +28,9 @@ final class KeyboardDebounceService: ObservableObject {
                                                 globalWindowMs: Defaults.defaultKeyboardDebounceWindowMs,
                                                 keyWindows: [:])
 
-    private init() {
-        SessionActivity.shared.onChange { [weak self] _ in self?.syncWithPreferences() }
-    }
+    private var sessionObserver: UUID?
+
+    private init() {}
 
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
@@ -48,6 +48,7 @@ final class KeyboardDebounceService: ObservableObject {
             config = nextConfig
         }
 
+        observeSession(whileRequested: nextConfig.enabled)
         if SessionActivitySupport.tapShouldRun(featureWanted: nextConfig.enabled,
                                                accessibilityGranted: AXIsProcessTrusted(),
                                                sessionIsActive: SessionActivity.shared.isActive) {
@@ -59,6 +60,13 @@ final class KeyboardDebounceService: ObservableObject {
 
     func suspend() {
         stop()
+        observeSession(whileRequested: false)
+    }
+
+    private func observeSession(whileRequested requested: Bool) {
+        SessionActivity.shared.updateChangeHandler(&sessionObserver, whileRequested: requested) { [weak self] _ in
+            self?.syncWithPreferences()
+        }
     }
 
     private func start() {

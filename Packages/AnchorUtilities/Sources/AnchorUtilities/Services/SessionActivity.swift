@@ -81,6 +81,18 @@ final class SessionActivity {
         handlers.removeAll { $0.id == id }
     }
 
+    /// A requested service must be able to restart when its login becomes
+    /// active again. A retired service needs no login notifications.
+    func updateChangeHandler(_ id: inout UUID?, whileRequested requested: Bool,
+                             notify: @escaping (Bool) -> Void) {
+        if requested {
+            if id == nil { id = onChange(notify) }
+        } else if let existing = id {
+            removeChangeHandler(existing)
+            id = nil
+        }
+    }
+
     /// The handlers hand taps back and build them again, so they run with the
     /// lock released.
     private func update(isActive: Bool) {

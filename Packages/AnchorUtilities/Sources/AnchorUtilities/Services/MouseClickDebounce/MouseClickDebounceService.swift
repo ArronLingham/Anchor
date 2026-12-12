@@ -44,16 +44,15 @@ final class MouseClickDebounceService {
         windowMilliseconds: Defaults.defaultMouseClickDebounceWindowMs
     )
 
-    private init() {
-        SessionActivity.shared.onChange { [weak self] _ in
-            self?.syncWithPreferences()
-        }
-    }
+    private var sessionObserver: UUID?
+
+    private init() {}
 
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
         let wanted = AppFeature.mouseClickDebounce.isAvailable
             && UtilityPreferences.standard.bool(forKey: DefaultsKey.mouseClickDebounceEnabled)
+        observeSession(whileRequested: wanted)
         let shouldRun = SessionActivitySupport.tapShouldRun(
             featureWanted: wanted,
             accessibilityGranted: AXIsProcessTrusted(),
@@ -80,6 +79,13 @@ final class MouseClickDebounceService {
 
     func suspend() {
         stop()
+        observeSession(whileRequested: false)
+    }
+
+    private func observeSession(whileRequested requested: Bool) {
+        SessionActivity.shared.updateChangeHandler(&sessionObserver, whileRequested: requested) { [weak self] _ in
+            self?.syncWithPreferences()
+        }
     }
 
     private func start() {
