@@ -37,11 +37,21 @@ enum AudioCapturePermissionStatus {
 @MainActor
 final class AudioRecordingPermission {
 
-    var status: AudioCapturePermissionStatus = .unknown
+    private(set) var status: AudioCapturePermissionStatus = .unknown {
+        didSet { onStatusChanged?(status) }
+    }
+    @ObservationIgnored var onStatusChanged: ((AudioCapturePermissionStatus) -> Void)?
+    @ObservationIgnored private var activationObserver: NSObjectProtocol?
 
     init() {
         refreshStatus()
         registerForActivation()
+    }
+
+    func stop() {
+        if let activationObserver { NotificationCenter.default.removeObserver(activationObserver) }
+        activationObserver = nil
+        onStatusChanged = nil
     }
 
     /// Check current TCC status without prompting.
@@ -69,7 +79,7 @@ final class AudioRecordingPermission {
         guard status != .authorized else { return }
         Self.requestAccess { [weak self] granted in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.activationObserver != nil else { return }
                 self.status = granted ? .authorized : .denied
                 logger.info("Audio capture permission request result: \(granted)")
             }
@@ -80,13 +90,14 @@ final class AudioRecordingPermission {
     // MARK: - App Activation Observer
 
     private func registerForActivation() {
-        NotificationCenter.default.addObserver(
+        activationObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.refreshStatus()
+                guard let self, self.activationObserver != nil else { return }
+                self.refreshStatus()
             }
         }
     }

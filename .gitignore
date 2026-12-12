@@ -270,3 +270,5 @@ __pycache__/
 !/tests/run_lock_screen_wallpaper_recovery_tests.sh
 !/tests/MediaAdapterPipeLifecycleTests.swift
 !/tests/BlackoutLifecycleTests.swift
+!/tests/PerAppAudioDisableLifecycleTests.swift
+!/tests/run_per_app_audio_disable_lifecycle_tests.sh

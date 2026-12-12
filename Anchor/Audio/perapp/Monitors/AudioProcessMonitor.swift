@@ -98,6 +98,7 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
     private var processListenerBlocks: [AudioObjectID: AudioObjectPropertyListenerBlock] = [:]
     private var monitoredProcesses: Set<AudioObjectID> = []
     private var periodicRefreshTask: Task<Void, Never>?
+    @ObservationIgnored private var session: UUID?
 
     private var processListAddress = AudioObjectPropertyAddress(
         mSelector: kAudioHardwarePropertyProcessObjectList,
@@ -160,14 +161,17 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
     }
 
     func start() {
-        guard processListListenerBlock == nil else { return }
+        guard session == nil else { return }
+        let session = UUID()
+        self.session = session
 
         logger.debug("Starting audio process monitor")
 
         // Set up listener first
         processListListenerBlock = { [weak self] numberAddresses, addresses in
             Task { @MainActor [weak self] in
-                self?.refresh()
+                guard let self, self.session == session else { return }
+                self.refresh()
             }
         }
 
@@ -187,12 +191,13 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
 
         // Periodic refresh as safety net — CoreAudio property listeners can miss
         // notifications during rapid process lifecycle changes (quit + relaunch).
-        startPeriodicRefresh()
+        startPeriodicRefresh(for: session)
     }
 
     func stop() {
         logger.debug("Stopping audio process monitor")
 
+        session = nil
         periodicRefreshTask?.cancel()
         periodicRefreshTask = nil
 
@@ -204,16 +209,17 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
 
         // Remove all per-process listeners
         removeAllProcessListeners()
+        activeApps = []
     }
 
-    private func startPeriodicRefresh() {
+    private func startPeriodicRefresh(for session: UUID) {
         periodicRefreshTask?.cancel()
         periodicRefreshTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 // 10s is sufficient as a safety net — HAL listeners handle most changes.
                 // Lower intervals waste CPU at idle (#176).
                 try? await Task.sleep(for: .seconds(10))
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled, let self, self.session == session else { return }
                 self.refresh()
             }
         }
@@ -321,6 +327,7 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
     }
 
     private func addProcessListener(for objectID: AudioObjectID) {
+        guard let session else { return }
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioProcessPropertyIsRunning,
             mScope: kAudioObjectPropertyScopeGlobal,
@@ -329,7 +336,8 @@ final class AudioProcessMonitor: AudioProcessMonitoring {
 
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             Task { @MainActor [weak self] in
-                self?.refresh()
+                guard let self, self.session == session else { return }
+                self.refresh()
             }
         }
 

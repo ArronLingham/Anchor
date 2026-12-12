@@ -89,6 +89,7 @@ final class AudioDeviceMonitor: AudioDeviceProviding {
     /// Querying device properties during the burst produces HALC_ShellObject errors because
     /// HAL proxy objects are mid-transition. 50ms lets the HAL stabilize before we enumerate.
     private var deviceListDebounceTask: Task<Void, Never>?
+    @ObservationIgnored private var session: UUID?
 
     /// True when the BT output's nominal rate changed to a different valid rate, so each affected
     /// tap's aggregate must be recreated to match. Pure, for testability. `newRate <= 0` is a transient/failed read
@@ -99,7 +100,9 @@ final class AudioDeviceMonitor: AudioDeviceProviding {
     }
 
     func start() {
-        guard deviceListListenerBlock == nil else { return }
+        guard session == nil else { return }
+        let session = UUID()
+        self.session = session
 
         logger.debug("Starting audio device monitor")
 
@@ -107,7 +110,8 @@ final class AudioDeviceMonitor: AudioDeviceProviding {
 
         deviceListListenerBlock = { [weak self] _, _ in
             Task { @MainActor [weak self] in
-                self?.scheduleDeviceListRefresh()
+                guard let self, self.session == session else { return }
+                self.scheduleDeviceListRefresh(for: session)
             }
         }
 
@@ -126,6 +130,7 @@ final class AudioDeviceMonitor: AudioDeviceProviding {
     func stop() {
         logger.debug("Stopping audio device monitor")
 
+        session = nil
         deviceListDebounceTask?.cancel()
         deviceListDebounceTask = nil
 
@@ -245,6 +250,7 @@ final class AudioDeviceMonitor: AudioDeviceProviding {
     /// Installs/removes kAudioDevicePropertyDataSource listeners on built-in output devices
     /// so headphone jack plug/unplug triggers a refresh.
     private func syncDataSourceListeners(outputDeviceIDs: [AudioDeviceID]) {
+        guard let session else { return }
         let builtInIDs = Set(outputDeviceIDs.filter { $0.readTransportType() == .builtIn })
         let currentIDs = Set(dataSourceListeners.keys)
 
@@ -262,7 +268,9 @@ final class AudioDeviceMonitor: AudioDeviceProviding {
             )
             let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
                 Task { @MainActor [weak self] in
-                    self?.scheduleDeviceListRefresh()
+                    guard let self, self.session == session,
+                          self.dataSourceListeners[deviceID] != nil else { return }
+                    self.scheduleDeviceListRefresh(for: session)
                 }
             }
             let status = AudioObjectAddPropertyListenerBlock(deviceID, &address, .main, block)
@@ -299,6 +307,7 @@ final class AudioDeviceMonitor: AudioDeviceProviding {
     /// Installs/removes kAudioDevicePropertyNominalSampleRate listeners on every output device.
     /// Rate changes can keep the same device ID and must still rebuild rate-specific DSP.
     private func syncSampleRateListeners(outputDeviceIDs: Set<AudioDeviceID>) {
+        guard let session else { return }
         let currentIDs = Set(sampleRateListeners.keys)
 
         for deviceID in currentIDs.subtracting(outputDeviceIDs) {
@@ -314,7 +323,9 @@ final class AudioDeviceMonitor: AudioDeviceProviding {
             )
             let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
                 Task { @MainActor [weak self] in
-                    self?.scheduleSampleRateCheck(forDeviceID: deviceID, uid: uid)
+                    guard let self, self.session == session, self.devicesByID[deviceID]?.uid == uid,
+                          self.sampleRateListeners[deviceID] != nil else { return }
+                    self.scheduleSampleRateCheck(forDeviceID: deviceID, uid: uid, session: session)
                 }
             }
             let status = AudioObjectAddPropertyListenerBlock(deviceID, &address, .main, block)
@@ -328,11 +339,11 @@ final class AudioDeviceMonitor: AudioDeviceProviding {
     }
 
     /// 150 ms debounce — the HAL fires several nominal-rate notifications while SCO settles.
-    private func scheduleSampleRateCheck(forDeviceID deviceID: AudioDeviceID, uid: String) {
+    private func scheduleSampleRateCheck(forDeviceID deviceID: AudioDeviceID, uid: String, session: UUID) {
         sampleRateDebounce[deviceID]?.cancel()
         sampleRateDebounce[deviceID] = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, self.session == session else { return }
             self.checkSampleRateThreshold(forDeviceID: deviceID, uid: uid)
         }
     }
@@ -392,11 +403,11 @@ final class AudioDeviceMonitor: AudioDeviceProviding {
     /// Coalesces rapid HAL notifications into a single refresh after 50ms of quiet.
     /// Without this, querying device properties mid-burst produces HALC_ShellObject errors
     /// because HAL proxy objects haven't stabilized yet.
-    private func scheduleDeviceListRefresh() {
+    private func scheduleDeviceListRefresh(for session: UUID) {
         deviceListDebounceTask?.cancel()
         deviceListDebounceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(50))
-            guard !Task.isCancelled, let self else { return }
+            guard !Task.isCancelled, let self, self.session == session else { return }
             self.handleDeviceListChanged()
         }
     }

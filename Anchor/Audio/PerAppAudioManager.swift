@@ -119,10 +119,19 @@ final class PerAppAudioManager: ObservableObject {
 
     private let processMonitor = AudioProcessMonitor()
     private let deviceMonitor = AudioDeviceMonitor()
-    private let permissionChecker = AudioRecordingPermission()
+    private var permissionChecker: AudioRecordingPermission?
 
     private var controllers: [pid_t: ProcessTapController] = [:]
-    private var started = false
+    private var routeSwitches: [pid_t: (id: UUID, task: Task<Void, Never>)] = [:]
+    private var session: UUID?
+
+    private var isAvailable: Bool {
+        Defaults[.enablePerAppAudio] && !UtilityIntegration.shared.owners.contains("mixer")
+    }
+
+    private func acceptsWork(in session: UUID) -> Bool {
+        self.session == session && isAvailable
+    }
 
     /// Held so the listener can be removed again: CoreAudio matches on the
     /// block itself, so dropping the reference leaks the registration.
@@ -141,48 +150,63 @@ final class PerAppAudioManager: ObservableObject {
     /// Starts watching the audio process list. Cheap: CoreAudio property
     /// listeners, no timer.
     func start() {
-        guard !started else { return }
-        started = true
+        guard isAvailable, session == nil else { return }
+        let session = UUID()
+        self.session = session
+        let permissionChecker = AudioRecordingPermission()
+        self.permissionChecker = permissionChecker
+        permission = permissionChecker.status
+        permissionChecker.onStatusChanged = { [weak self] status in
+            guard let self, self.acceptsWork(in: session) else { return }
+            self.permission = status
+        }
 
         deviceMonitor.start()
 
         processMonitor.onAppsChanged = { [weak self] apps in
-            MainActor.assumeIsolated { self?.appsChanged(apps) }
+            MainActor.assumeIsolated {
+                guard let self, self.acceptsWork(in: session) else { return }
+                self.appsChanged(apps)
+            }
         }
         processMonitor.start()
-
-        permissionChecker.refreshStatus()
-        permission = permissionChecker.status
 
         // A device change invalidates every aggregate device, since each was
         // built around whichever output was default at the time.
         deviceMonitor.onDeviceDisconnected = { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.rebuildAll() }
+            MainActor.assumeIsolated {
+                guard let self, self.acceptsWork(in: session) else { return }
+                self.rebuildAll()
+            }
         }
         deviceMonitor.onDeviceConnected = { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.rebuildAll() }
+            MainActor.assumeIsolated {
+                guard let self, self.acceptsWork(in: session) else { return }
+                self.rebuildAll()
+            }
         }
 
         deviceMonitor.onOutputDeviceSampleRateChanged = { [weak self] uid, _ in
-            guard let self else { return }
+            guard let self, self.acceptsWork(in: session) else { return }
             // Build fresh rate-specific processors and queues. No filter delay
             // state is reset underneath a running callback.
             for app in self.apps where self.controllers[app.id]?.currentDeviceUIDs.contains(uid) == true {
-                self.controllers.removeValue(forKey: app.id)?.invalidate()
+                self.removeController(for: app.id)
                 self.syncController(for: app)
             }
         }
-        installDefaultOutputListener()
+        installDefaultOutputListener(for: session)
     }
 
     func refresh() {
+        guard isAvailable else { return }
         start()
-        permissionChecker.refreshStatus()
-        permission = permissionChecker.status
+        permissionChecker?.refreshStatus()
     }
 
     func requestPermission() {
-        permissionChecker.request()
+        guard isAvailable, session != nil else { return }
+        permissionChecker?.request()
     }
 
     private func appsChanged(_ newApps: [AudioApp]) {
@@ -190,7 +214,7 @@ final class PerAppAudioManager: ObservableObject {
 
         let live = Set(newApps.map(\.id))
         for pid in controllers.keys where !live.contains(pid) {
-            controllers.removeValue(forKey: pid)?.invalidate()
+            removeController(for: pid)
         }
 
         // An app that has just appeared and has stored settings gets them back.
@@ -276,8 +300,11 @@ final class PerAppAudioManager: ObservableObject {
     /// anywhere to unmute it. Stopping has to hand the audio back, not just
     /// stop drawing.
     func stop() {
-        guard started else { return }
-        started = false
+        guard session != nil else { return }
+        session = nil
+        permissionChecker?.stop()
+        permissionChecker = nil
+        permission = .unknown
         resetAll()
         deviceMonitor.onOutputDeviceSampleRateChanged = nil
         deviceMonitor.onDeviceConnected = nil
@@ -290,17 +317,23 @@ final class PerAppAudioManager: ObservableObject {
         lastFailure = nil
     }
 
-    func resetAll() {
-        for (pid, controller) in controllers {
-            controller.invalidate()
-            controllers.removeValue(forKey: pid)
-        }
+    private func resetAll() {
+        for pid in Array(controllers.keys) { removeController(for: pid) }
+    }
+
+    private func removeController(for pid: pid_t) {
+        routeSwitches.removeValue(forKey: pid)?.task.cancel()
+        controllers.removeValue(forKey: pid)?.invalidate()
     }
 
     /// Kept for the termination handler's existing call site.
-    func unmuteAll() { resetAll() }
+    func unmuteAll() { stop() }
 
     private func mutate(_ app: AudioApp, _ change: (inout PerAppAudioState) -> Void) {
+        guard let session, acceptsWork(in: session),
+              let app = apps.first(where: {
+                  $0.id == app.id && $0.persistenceIdentifier == app.persistenceIdentifier
+              }) else { return }
         var current = state(for: app)
         change(&current)
 
@@ -319,10 +352,11 @@ final class PerAppAudioManager: ObservableObject {
     /// Brings the engine into line with the stored state for one app: starts
     /// it, updates it, or tears it down.
     private func syncController(for app: AudioApp) {
+        guard let session, acceptsWork(in: session) else { return }
         let wanted = state(for: app)
 
         guard wanted.needsProcessing(defaultOutputUID: currentOutputUID()) else {
-            controllers.removeValue(forKey: app.id)?.invalidate()
+            removeController(for: app.id)
             return
         }
 
@@ -337,7 +371,7 @@ final class PerAppAudioManager: ObservableObject {
         // no crossfade path for this, because `switchDevice` would rebuild
         // from the same stale `app`, so it is a teardown.
         if let existing = controllers[app.id], existing.app.processObjectIDs != app.processObjectIDs {
-            controllers.removeValue(forKey: app.id)?.invalidate()
+            removeController(for: app.id)
         }
 
         if let existing = controllers[app.id] {
@@ -355,18 +389,30 @@ final class PerAppAudioManager: ObservableObject {
             // run_crossfade_tests pins. Tearing the controller down and
             // rebuilding, which this used to do, drops the audio for as long as
             // activation takes.
-            Task { @MainActor [weak self] in
+            routeSwitches[app.id]?.task.cancel()
+            let switchID = UUID()
+            let task = Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer {
+                    if self.routeSwitches[app.id]?.id == switchID {
+                        self.routeSwitches.removeValue(forKey: app.id)
+                    }
+                }
+                guard !Task.isCancelled, self.acceptsWork(in: session),
+                      self.controllers[app.id] === existing else { return }
                 do {
                     try await existing.switchDevice(to: target, preferredTapSourceDeviceUID: target)
                 } catch {
                     // A failed crossfade leaves the controller on its old
                     // device; rebuild rather than silently ignoring the
                     // routing the user asked for.
-                    guard let self else { return }
-                    self.controllers.removeValue(forKey: app.id)?.invalidate()
+                    guard !Task.isCancelled, self.acceptsWork(in: session),
+                          self.controllers[app.id] === existing else { return }
+                    self.removeController(for: app.id)
                     self.syncController(for: app)
                 }
             }
+            routeSwitches[app.id] = (id: switchID, task: task)
             return
         }
 
@@ -410,11 +456,14 @@ final class PerAppAudioManager: ObservableObject {
     /// user switches output in Control Centre — both devices stay connected
     /// and only the *default* moves — so without this the app carries on
     /// playing out of the old one while everything else follows.
-    private func installDefaultOutputListener() {
+    private func installDefaultOutputListener(for session: UUID) {
         guard defaultOutputListener == nil else { return }
 
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.defaultOutputDeviceChanged() }
+            MainActor.assumeIsolated {
+                guard let self, self.acceptsWork(in: session) else { return }
+                self.defaultOutputDeviceChanged()
+            }
         }
         let status = AudioObjectAddPropertyListenerBlock(
             .system, &defaultOutputAddress, .main, block)
@@ -449,7 +498,7 @@ final class PerAppAudioManager: ObservableObject {
     private func rebuildAll() {
         let engaged = Array(controllers.keys)
         for pid in engaged {
-            controllers.removeValue(forKey: pid)?.invalidate()
+            removeController(for: pid)
         }
         for app in apps where state(for: app).needsProcessing {
             syncController(for: app)

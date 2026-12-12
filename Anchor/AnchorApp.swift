@@ -1022,11 +1022,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
             Defaults.publisher(.enablePerAppAudio, options: [])
                 .receive(on: DispatchQueue.main)
                 .sink { change in
-                    if change.newValue {
-                        PerAppAudioManager.shared.start()
-                    } else {
-                        PerAppAudioManager.shared.stop()
-                    }
+                    // Retire the old session on every Off edge, then use the
+                    // current value in case Off and On were queued together.
+                    if !change.newValue { PerAppAudioManager.shared.stop() }
+                    if Defaults[.enablePerAppAudio] { PerAppAudioManager.shared.start() }
                 }
                 .store(in: &self.cancellables)
         }
