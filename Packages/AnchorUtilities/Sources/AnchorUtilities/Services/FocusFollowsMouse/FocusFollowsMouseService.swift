@@ -16,13 +16,10 @@ final class FocusFollowsMouseService {
     private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
     private var state = FocusFollowsMouseState()
     private var delayMilliseconds = FocusFollowsMouseSupport.defaultDelayMilliseconds
-    private var isRunning = false
+    private var registration: UUID?
+    private var sessionObserver: UUID?
 
-    private init() {
-        SessionActivity.shared.onChange { [weak self] _ in
-            self?.syncWithPreferences()
-        }
-    }
+    private init() {}
 
     static func isRequested(in preferences: UserDefaults = UtilityPreferences.standard) -> Bool {
         AppFeature.focusFollowsMouse.isAvailable(in: preferences)
@@ -31,14 +28,27 @@ final class FocusFollowsMouseService {
 
     func syncWithPreferences() {
         UtilityWorkspace.shared.prepareOwnership()
+        let requested = Self.isRequested()
+        updateSessionObservation(whileRequested: requested)
         if SessionActivitySupport.tapShouldRun(
-            featureWanted: Self.isRequested(),
+            featureWanted: requested,
             accessibilityGranted: AXIsProcessTrusted(),
             sessionIsActive: SessionActivity.shared.isActive
         ) {
             start()
         } else {
-            stop()
+            stopMonitoring()
+        }
+    }
+
+    private func updateSessionObservation(whileRequested requested: Bool) {
+        if requested, sessionObserver == nil {
+            sessionObserver = SessionActivity.shared.onChange { [weak self] _ in
+                self?.syncWithPreferences()
+            }
+        } else if !requested, let sessionObserver {
+            SessionActivity.shared.removeChangeHandler(sessionObserver)
+            self.sessionObserver = nil
         }
     }
 
@@ -47,52 +57,62 @@ final class FocusFollowsMouseService {
     }
 
     func stop() {
+        updateSessionObservation(whileRequested: false)
+        stopMonitoring()
+    }
+
+    private func stopMonitoring() {
+        registration = nil
         resetMovement()
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
         mouseMonitor = nil
         observers.forEach { $0.center.removeObserver($0.token) }
         observers.removeAll()
-        isRunning = false
     }
 
     private func start() {
-        guard !isRunning else {
+        guard registration == nil else {
             preferencesDidChange()
             return
         }
         delayMilliseconds = Self.savedDelay()
+        let registration = UUID()
         guard let mouseMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged],
             handler: { [weak self] event in
                 guard let point = event.cgEvent?.location else { return }
-                self?.recordMovement(to: point)
+                self?.recordMovement(to: point, from: registration)
             }
         ) else { return }
         self.mouseMonitor = mouseMonitor
+        self.registration = registration
+
+        let resetOnChange: @Sendable (Notification) -> Void = { [weak self] _ in
+            self?.resetMovement(from: registration)
+        }
 
         let workspaceCenter = NSWorkspace.shared.notificationCenter
         observers.append((workspaceCenter, workspaceCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
-                                                      object: nil, queue: .main) { [weak self] _ in
-            self?.resetMovement()
-        }))
+                                                      object: nil, queue: .main, using: resetOnChange)))
         observers.append((workspaceCenter, workspaceCenter.addObserver(forName: NSWorkspace.didWakeNotification,
-                                                      object: nil, queue: .main) { [weak self] _ in
-            self?.resetMovement()
-        }))
+                                                      object: nil, queue: .main, using: resetOnChange)))
         observers.append((NotificationCenter.default, NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil, queue: .main) { [weak self] _ in self?.resetMovement() }))
-        isRunning = true
+            object: nil, queue: .main, using: resetOnChange)))
     }
 
-    private func recordMovement(to point: CGPoint) {
+    private func accepts(_ registration: UUID) -> Bool {
+        self.registration == registration && Self.isRequested() && SessionActivity.shared.isActive
+    }
+
+    private func recordMovement(to point: CGPoint, from registration: UUID) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { [weak self] in
-                self?.recordMovement(to: point)
+                self?.recordMovement(to: point, from: registration)
             }
             return
         }
-        guard isRunning, Self.isRequested() else { return }
+        guard accepts(registration) else { return }
         // Raising always waits for the pointer to stop, so windows passed on
         // the way are not reshuffled. Without a raise, the user may instead
         // have the delay count time over a window while the pointer moves.
@@ -104,8 +124,11 @@ final class FocusFollowsMouseService {
     }
 
     private func startEvaluationTimerIfNeeded() {
-        guard isRunning, timer == nil, state.hasPendingEvaluation else { return }
-        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in self?.evaluateIfSettled() }
+        guard let registration, timer == nil, state.hasPendingEvaluation else { return }
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            guard let self, self.registration == registration else { return }
+            self.evaluateIfSettled()
+        }
         timer.tolerance = 0.01
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
@@ -121,6 +144,11 @@ final class FocusFollowsMouseService {
         state.reset()
         timer?.invalidate()
         timer = nil
+    }
+
+    private func resetMovement(from registration: UUID) {
+        guard accepts(registration) else { return }
+        resetMovement()
     }
 
     /// Nothing held down: no mouse button pressed and no modifier. Asked
@@ -186,7 +214,7 @@ final class FocusFollowsMouseService {
                     == target.processID
                 let isCurrent = { [weak self] in
                     guard let self else { return false }
-                    return self.isRunning && Self.isRequested()
+                    return self.registration != nil && Self.isRequested()
                         && SessionActivity.shared.isActive && AXIsProcessTrusted()
                         && self.nothingIsHeldDown && self.state.isCurrent(evaluation)
                         && Self.receivingWindow(at: evaluation.point) == pointerWindowID
